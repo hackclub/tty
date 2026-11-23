@@ -24,7 +24,9 @@ tuis/my-app/
 - `name` must match the directory, be lowercase, and use only `a-z`, `0-9` and `-` (max 32 characters).
 - `summary` must be 1-80 printable ASCII characters.
 - `wasm` must be a `.wasm` file in the same directory, at most 2 MB.
-- Reserved names: `help`, `about`, `clear`, `auth`, `chat`, `prizes`, `rsvp`, `login`, `logout`, `whoami`.
+- Reserved names: `help`, `about`, `clear`, `auth`, `chat`, `prizes`, `login`, `logout`, `whoami`.
+- Symlinks are rejected: the TUI directory, `manifest.json`, the `.wasm` and any `.wat` must be regular files inside `tuis/`, or the build fails.
+- Pull requests must include the source the `.wasm` was built from (C, Rust, Zig, WAT or similar) next to it so it can be reviewed. A PR that adds only a compiled `.wasm` is not accepted.
 
 The command is available as both `my-app` and `hc my-app`. Adding or changing a TUI triggers a rebuild in dev.
 
@@ -57,5 +59,7 @@ Imports are limited to these functions. Anything else fails instantiation.
 | `wasi_snapshot_preview1` | `environ_sizes_get`, `environ_get`, `args_sizes_get`, `args_get`, `fd_close`, `fd_seek`, `fd_fdstat_get`, `poll_oneoff`, `sched_yield` | Stubs. No environment variables, arguments or files are available. |
 
 The module must import `env.memory` (256 pages / 16 MB); modules that define their own memory are rejected. Output is capped at 1 MB per second. The TUI is terminated when it exits, when Ctrl+C is pressed, or if it fails to start within 10 seconds. There is no DOM, `fetch`, filesystem, network or persistent storage.
+
+OSC, DCS, APC, PM and SOS escape sequences and 8-bit C1 control bytes are stripped from TUI output before it reaches the terminal, so a TUI cannot draw hyperlinks, set the title or send device strings. CSI sequences (colour, cursor movement, erase, mode set/reset) and plain text pass through. When the TUI exits, the terminal is reset (attributes, scroll region, alternate screen, cursor, mouse and bracketed paste modes), `tui <name> exited` is printed, and the real prompt returns on a fresh line.
 
 Terminal output uses the same conventions as the shell: ASCII, lowercase, no decoration. ANSI colour and cursor escapes are fine.

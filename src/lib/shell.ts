@@ -7,7 +7,12 @@ export interface TermLike {
   readonly cols: number;
   readonly rows: number;
   setCompact?(on: boolean): void;
+  isAlternateScreen?(): boolean;
+  cursorColumn?(): number;
 }
+
+const LEAVE_ALTERNATE_SCREEN = "\x1b[?1049l";
+const TERMINAL_RESET = "\x1b[0m\x1b7\x1b[r\x1b8\x1b[?25h\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l";
 
 export interface PassthroughMode {
   onData(data: string): void;
@@ -197,10 +202,14 @@ export class Shell {
     this.eraseInput();
   }
 
-  exitPassthrough() {
+  exitPassthrough(notice?: string) {
     if (!this.passthrough) return;
     this.passthrough = null;
     this.setCompact(false);
+    if (this.term.isAlternateScreen?.()) this.term.write(LEAVE_ALTERNATE_SCREEN);
+    if ((this.term.cursorColumn?.() ?? 1) > 0) this.term.write("\r\n");
+    this.term.write(TERMINAL_RESET);
+    if (notice) this.println(notice);
     this.drawnPos = 0;
     this.render();
   }

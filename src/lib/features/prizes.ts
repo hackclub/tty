@@ -1,7 +1,7 @@
 import { bold, dim, green, red, yellow } from "../ansi";
 import { imageToAnsi } from "../ansi-image";
 import { sanitize } from "../chat-types";
-import { PRIZES, type Prize } from "../prizes";
+import { PRIZES, type Prize } from "../prizes.mjs";
 import type { Command, Shell } from "../shell";
 
 const HOURS_WIDTH = Math.max(...PRIZES.map((prize) => prize.hours.length));
@@ -32,6 +32,6 @@ export const prizesCommand: Command = {
       shell.println(prizeLine(prize, i + 1));
     }
     shell.println(dim("1 hour = $5 of prize value"));
-    shell.println(dim(`tip: ${yellow("hc prizes <n>")}${dim(" for a closer look")}`));
+    shell.println(dim(`tip: ${yellow("hc prizes <n>")}${dim(" for a closer look, or ")}${yellow("hc shop")}${dim(" to browse them in your browser")}`));
   },
 };

@@ -1,7 +1,16 @@
+import { createHash } from "node:crypto";
+
 const C = { bg: "#161617", fg: "#c9c7cd", green: "#90b99f", red: "#f5a191", dim: "#424246" };
 
 const escape = (s) =>
   s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+
+const CLOSE_SCRIPT = "setTimeout(() => window.close(), 1200)";
+const SCRIPT_HASH = createHash("sha256").update(CLOSE_SCRIPT).digest("base64");
+
+export const authPageHeaders = {
+  "content-security-policy": `default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-${SCRIPT_HASH}'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+};
 
 export function authPage(title, detail, ok) {
   return `<!doctype html>
@@ -18,6 +27,6 @@ export function authPage(title, detail, ok) {
   <div class="t">${escape(title)}</div>
   <div class="d">${escape(detail)}</div>
 </main>
-${ok ? "<script>setTimeout(() => window.close(), 1200)</script>" : ""}
+${ok ? `<script>${CLOSE_SCRIPT}</script>` : ""}
 </body></html>`;
 }

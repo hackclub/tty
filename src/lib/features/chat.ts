@@ -23,7 +23,7 @@ class ChatMode implements Mode {
     user: User,
   ) {
     this.me = { id: user.slackId, nick: user.name };
-    shell.println(dim(`joining #lobby as ${user.name}, type /help for commands or /exit to leave`));
+    shell.println(dim(`joining #lobby as ${sanitize(user.name)}, type /help for commands or /exit to leave`));
     this.client = new ChatClient({
       onEvent: (event, reconnected) => this.onEvent(event, reconnected),
       onStatus: (message) => shell.printAbove(dim(`* ${message}`)),
@@ -37,7 +37,7 @@ class ChatMode implements Mode {
 
   private name(user: ChatUser) {
     const shared = [...this.online].some(([id, nick]) => id !== user.id && nick === user.nick);
-    const tag = shared ? dim(`#${user.id.slice(-4)}`) : "";
+    const tag = shared ? dim(`#${sanitize(user.id).slice(-4)}`) : "";
     return paint(nickColor(user.id), sanitize(user.nick)) + tag;
   }
 
@@ -88,6 +88,7 @@ class ChatMode implements Mode {
     switch (event.type) {
       case "welcome": {
         this.online = new Map(event.online.map((u) => [u.id, u.nick]));
+        this.me = { id: event.id, nick: event.nick };
         if (reconnected) return this.shell.printAbove(dim("* reconnected"));
         const others = event.online.filter((u) => u.id !== event.id).map((u) => this.name(u));
         return this.shell.printAbove(dim(`* ${others.length ? `here: ${others.join(dim(", "))}` : "nobody else is here yet"}`));

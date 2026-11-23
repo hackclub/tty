@@ -2,17 +2,28 @@ import { readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import wabtFactory from "wabt";
+import { assertRegularFile } from "./safe-fs.mjs";
 
 const root = new URL("../", import.meta.url);
 const tuisDir = new URL("tuis/", root);
+
+const isPresent = (file) =>
+  assertRegularFile(file, tuisDir).then(
+    () => true,
+    (err) => {
+      if (err.code === "ENOENT") return false;
+      throw err;
+    },
+  );
 
 export async function buildTuiWat() {
   const dirs = await readdir(tuisDir, { withFileTypes: true }).catch(() => []);
   const watFiles = [];
   for (const dir of dirs) {
+    if (dir.isSymbolicLink()) throw new Error(`tuis/${dir.name}: symlinks are not allowed`);
     if (!dir.isDirectory()) continue;
     const wat = new URL(`${dir.name}/${dir.name}.wat`, tuisDir);
-    if (await readFile(wat, "utf8").catch(() => null)) watFiles.push(wat);
+    if (await isPresent(wat)) watFiles.push(wat);
   }
   if (!watFiles.length) return;
   const wabt = await wabtFactory();
@@ -25,6 +36,7 @@ export async function buildTuiWat() {
     module.destroy();
     const wasm = new URL(`${path.basename(path.dirname(wat.pathname))}.wasm`, new URL("./", wat));
     const bytes = Buffer.from(buffer);
+    await isPresent(wasm);
     const existing = await readFile(wasm).catch(() => null);
     if (existing && existing.equals(bytes)) continue;
     await writeFile(wasm, bytes);

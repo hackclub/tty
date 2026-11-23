@@ -4,6 +4,10 @@ export function slackConfig() {
   return token && channel ? { token, channel } : null;
 }
 
+const SLACK_ID = /^[UW][A-Z0-9]{2,}$/;
+
+export const isSlackId = (value) => typeof value === "string" && SLACK_ID.test(value);
+
 const REASONS = {
   user_is_restricted: "guest accounts can't be added to channels automatically",
   ura_max_channels: "guest accounts can't join more channels",
@@ -15,6 +19,7 @@ const REASONS = {
 
 export async function inviteToChannel(slackId) {
   const config = slackConfig();
+  if (!isSlackId(slackId)) return { ok: false, reason: REASONS.user_not_found };
   if (!config) return { ok: false, reason: "Slack isn't set up on this server" };
 
   try {

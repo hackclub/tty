@@ -87,6 +87,8 @@ async function boot() {
       write: (data) => term.write(data),
       clear: () => term.clear(),
       setCompact,
+      isAlternateScreen: () => term.buffer.active.type === "alternate",
+      cursorColumn: () => term.buffer.active.cursorX,
       get cols() {
         return term.cols;
       },
@@ -112,7 +114,7 @@ async function boot() {
       lazyCommand("prizes", [["hc prizes [n]", "browse the prizes"]], async () => (await import("../lib/features/prizes")).prizesCommand),
     );
     shell.register(
-      lazyCommand("rsvp", [["hc rsvp", "RSVP and join #tty on Slack (needs login)"]], async () => (await import("../lib/features/rsvp")).rsvpCommand),
+      lazyCommand("shop", [["hc shop", "open the prize shop in your browser"]], async () => (await import("../lib/features/shop")).shopCommand),
     );
     shell.register(
       lazyCommand("guide", [["hc guide [name]", "open the guides in your browser"]], async () => (await import("../lib/features/guide")).guideCommand),
@@ -126,6 +128,7 @@ async function boot() {
     shell.alias("logout", ["auth", "logout"]);
     shell.alias("whoami", ["auth", "status"]);
     shell.alias("guides", ["guide"]);
+    shell.alias("store", ["shop"]);
 
     const sub = term.onData((data: string) => shell.handleInput(data));
     const resize = term.onResize(({ cols, rows }) => shell.resize(cols, rows));

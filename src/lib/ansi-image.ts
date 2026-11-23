@@ -40,11 +40,25 @@ function contentBox(img: HTMLImageElement) {
   return x1 < 0 ? { x: 0, y: 0, w, h } : { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 };
 }
 
-export async function imageToAnsi(src: string, width: number, indent = 0): Promise<string> {
+async function sample(src: string, width: number) {
   const img = await loadImage(src);
   const box = contentBox(img);
   const height = Math.max(2, Math.round((width * box.h) / box.w / 2) * 2);
-  const data = pixels(img, box.x, box.y, box.w, box.h, width, height);
+  return { height, data: pixels(img, box.x, box.y, box.w, box.h, width, height) };
+}
+
+export async function pixelate(src: string, width: number): Promise<string> {
+  const { height, data } = await sample(src, width);
+  for (let i = 3; i < data.length; i += 4) data[i] = data[i] > ALPHA_CUTOFF ? 255 : 0;
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  canvas.getContext("2d")!.putImageData(new ImageData(data, width, height), 0, 0);
+  return canvas.toDataURL();
+}
+
+export async function imageToAnsi(src: string, width: number, indent = 0): Promise<string> {
+  const { height, data } = await sample(src, width);
 
   const px = (x: number, y: number) => {
     const i = (y * width + x) * 4;

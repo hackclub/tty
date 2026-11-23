@@ -26,7 +26,7 @@ export function verifySession(token) {
   try {
     const p = JSON.parse(Buffer.from(data, "base64url").toString());
     if (typeof p.exp !== "number" || p.exp < Date.now() / 1000) return null;
-    return { sub: p.sub, slackId: p.slackId, name: p.name };
+    return { sub: p.sub, slackId: p.slackId, name: p.name, exp: p.exp };
   } catch {
     return null;
   }

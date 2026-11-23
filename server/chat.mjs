@@ -1,15 +1,20 @@
 import { randomUUID } from "node:crypto";
 import { WebSocketServer } from "ws";
 import { CHAT_PATH, MAX_MESSAGE_LENGTH, sanitize } from "../src/lib/chat-shared.mjs";
-import { SESSION_COOKIE, verifySession } from "../src/lib/session-token.mjs";
+import { SESSION_COOKIE } from "../src/lib/session-token.mjs";
 import { sameOrigin } from "./http.mjs";
+import { chatId, sessionFromToken } from "./session.mjs";
 import { createSlackBridge } from "./slack.mjs";
 
 const MAX_CONNECTIONS = 500;
 const MAX_TABS_PER_USER = 5;
 const RATE_WINDOW_MS = 10_000;
 const RATE_MAX = 8;
+const ABUSE_MAX = RATE_MAX * 3;
+const MAX_BUFFERED = 1024 * 1024;
 const HEARTBEAT_MS = 25_000;
+const CLOSE_NORMAL = 1000;
+const CLOSE_POLICY = 1008;
 const CLOSE_UNAUTHORIZED = 4001;
 const CLOSE_REFUSED = 4003;
 
@@ -33,28 +38,37 @@ export function createChat() {
   const sent = new Map();
 
   const send = (ws, event) => {
-    if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(event));
+    if (ws.readyState !== ws.OPEN) return;
+    if (ws.bufferedAmount > MAX_BUFFERED) return ws.close(CLOSE_POLICY, "too slow");
+    ws.send(JSON.stringify(event));
   };
+  const expired = (conn) => conn.exp * 1000 <= Date.now();
   const broadcast = (event) => {
     for (const c of connections.values()) send(c.ws, event);
   };
   const tabsOf = (slackId) => [...connections.values()].filter((c) => c.user.slackId === slackId);
   const slack =
     process.env.SLACK_SYNC === "on"
-      ? createSlackBridge({ onSlackMessage: (msg) => broadcast({ type: "msg", source: "slack", ...msg }) })
+      ? createSlackBridge({ onSlackMessage: (msg) => broadcast({ type: "msg", source: "slack", ...msg, id: chatId(msg.id) }) })
       : { post() {} };
-  const identity = (user) => ({ id: user.slackId, nick: user.name });
+  const identity = (user) => ({ id: chatId(user.slackId), nick: user.name });
   const online = () => [...new Map([...connections.values()].map((c) => [c.user.slackId, identity(c.user)])).values()];
+
+  function strike(conn) {
+    const now = Date.now();
+    const recent = (sent.get(conn.user.slackId) ?? []).filter((t) => now - t < RATE_WINDOW_MS);
+    recent.push(now);
+    sent.set(conn.user.slackId, recent);
+    if (recent.length > ABUSE_MAX) conn.ws.close(CLOSE_POLICY, "too many messages");
+    return recent;
+  }
 
   function say(conn, raw) {
     const text = sanitize(typeof raw === "string" ? raw : "");
     if (!text) return "empty message";
     if (text.length > MAX_MESSAGE_LENGTH) return `message too long (max ${MAX_MESSAGE_LENGTH} chars)`;
     const now = Date.now();
-    const recent = (sent.get(conn.user.slackId) ?? []).filter((t) => now - t < RATE_WINDOW_MS);
-    if (recent.length >= RATE_MAX) return "slow down a little";
-    recent.push(now);
-    sent.set(conn.user.slackId, recent);
+    if (strike(conn).length > RATE_MAX) return "slow down a little";
     broadcast({ type: "msg", ...identity(conn.user), text, ts: now });
     slack.post(conn.user, text);
     return null;
@@ -65,7 +79,7 @@ export function createChat() {
     const tabs = tabsOf(user.slackId);
     if (tabs.length >= MAX_TABS_PER_USER) return ws.close(CLOSE_REFUSED, "you have too many chat tabs open");
 
-    const conn = { id: randomUUID(), ws, user, alive: true };
+    const conn = { id: randomUUID(), ws, user, exp: user.exp, alive: true };
     if (tabs.length === 0) broadcast({ type: "join", ...identity(user) });
     connections.set(conn.id, conn);
     send(ws, { type: "welcome", ...identity(user), online: online() });
@@ -73,13 +87,18 @@ export function createChat() {
     ws.on("pong", () => (conn.alive = true));
     ws.on("message", (data, isBinary) => {
       if (isBinary) return;
+      if (expired(conn)) return ws.close(CLOSE_NORMAL, "session expired");
       let msg;
       try {
         msg = JSON.parse(data.toString());
       } catch {
+        strike(conn);
         return send(ws, { type: "error", error: "invalid message" });
       }
-      if (msg?.type !== "say") return send(ws, { type: "error", error: "unknown message type" });
+      if (msg?.type !== "say") {
+        strike(conn);
+        return send(ws, { type: "error", error: "unknown message type" });
+      }
       const error = say(conn, msg.text);
       if (error) send(ws, { type: "error", error });
     });
@@ -97,6 +116,10 @@ export function createChat() {
       if (times.every((t) => now - t >= RATE_WINDOW_MS)) sent.delete(slackId);
     }
     for (const c of connections.values()) {
+      if (expired(c)) {
+        c.ws.close(CLOSE_NORMAL, "session expired");
+        continue;
+      }
       if (!c.alive) {
         c.ws.terminate();
         continue;
@@ -126,8 +149,7 @@ export function createChat() {
       socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
       return;
     }
-    const token = cookie(req.headers.cookie, SESSION_COOKIE);
-    const user = token ? verifySession(token) : null;
+    const user = sessionFromToken(cookie(req.headers.cookie, SESSION_COOKIE));
     if (!user) return reject(CLOSE_UNAUTHORIZED, "not logged in");
     wss.handleUpgrade(req, socket, head, (ws) => wss.emit("connection", ws, user));
   }

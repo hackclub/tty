@@ -1,3 +1,5 @@
+import { sanitize } from "./chat-types";
+
 export const SGR = {
   reset: "\x1b[0m",
   bold: "\x1b[1m",
@@ -20,7 +22,22 @@ export const blue = (s: string) => paint(SGR.blue, s);
 export const magenta = (s: string) => paint(SGR.magenta, s);
 export const cyan = (s: string) => paint(SGR.cyan, s);
 
-export const link = (url: string, text = url) => `\x1b]8;;${url}\x1b\\${paint("\x1b[4m", text)}\x1b]8;;\x1b\\`;
+function safeLinkTarget(url: string) {
+  if (/[\x00-\x1f\x7f-\x9f]/.test(url)) return null;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.href : null;
+  } catch {
+    return null;
+  }
+}
+
+export function link(url: string, text = url) {
+  const label = sanitize(text);
+  const target = safeLinkTarget(url);
+  if (!target) return label;
+  return `\x1b]8;;${target}\x1b\\${paint("\x1b[4m", label)}\x1b]8;;\x1b\\`;
+}
 
 export const visibleLength = (s: string) =>
   s.replace(/\x1b\[[0-9;]*m|\x1b\]8;;.*?\x1b\\/g, "").length;

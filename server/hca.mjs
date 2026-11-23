@@ -10,7 +10,8 @@ export function hcaConfig() {
 }
 
 export function redirectUri(origin) {
-  return `${process.env.APP_URL ?? origin}/api/auth/callback`;
+  const base = process.env.NODE_ENV === "production" ? process.env.APP_URL : (process.env.APP_URL ?? origin);
+  return `${base}/api/auth/callback`;
 }
 
 export async function exchangeCode(code, redirect) {

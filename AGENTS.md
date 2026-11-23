@@ -22,7 +22,7 @@ Only one dev server can run per project directory. If one is already running, te
 - `ghostty-web` 0.4 for the terminal (xterm.js compatible API). `scripts/patch-ghostty-web.mjs` runs on `postinstall`: it copies the engine to `public/ghostty-vt.wasm` (gitignored), patches `ghostty-web/dist` to load it from there instead of a 560 KB base64 string, and switches the loader to `WebAssembly.compileStreaming`. `dist/index.html` preloads that file. If the script fails after a `ghostty-web` upgrade, update its pattern.
 - `scripts/client-build.mjs` generates `dist/index.html` (inline CSS, ASCII art embedded) and bundles `src/client/main.ts` into `dist/app.js` plus a dynamically imported ghostty chunk. It copies `public/` into `dist/` and precompresses text assets to `.br` / `.gz`. The server picks the right encoding at request time.
 - The font is self-hosted at `public/fonts/jetbrains-mono-latin.woff2`; `dist/index.html` declares its `@font-face` and the client waits for `document.fonts.load` before opening the terminal.
-- Postgres (`pg`) for RSVPs
+- Postgres (`pg`) for signups
 - Hack Club Auth (OIDC) for login, Slack Web API for channel invites
 - Contributed TUIs are WASM binaries that run in a Web Worker behind a fixed WASI-style ABI (no DOM, fetch or filesystem). Contributed code is never executed on the server.
 
@@ -33,18 +33,19 @@ server.mjs                    http server: static files, API routes, WebSocket u
 server/http.mjs               cookie parsing/serialization, send/json/html, origin helpers
 server/session.mjs            session cookie helpers (get/set/clear)
 server/hca.mjs                Hack Club Auth client (token exchange, user info)
-server/rsvp-store.mjs         Postgres access for RSVPs
+server/rsvp-store.mjs         Postgres access for signups (the `rsvps` table)
 server/auth-page.mjs          HTML for the login callback result page
 server/slack-invite.mjs       Slack channel invite helper
 server/chat.mjs               chat WebSocket server (auth, rate limits, broadcast)
 server/slack.mjs              Slack <-> chat bridge (draft, off unless SLACK_SYNC=on)
 src/client/main.ts            vanilla client entry: boots ghostty-web, wires input to the shell, registers WASM TUIs
+src/client/shop.ts            /shop page script: pixelates images, animates a clicked prize into a centered detail view
 src/client/tui-registry.generated.ts  generated list of contributed TUI commands
 src/workers/tui-host.ts       Web Worker host: WASI-style ABI, input buffering, output limits
 src/lib/tui-runner.ts         browser-side launcher for contributed WASM TUIs
 src/lib/shell.ts              the shell: line editor, history, command dispatch, modes
 src/lib/lazy-command.ts       registers commands whose implementation loads on first use
-src/lib/features/*.ts         one file per command (auth, chat, prizes, rsvp)
+src/lib/features/*.ts         one file per command (auth, chat, prizes, shop, guide)
 src/lib/soft-keyboard.ts      mobile keyboard input that ghostty-web drops
 src/lib/touch-scroll.ts       mobile touch-drag scrollback for the terminal
 src/lib/touch-exit.ts         double-tap/two-finger exit from fullscreen TUIs
@@ -55,12 +56,12 @@ src/lib/chat-shared.mjs       sanitize + limits, shared by browser and server/
 src/lib/terminal-theme.ts     Mellow theme, font family and size (no framework imports)
 scripts/client-build.mjs      static HTML generation, esbuild bundles, TUI registry, precompression
 scripts/tui-build.mjs         compile WAT sources in tuis/ with wabt
-scripts/guide-pages.mjs       renders guides/*.mdx to static pages at /guides/<name> (marked + shiki)
+scripts/guide-pages.mjs       renders guides/*.mdx to static pages at /guides/<name> (marked + shiki), and the /shop page from src/lib/prizes.mjs
 scripts/patch-ghostty-web.mjs postinstall: serve the wasm engine as a file
 tuis/                         contributed WASM TUIs, one directory per command (see tuis/README.md)
 guides/                       guides as .mdx with frontmatter (title, description) and images/; `hc guide <name>` opens the page
 public/ascii/ascii-art.txt    the background art
-public/fonts/                 self-hosted JetBrains Mono woff2
+public/fonts/                 self-hosted JetBrains Mono, plus Departure Mono for /shop
 public/prizes/                prize images
 public/ghostty-vt.wasm        generated on install, not committed
 dist/                         generated on build, not committed
@@ -95,19 +96,22 @@ Anything that needs the server goes through a route handler in `server.mjs` and 
 - Scopes are `openid profile slack_id`. Accounts without a linked Slack ID are refused, because identity is tied to Slack to prevent abuse.
 - The display name comes from cachet (`cachet.dunkirk.sh`) using the Slack ID, falling back to the profile name.
 - Sessions are an HMAC-signed cookie (`tty_session`, 30 days, httpOnly). Signing lives in `session-token.mjs` so `server/chat.mjs` can verify cookies on WebSocket upgrade.
-- Display names are not unique and can be changed in Slack. Do not treat a name as identity; use `slackId`. Chat events carry `{ id, nick }`; the client colors names by `id` and appends `#` plus the last four characters of the id when two people online share a name.
+- Display names are not unique and can be changed in Slack. Do not treat a name as identity; use `slackId` on the server. Raw Slack IDs never go to chat clients: chat events carry `{ id, nick }` where `id` is an opaque value, the first 16 hex characters of HMAC-SHA256(`SESSION_SECRET`, `chat:` + slackId). The client colors names by `id` and appends `#` plus the last four characters of the id when two people online share a name.
+- Sessions are stateless, so logout only clears the browser cookie. Rotating `SESSION_SECRET` invalidates every session; `BANNED_SLACK_IDS` blocks a specific user (rejected on session read, chat upgrade and login callback).
+- `/api/auth/login` and `/api/auth/callback` are rate limited per IP in memory (20 per minute, last `X-Forwarded-For` entry, which the Orchard ingress appends). Logout requires a same-origin `Origin` header.
+- Every response carries security headers (nosniff, same-origin referrer policy, frame denial, COOP, HSTS in production); HTML also gets a CSP set in `server/http.mjs`, and the auth result page uses its own CSP with the sha256 of its inline script.
 
 ## Chat
 
 - `hc chat` opens a WebSocket to `/api/chat`, handled by `server/chat.mjs` directly in the Node server.
-- Nothing is stored. Messages only reach people connected at that moment.
+- The server stores nothing. Messages only reach people connected at that moment, except that when `SLACK_SYNC=on` web chat is mirrored into #tty on Slack, which Slack stores.
 - Upgrades require a valid session cookie and a same-origin `Origin` header. Limits: 500 connections, 5 tabs per user, 8 messages per 10 s, 300 characters, 4 KB frames.
 - All text is passed through `sanitize` (strips control and bidi characters) on the server and again on the client.
 - State is in memory, so the app must run as exactly one instance.
 
 ## Data
 
-- RSVPs live in Postgres in the `rsvps` table (`slack_id` primary key, `name`, `sub`, `at`). The table is created on first use. RSVPing twice is a no-op that retries the Slack invite.
+- Signups live in Postgres in the `rsvps` table (`slack_id` primary key, `name`, `sub`, `at`). The table is created on first use. Every login (`hc auth login`) records the signup best-effort (a DB error is logged, never fails the login; a repeat is a no-op) and invites the person to #tty on Slack. `already_in_channel` counts as ok, so a failed invite retries on the next login. The invite result is held in memory for about 2 minutes and returned once by `/api/auth/me` as `slack` plus `channelUrl`, which the terminal prints.
 
 ## Environment
 
@@ -115,8 +119,9 @@ Anything that needs the server goes through a route handler in `server.mjs` and 
 | --- | --- |
 | `HCA_CLIENT_ID`, `HCA_CLIENT_SECRET` | Hack Club Auth app |
 | `SESSION_SECRET` | session signing key, at least 32 characters |
-| `APP_URL` | public origin; required behind a proxy so the OAuth redirect URI is correct |
-| `DATABASE_URL` | Postgres for RSVPs |
+| `APP_URL` | public origin; required in production (the server refuses to start without it) and the only origin used for the OAuth redirect URI |
+| `BANNED_SLACK_IDS` | comma-separated Slack IDs refused at login, session read and chat |
+| `DATABASE_URL` | Postgres for signups |
 | `SLACK_BOT_TOKEN`, `SLACK_CHANNEL_ID` | bot that invites people to #tty |
 | `SLACK_SYNC`, `SLACK_APP_TOKEN` | Slack bridge, off unless `SLACK_SYNC=on` |
 

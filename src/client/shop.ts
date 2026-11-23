@@ -1,0 +1,168 @@
+import { pixelate } from "../lib/ansi-image";
+
+const DISSOLVE = [32, 18, 10];
+const SHARPEN = [14, 20, 28, 40, 56, 80, 112, 150, 190];
+const STEP_MS = 55;
+
+const grid = document.querySelector<HTMLElement>(".grid");
+const stage = document.querySelector<HTMLElement>(".stage");
+const back = document.querySelector<HTMLButtonElement>(".back");
+const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+type Opened = { tile: HTMLButtonElement; detail: HTMLElement; scroll: number };
+
+let opened: Opened | null = null;
+let busy = false;
+let run = 0;
+
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function original(img: HTMLImageElement) {
+  return (img.dataset.original ??= img.getAttribute("src") ?? "");
+}
+
+function setName(el: Element | null | undefined, name: string) {
+  if (el instanceof HTMLElement) el.style.viewTransitionName = name;
+}
+
+function transition(update: () => void) {
+  if (reduced || !document.startViewTransition) {
+    update();
+    return Promise.resolve();
+  }
+  return document.startViewTransition(update).finished.catch(() => {});
+}
+
+async function play(img: HTMLImageElement, widths: number[], id: number) {
+  const frames = await Promise.all(widths.map((width) => pixelate(original(img), width)));
+  for (const frame of frames) {
+    if (id !== run) return;
+    img.src = frame;
+    await wait(STEP_MS);
+  }
+}
+
+function parts(tile: HTMLButtonElement, detail: HTMLElement) {
+  return {
+    tileImg: tile.querySelector("img")!,
+    tileName: tile.querySelector("h3"),
+    art: detail.querySelector<HTMLImageElement>(".art img")!,
+    name: detail.querySelector("h2"),
+  };
+}
+
+async function show(n: string, animate: boolean) {
+  const tile = document.querySelector<HTMLButtonElement>(`.tile[data-prize="${CSS.escape(n)}"]`);
+  const detail = document.getElementById(`prize-${n}`);
+  if (!tile || !detail || !grid || !stage || opened || busy) return;
+  busy = true;
+  const id = ++run;
+  const motion = animate && !reduced;
+  const { tileImg, tileName, art, name } = parts(tile, detail);
+  const item = tile.closest("li");
+  opened = { tile, detail, scroll: scrollY };
+
+  if (motion) {
+    item?.classList.add("picked");
+    grid.classList.add("leaving");
+    await play(tileImg, DISSOLVE, id);
+  }
+  original(art);
+  art.src = await pixelate(original(art), motion ? DISSOLVE[DISSOLVE.length - 1] : SHARPEN[SHARPEN.length - 1]);
+
+  setName(tileImg, "prize-art");
+  setName(tileName, "prize-name");
+  const update = () => {
+    setName(tileImg, "");
+    setName(tileName, "");
+    grid.hidden = true;
+    stage.hidden = false;
+    detail.hidden = false;
+    setName(art, "prize-art");
+    setName(name, "prize-name");
+    scrollTo(0, 0);
+  };
+  if (motion) await transition(update);
+  else update();
+
+  setName(art, "");
+  setName(name, "");
+  if (tileImg.dataset.pixel) tileImg.src = tileImg.dataset.pixel;
+  grid.classList.remove("leaving");
+  item?.classList.remove("picked");
+  back?.focus({ preventScroll: true });
+  busy = false;
+
+  if (motion) await play(art, SHARPEN, id);
+}
+
+async function hide() {
+  if (!opened || !grid || !stage || busy) return;
+  busy = true;
+  run++;
+  const { tile, detail, scroll } = opened;
+  const { tileImg, tileName, art, name } = parts(tile, detail);
+  opened = null;
+
+  setName(art, "prize-art");
+  setName(name, "prize-name");
+  await transition(() => {
+    setName(art, "");
+    setName(name, "");
+    detail.hidden = true;
+    stage.hidden = true;
+    grid.hidden = false;
+    setName(tileImg, "prize-art");
+    setName(tileName, "prize-name");
+    scrollTo(0, scroll);
+  });
+  setName(tileImg, "");
+  setName(tileName, "");
+  tile.focus({ preventScroll: true });
+  busy = false;
+}
+
+function close() {
+  if (!opened) return;
+  if (history.state?.prize) history.back();
+  else {
+    history.replaceState(null, "", location.pathname + location.search);
+    void hide();
+  }
+}
+
+for (const img of document.querySelectorAll<HTMLImageElement>("img[data-px]")) {
+  if (!img.getAttribute("src")) continue;
+  pixelate(original(img), Number(img.dataset.px))
+    .then((url) => {
+      img.dataset.pixel = url;
+      img.src = url;
+    })
+    .catch(() => {})
+    .finally(() => img.classList.add("px-done"));
+}
+
+for (const tile of document.querySelectorAll<HTMLButtonElement>(".tile[data-prize]")) {
+  tile.addEventListener("click", () => {
+    if (opened || busy) return;
+    const n = tile.dataset.prize!;
+    history.pushState({ prize: n }, "", `#${n}`);
+    void show(n, true);
+  });
+}
+
+back?.addEventListener("click", close);
+stage?.addEventListener("click", (event) => {
+  if (event.target === stage) close();
+});
+addEventListener("keydown", (event) => {
+  if (event.key === "Escape") close();
+});
+addEventListener("popstate", () => {
+  const n = location.hash.slice(1);
+  if (opened) void hide();
+  else if (n) void show(n, true);
+});
+
+const initial = location.hash.slice(1);
+if (initial) void show(initial, false);

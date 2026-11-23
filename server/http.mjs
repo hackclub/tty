@@ -23,8 +23,59 @@ export function serializeCookie(name, value, { path = "/", maxAge, httpOnly, sam
   return out;
 }
 
+const CSP = [
+  "default-src 'self'",
+  "script-src 'self' 'wasm-unsafe-eval'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "font-src 'self'",
+  "connect-src 'self'",
+  "worker-src 'self' blob:",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+].join("; ");
+
+export function withSecurityHeaders(headers = {}) {
+  const out = {
+    "x-content-type-options": "nosniff",
+    "referrer-policy": "same-origin",
+    "x-frame-options": "DENY",
+    "cross-origin-opener-policy": "same-origin",
+    ...headers,
+  };
+  if (process.env.NODE_ENV === "production") out["strict-transport-security"] ??= "max-age=31536000; includeSubDomains";
+  if (String(out["content-type"] ?? "").startsWith("text/html")) out["content-security-policy"] ??= CSP;
+  return out;
+}
+
+export function clientIp(req) {
+  const forwarded = req.headers["x-forwarded-for"];
+  const nearest = typeof forwarded === "string" ? forwarded.split(",").at(-1).trim() : "";
+  return nearest || req.socket.remoteAddress || "unknown";
+}
+
+export function createRateLimiter({ limit, windowMs, maxEntries = 10_000 }) {
+  const hits = new Map();
+  return (key) => {
+    const now = Date.now();
+    if (hits.size >= maxEntries) {
+      for (const [k, v] of hits) if (v.reset <= now) hits.delete(k);
+      if (hits.size >= maxEntries) hits.delete(hits.keys().next().value);
+    }
+    const entry = hits.get(key);
+    if (!entry || entry.reset <= now) {
+      hits.set(key, { count: 1, reset: now + windowMs });
+      return true;
+    }
+    entry.count += 1;
+    return entry.count <= limit;
+  };
+}
+
 export function send(res, status, body, headers = {}) {
-  const out = { status, headers: { ...headers } };
+  const out = { status, headers: withSecurityHeaders(headers) };
   if (out.headers["set-cookie"] && !Array.isArray(out.headers["set-cookie"])) {
     out.headers["set-cookie"] = [out.headers["set-cookie"]];
   }

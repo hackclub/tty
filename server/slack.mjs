@@ -1,10 +1,12 @@
 import WebSocket from "ws";
+import { MAX_MESSAGE_LENGTH, sanitize } from "../src/lib/chat-shared.mjs";
 
 const PROFILE_TTL_MS = 60 * 60 * 1000;
 const MAX_PROFILES = 2000;
 const MAX_MENTIONS = 10;
 const SLACK_USER_ID = /^[UW][A-Z0-9]{2,20}$/;
-const MAX_TEXT = 1000;
+const MAX_TEXT = MAX_MESSAGE_LENGTH;
+const MAX_NICK = 32;
 const profiles = new Map();
 
 export async function slackProfile(slackId) {
@@ -92,14 +94,15 @@ export function createSlackBridge({ onSlackMessage }) {
     if (event.thread_ts && event.thread_ts !== event.ts && event.subtype !== "thread_broadcast") return;
     if (!event.user) return;
 
-    let text = await fromSlackMarkup(event.text ?? "");
+    let text = sanitize(await fromSlackMarkup(event.text ?? ""));
     if (event.files?.length) text = `${text} [${event.files.length === 1 ? "file" : `${event.files.length} files`}]`.trim();
+    text = sanitize(text).slice(0, MAX_TEXT);
     if (!text) return;
     const profile = await slackProfile(event.user);
     onSlackMessage({
       id: event.user,
-      nick: profile.name || "someone on slack",
-      text: text.slice(0, MAX_TEXT),
+      nick: sanitize(profile.name ?? "").slice(0, MAX_NICK) || "someone on slack",
+      text,
       ts: Math.round(Number(event.ts) * 1000) || Date.now(),
     });
   }

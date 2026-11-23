@@ -26,6 +26,20 @@ const escapeHtml = (s) =>
 const slugify = (s) =>
   s.toLowerCase().replace(/<[^>]+>/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 
+export function safeHref(href, guide) {
+  const trimmed = String(href ?? "").trim();
+  const normalized = trimmed.replace(/[\u0000-\u0020\u007f-\u009f\u200b-\u200f\u2028\u2029\ufeff]/g, "").toLowerCase();
+  const allowed =
+    /^https?:/.test(normalized) ||
+    normalized.startsWith("mailto:") ||
+    normalized.startsWith("#") ||
+    (normalized.startsWith("/") && !/^\/[/\\]/.test(normalized));
+  if (!allowed || trimmed !== trimmed.replace(/[\u0000-\u001f\u007f-\u009f]/g, "")) {
+    throw new Error(`guides/${guide}.mdx: link ${JSON.stringify(trimmed)} must be http, https, mailto, a /path or a #fragment`);
+  }
+  return trimmed;
+}
+
 function pngSize(buffer) {
   if (buffer.length < 24 || buffer.toString("ascii", 1, 4) !== "PNG") return null;
   return { width: buffer.readUInt32BE(16), height: buffer.readUInt32BE(20) };
@@ -66,7 +80,7 @@ footer a{color:var(--dim)}
 @media (max-width:600px){body{font-size:14px}h1{font-size:20px}pre{padding:12px;font-size:13px}}
 `;
 
-function layout({ title, description, crumbs, body, iconVersion }) {
+function layout({ title, description, crumbs, body, iconVersion, wide = false, extraCss = "", footer = true, script = "", head = "" }) {
   const nav = crumbs
     .map(([label, href]) => (href ? `<a href="${href}">${escapeHtml(label)}</a>` : escapeHtml(label)))
     .join(" / ");
@@ -79,15 +93,15 @@ function layout({ title, description, crumbs, body, iconVersion }) {
 <meta name="description" content="${escapeHtml(description)}">
 <link rel="icon" href="/ico.png?v=${iconVersion}" type="image/png" sizes="64x64">
 <link rel="preload" href="/fonts/jetbrains-mono-latin.woff2" as="font" type="font/woff2" crossorigin>
-<style>${css}</style>
+${head}<style>${css}${extraCss}</style>
 </head>
 <body>
-<main>
+<main${wide ? ' class="wide"' : ""}>
 <nav>${nav}</nav>
 ${body}
-<footer>tty is a Hack Club YSWS for terminal apps. <a href="/">open the terminal</a></footer>
-</main>
-</body>
+${footer ? `<footer>tty is a Hack Club YSWS for terminal apps. <a href="/">open the terminal</a></footer>
+` : ""}</main>
+${script ? `<script type="module" src="${script}"></script>\n` : ""}</body>
 </html>
 `;
 }
@@ -119,6 +133,13 @@ export async function createGuideRenderer({ iconVersion }) {
           const dims = size ? ` width="${size.width / 2}" height="${size.height / 2}"` : "";
           return `<figure><img src="${image.url}" alt="${escapeHtml(text)}"${dims} loading="lazy" decoding="async"><figcaption>${escapeHtml(text)}</figcaption></figure>`;
         },
+        link({ href, title, tokens }) {
+          const target = safeHref(href, name);
+          const text = this.parser.parseInline(tokens);
+          const titleAttr = title ? ` title="${escapeHtml(title)}"` : "";
+          const rel = /^https?:/i.test(target) ? ' rel="noopener noreferrer"' : "";
+          return `<a href="${escapeHtml(target)}"${titleAttr}${rel}>${text}</a>`;
+        },
         paragraph({ tokens }) {
           if (tokens.length === 1 && tokens[0].type === "image") return this.parser.parseInline(tokens) + "\n";
           return `<p>${this.parser.parseInline(tokens)}</p>\n`;
@@ -149,4 +170,104 @@ export async function createGuideRenderer({ iconVersion }) {
   }
 
   return { renderGuide, renderIndex };
+}
+
+const SECTIONS = [(p) => p.category !== "game", (p) => p.category === "game"];
+
+function hoursLabel(hours) {
+  const [, n, rest] = /^(\d+)h(.*)$/.exec(hours) ?? [null, hours, ""];
+  const amount = `${n} ${n === "1" ? "hour" : "hours"}`;
+  if (rest === "/mo") return `${amount} / month`;
+  if (rest.startsWith("/$")) return `${amount} per $${rest.slice(2)}`;
+  return amount;
+}
+
+const shopCss = `
+@font-face{font-family:"Departure Mono";src:url("/fonts/departure-mono.woff2") format("woff2");font-display:swap}
+main.wide{max-width:760px}
+nav{font-family:"Departure Mono",monospace;font-size:13px}
+.section{margin:64px 0 0}
+.section:first-of-type{margin-top:8px}
+.tiles{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(4,1fr);gap:10px 8px}
+.tiles li{margin:0;display:flex}
+.tile{flex:1;font:inherit;color:inherit;background:none;cursor:pointer;display:flex;flex-direction:column;align-items:center;text-align:center;gap:10px;padding:16px 8px 14px;border-radius:10px;border:1px solid transparent;transition:background .15s,border-color .15s}
+.tile:hover,.tile:focus-visible{background:var(--panel);border-color:#3a3a3e;outline:none}
+.tile .pic{height:84px;width:100%;display:flex;align-items:center;justify-content:center}
+.tile img{max-width:92%;max-height:100%;object-fit:contain;border-radius:3px;transition:transform .2s}
+.tile:hover img,.tile:focus-visible img{transform:translateY(-3px)}
+.tile h3{margin:0;font-size:14px;line-height:1.3;font-weight:600;color:#e6e4ea}
+.tile .cost{font-family:"Departure Mono",monospace;font-size:11px;color:var(--accent);opacity:.85;line-height:1.2}
+img[data-px]{image-rendering:pixelated;border-radius:0!important}
+img[data-px]:not(.px-done){visibility:hidden}
+.tile img[data-px]{width:92%;height:auto}
+.tiles li{transition:opacity .22s ease,transform .22s ease,filter .22s ease;transition-delay:calc(var(--i) * 12ms)}
+.grid.leaving .tiles li{opacity:0;transform:translateY(14px) scale(.92);filter:blur(2px)}
+.grid.leaving .tiles li.picked{opacity:1;transform:none;filter:none}
+.stage{min-height:calc(100dvh - 180px);display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:8px 0 40px}
+.stage[hidden],.detail[hidden]{display:none}
+.back{font:12px/1 "Departure Mono",monospace;color:var(--dim);background:none;border:1px solid #3a3a3e;border-radius:6px;padding:7px 10px;cursor:pointer;margin:0 0 36px}
+.back:hover,.back:focus-visible{color:var(--bg);background:var(--accent);border-color:var(--accent);outline:none}
+.detail{display:flex;flex-direction:column;align-items:center;max-width:56ch}
+.detail .art{display:flex;align-items:center;justify-content:center;width:min(460px,86vw);height:300px}
+.detail .art img{width:100%;height:100%;object-fit:contain;image-rendering:pixelated}
+.detail h2{margin:32px 0 6px;font-size:28px;line-height:1.2;color:#efedf2}
+.detail .link{margin:0 0 18px;color:var(--dim);font-size:14px}
+.detail .link a{color:var(--link)}
+.detail .link a:hover{color:var(--accent)}
+.detail .desc{margin:0 0 18px;font-size:15px;line-height:1.7;color:#d6d4da;}
+.detail .meta{margin:0;font-family:"Departure Mono",monospace;font-size:12px;color:var(--dim)}
+.detail .meta b{color:var(--accent);font-weight:400}
+.detail .reveal{opacity:0;transform:translateY(6px);animation:rise .35s ease forwards;animation-delay:var(--d)}
+@keyframes rise{to{opacity:1;transform:none}}
+::view-transition-group(prize-art){animation-duration:.5s;animation-timing-function:cubic-bezier(.2,.8,.2,1)}
+::view-transition-old(prize-art),::view-transition-new(prize-art){height:100%;object-fit:contain;image-rendering:pixelated}
+::view-transition-group(prize-name){animation-duration:.5s;animation-timing-function:cubic-bezier(.2,.8,.2,1)}
+::view-transition-old(root),::view-transition-new(root){animation-duration:.25s}
+@media (max-width:600px){.tiles{grid-template-columns:repeat(6,1fr);gap:6px 4px}.tiles li{grid-column:span 2}.tile{padding:12px 4px}.tile .pic{height:64px}.tile h3{font-size:13px}.detail .art{height:220px}.detail h2{font-size:22px}}
+@media (prefers-reduced-motion:reduce){.tile img,.tiles li{transition:none}.detail .reveal{animation:none;opacity:1;transform:none}}
+`;
+
+const lower = (text) => text.toLowerCase().replace(/hack club/g, "Hack Club");
+
+const domain = (url) => new URL(url).hostname.replace(/^www\./, "");
+
+const FONT_PRELOADS = ["departure-mono"]
+  .map((name) => `<link rel="preload" href="/fonts/${name}.woff2" as="font" type="font/woff2" crossorigin>\n`)
+  .join("");
+
+export function renderShop({ prizes, iconVersion, script }) {
+  const description = "everything you can get for the hours you put into tty";
+  const tile = (p) => {
+    const n = prizes.indexOf(p) + 1;
+    return `<li style="--i:${prizes.indexOf(p) % 16}"><button type="button" class="tile" data-prize="${n}">
+<span class="pic"><img src="${escapeHtml(p.image)}" alt="" data-px="56" decoding="async"></span>
+<h3>${escapeHtml(lower(p.name))}</h3>
+<span class="cost">${escapeHtml(hoursLabel(p.hours))}</span>
+</button></li>`;
+  };
+  const detail = (p, i) => {
+    const n = i + 1;
+    const link = p.url
+      ? `<p class="link reveal" style="--d:.08s">check it out on <a href="${escapeHtml(p.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(domain(p.url))}</a></p>`
+      : "";
+    return `<article class="detail" id="prize-${n}" aria-labelledby="prize-${n}-name" hidden>
+<div class="art"><img src="${escapeHtml(p.image)}" alt="${escapeHtml(p.name)}" loading="lazy" decoding="async"></div>
+<h2 id="prize-${n}-name">${escapeHtml(lower(p.name))}</h2>
+${link}
+<p class="desc reveal" style="--d:.14s">${escapeHtml(lower(p.description))}</p>
+<p class="meta reveal" style="--d:.2s"><b>${escapeHtml(hoursLabel(p.hours))}</b></p>
+</article>`;
+  };
+  const sections = SECTIONS.map((match) => {
+    const list = prizes.filter(match);
+    if (!list.length) return "";
+    return `<section class="section">
+<ul class="tiles">
+${list.map(tile).join("\n")}
+</ul>
+</section>`;
+  }).join("\n");
+  const body = `<div class="grid">\n${sections}\n</div>\n<div class="stage" hidden>\n<button type="button" class="back">back</button>\n${prizes.map(detail).join("\n")}\n</div>`;
+  const page = layout({ title: "shop", description, crumbs: [["tty", "/"], ["shop"]], body, iconVersion, wide: true, extraCss: shopCss, footer: false, script, head: FONT_PRELOADS });
+  return page.replace("<main", `<noscript><style>img[data-px]:not(.px-done){visibility:visible}</style></noscript>\n<main`);
 }

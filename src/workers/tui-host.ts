@@ -10,6 +10,7 @@ const ctx = self as unknown as {
 };
 
 const MAX_OUTPUT_PER_SECOND = 1_000_000;
+const MAX_IOVS = 1024;
 const EXIT = Symbol("exit");
 
 let memory = new WebAssembly.Memory({ initial: 16, maximum: 256 });
@@ -44,20 +45,23 @@ function write(bytes: Uint8Array) {
 const wasi = {
   fd_write(fd: number, iovs: number, iovsLen: number, nwrittenPtr: number) {
     if (fd !== 1 && fd !== 2) return 8;
+    if (iovsLen > MAX_IOVS) return 28;
     const dv = view();
-    const parts: Uint8Array[] = [];
+    const lengths: number[] = [];
     let total = 0;
     for (let i = 0; i < iovsLen; i++) {
-      const ptr = dv.getUint32(iovs + i * 8, true);
       const len = dv.getUint32(iovs + i * 8 + 4, true);
-      parts.push(new Uint8Array(memory.buffer, ptr, len));
       total += len;
+      if (total > MAX_OUTPUT_PER_SECOND) throw new Error("tui exceeded output limit");
+      lengths.push(len);
     }
     const merged = new Uint8Array(total);
     let offset = 0;
-    for (const part of parts) {
-      merged.set(part, offset);
-      offset += part.length;
+    for (let i = 0; i < iovsLen; i++) {
+      const ptr = dv.getUint32(iovs + i * 8, true);
+      if (ptr + lengths[i] > memory.buffer.byteLength) return 21;
+      merged.set(new Uint8Array(memory.buffer, ptr, lengths[i]), offset);
+      offset += lengths[i];
     }
     write(merged);
     dv.setUint32(nwrittenPtr, total, true);

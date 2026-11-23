@@ -5,7 +5,6 @@ import {
   readFile,
   readdir,
   rm,
-  stat,
   writeFile,
 } from "node:fs/promises";
 import { createBrotliCompress, createGzip } from "node:zlib";
@@ -15,13 +14,16 @@ import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { buildTuiWat } from "./tui-build.mjs";
-import { createGuideRenderer } from "./guide-pages.mjs";
+import { createGuideRenderer, renderShop } from "./guide-pages.mjs";
+import { PRIZES } from "../src/lib/prizes.mjs";
+import { assertNoSymlinks, assertRegularFile, readRegularFile } from "./safe-fs.mjs";
 
 const root = new URL("../", import.meta.url);
 const publicDir = new URL("../public/", import.meta.url);
 const distDir = new URL("../dist/", import.meta.url);
 const entry = new URL("../src/client/main.ts", import.meta.url);
 const workerEntry = new URL("../src/workers/tui-host.ts", import.meta.url);
+const shopEntry = new URL("../src/client/shop.ts", import.meta.url);
 const tuisDir = new URL("../tuis/", import.meta.url);
 const registryFile = new URL(
   "../src/client/tui-registry.generated.ts",
@@ -41,12 +43,21 @@ const RESERVED = new Set([
   "auth",
   "chat",
   "prizes",
-  "rsvp",
+  "shop",
+  "store",
   "login",
   "logout",
   "whoami",
 ]);
 const MAX_TUI_BYTES = 2_000_000;
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
+
+const hasImageMagic = (src, buffer) =>
+  src.endsWith(".png")
+    ? buffer.subarray(0, 4).equals(PNG_MAGIC)
+    : buffer.length >= 12 &&
+      buffer.toString("latin1", 0, 4) === "RIFF" &&
+      buffer.toString("latin1", 8, 12) === "WEBP";
 
 const escapeHtml = (s) =>
   s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -158,12 +169,13 @@ async function buildTuis() {
   await mkdir(new URL("tuis/", distDir), { recursive: true });
 
   for (const dir of dirs) {
-    if (!dir.isDirectory()) continue;
     const base = `tuis/${dir.name}`;
+    if (dir.isSymbolicLink()) throw new Error(`${base}: symlinks are not allowed`);
+    if (!dir.isDirectory()) continue;
     let manifest;
     try {
       manifest = JSON.parse(
-        await readFile(new URL(`${dir.name}/manifest.json`, tuisDir), "utf8"),
+        await readRegularFile(new URL(`${dir.name}/manifest.json`, tuisDir), tuisDir, "utf8"),
       );
     } catch (err) {
       throw new Error(`${base}: invalid manifest.json: ${err.message}`);
@@ -193,8 +205,11 @@ async function buildTuis() {
       throw new Error(`${base}: wasm must be a .wasm filename`);
     }
     const source = new URL(`${dir.name}/${wasm}`, tuisDir);
-    const info = await stat(source).catch(() => null);
-    if (!info?.isFile() || info.size === 0 || info.size > MAX_TUI_BYTES) {
+    const info = await assertRegularFile(source, tuisDir).catch((err) => {
+      if (err.code === "ENOENT") return null;
+      throw err;
+    });
+    if (!info || info.size === 0 || info.size > MAX_TUI_BYTES) {
       throw new Error(
         `${base}: ${wasm} must exist and be at most ${MAX_TUI_BYTES} bytes`,
       );
@@ -226,6 +241,7 @@ const printable = (s) =>
 async function buildGuides(iconVersion) {
   const { renderGuide, renderIndex } = await createGuideRenderer({ iconVersion });
   const entries = [];
+  const usedImages = new Map();
   let files = [];
   try {
     files = await readdir(guidesDir, { withFileTypes: true });
@@ -233,13 +249,15 @@ async function buildGuides(iconVersion) {
   await mkdir(new URL("guides/", distDir), { recursive: true });
 
   for (const file of files) {
-    if (!file.isFile() || !file.name.endsWith(".mdx")) continue;
+    if (!file.name.endsWith(".mdx")) continue;
+    if (file.isSymbolicLink()) throw new Error(`guides/${file.name}: symlinks are not allowed`);
+    if (!file.isFile()) continue;
     const name = file.name.slice(0, -4);
     const where = `guides/${file.name}`;
     if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(name)) {
       throw new Error(`${where}: filename must be a lowercase slug`);
     }
-    const text = await readFile(new URL(file.name, guidesDir), "utf8");
+    const text = await readRegularFile(new URL(file.name, guidesDir), guidesDir, "utf8");
     const { title, description } = parseFrontmatter(text, where);
     if (!printable(title) || !printable(description)) {
       throw new Error(`${where}: title and description must be 1-80 printable ASCII characters`);
@@ -253,8 +271,14 @@ async function buildGuides(iconVersion) {
       if (!/^\.\/images\/[a-z0-9/._-]+\.(png|webp)$/.test(src) || src.includes("..")) {
         throw new Error(`${where}: image ${src} must be ./images/<path>.png or .webp`);
       }
-      const image = await readFile(new URL(src, guidesDir)).catch(() => null);
-      if (!image) throw new Error(`${where}: image ${src} not found`);
+      const image = await readRegularFile(new URL(src, guidesDir), guidesDir).catch((err) => {
+        if (err.code === "ENOENT") throw new Error(`${where}: image ${src} not found`);
+        throw err;
+      });
+      if (!hasImageMagic(src, image)) {
+        throw new Error(`${where}: image ${src} is not a valid ${src.slice(src.lastIndexOf(".") + 1)} file`);
+      }
+      usedImages.set(src, image);
       hash.update(image);
       const imageVersion = createHash("sha256").update(image).digest("hex").slice(0, 8);
       images.set(src, { buffer: image, url: `/guides/${src.slice(2)}?v=${imageVersion}` });
@@ -273,11 +297,11 @@ async function buildGuides(iconVersion) {
       version: hash.digest("hex").slice(0, 8),
     });
   }
-  await cp(new URL("images/", guidesDir), new URL("guides/images/", distDir), {
-    recursive: true,
-  }).catch((err) => {
-    if (err.code !== "ENOENT") throw err;
-  });
+  for (const [src, image] of usedImages) {
+    const target = new URL(`guides/${src.slice(2)}`, distDir);
+    await mkdir(new URL("./", target), { recursive: true });
+    await writeFile(target, image);
+  }
 
   entries.sort((a, b) => a.name.localeCompare(b.name));
   await writeFile(new URL("guides/index.html", distDir), renderIndex(entries));
@@ -297,6 +321,19 @@ export async function buildClient() {
     .digest("hex")
     .slice(0, 8);
   await buildGuides(iconVersion);
+  const shop = await build({
+    entryPoints: [shopEntry.pathname],
+    outdir: distDir.pathname,
+    entryNames: "shop-[hash]",
+    bundle: true,
+    format: "esm",
+    target: "es2022",
+    minify: true,
+    legalComments: "none",
+    metafile: true,
+  });
+  const shopScript = "/" + path.basename(Object.keys(shop.metafile.outputs)[0]);
+  await writeFile(new URL("shop.html", distDir), renderShop({ prizes: PRIZES, iconVersion, script: shopScript }));
 
   const worker = await build({
     entryPoints: [workerEntry.pathname],
@@ -337,7 +374,8 @@ export async function buildClient() {
     .digest("hex")
     .slice(0, 8);
 
-  await cp(publicDir, distDir, { recursive: true });
+  await assertNoSymlinks(publicDir);
+  await cp(publicDir, distDir, { recursive: true, dereference: false });
 
   const art = await asciiArt();
   const cols = Math.max(...art.split("\n").map((l) => l.length));

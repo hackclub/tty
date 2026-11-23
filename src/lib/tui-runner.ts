@@ -1,4 +1,5 @@
-import { error } from "./ansi";
+import { dim, error } from "./ansi";
+import { createTuiOutputFilter } from "./tui-output";
 import type { Command, PassthroughMode } from "./shell";
 import type { TuiEntry } from "../client/tui-registry.generated";
 
@@ -20,13 +21,13 @@ export function wasmTuiCommand(tui: TuiEntry): Command {
       let active = false;
       let closing = false;
       let ready = false;
+      const filterOutput = createTuiOutputFilter();
 
       const leave = (message?: string) => {
         if (!active) return;
         active = false;
         worker.terminate();
-        shell.exitPassthrough();
-        if (message) shell.println(message);
+        shell.exitPassthrough(message ?? dim(`tui ${tui.name} exited`));
       };
 
       const mode: PassthroughMode = {
@@ -71,7 +72,7 @@ export function wasmTuiCommand(tui: TuiEntry): Command {
           ready = true;
           clearTimeout(timeout);
         } else if (message.type === "out") {
-          shell.write(message.data);
+          shell.write(filterOutput(message.data));
         } else if (message.type === "exit") {
           clearTimeout(timeout);
           if (message.code !== 0) leave(error(`tui exited with code ${message.code}`));
