@@ -121,7 +121,11 @@ async function boot() {
     );
     for (const tui of TUIS) {
       shell.register(
-        lazyCommand(tui.name, [[tui.name, tui.summary]], async () => (await import("../lib/tui-runner")).wasmTuiCommand(tui)),
+        lazyCommand(tui.name, [[tui.name, tui.summary]], async () =>
+          tui.name === "submit"
+            ? (await import("../lib/opentui")).openTuiCommand()
+            : (await import("../lib/tui-runner")).wasmTuiCommand(tui),
+        ),
       );
     }
     shell.alias("login", ["auth", "login"]);

@@ -12,20 +12,60 @@ type WorkerEvent =
   | { type: "exit"; code: number }
   | { type: "error"; error: string };
 
+type Profile = { firstName: string; lastName: string; email: string; name: string; slackId: string };
+
+const EMPTY_PROFILE: Profile = { firstName: "", lastName: "", email: "", name: "", slackId: "" };
+
+type SessionProfile = { profile: Profile; loggedIn: boolean };
+
+async function fetchProfile(): Promise<SessionProfile> {
+  try {
+    const res = await fetch("/api/auth/me", { cache: "no-store" });
+    if (!res.ok) return { profile: { ...EMPTY_PROFILE }, loggedIn: false };
+    const me = (await res.json()) as { user?: Partial<Profile> | null };
+    if (!me.user) return { profile: { ...EMPTY_PROFILE }, loggedIn: false };
+    const user = me.user;
+    const str = (value: unknown) => (typeof value === "string" ? value : "");
+    return {
+      profile: {
+        firstName: str(user.firstName),
+        lastName: str(user.lastName),
+        email: str(user.email),
+        name: str(user.name),
+        slackId: str(user.slackId),
+      },
+      loggedIn: true,
+    };
+  } catch {
+    return { profile: { ...EMPTY_PROFILE }, loggedIn: false };
+  }
+}
+
 export function wasmTuiCommand(tui: TuiEntry): Command {
   return {
     name: tui.name,
     help: [[tui.name, tui.summary]],
-    run(_args, { shell }) {
+    async run(_args, { shell }) {
+      let profile: Profile = { ...EMPTY_PROFILE };
+      if (tui.requiresAuth) {
+        const session = await fetchProfile();
+        if (!session.loggedIn) {
+          shell.println(error("run hc auth login first to draft a submission"));
+          return;
+        }
+        profile = session.profile;
+      }
       let worker: Worker;
       let active = false;
       let closing = false;
       let ready = false;
       const filterOutput = createTuiOutputFilter();
+      const setArt = (on: boolean) => document.body.classList.toggle("tui-passthrough", on);
 
       const leave = (message?: string) => {
         if (!active) return;
         active = false;
+        setArt(false);
         worker.terminate();
         shell.exitPassthrough(message ?? dim(`tui ${tui.name} exited`));
       };
@@ -45,6 +85,7 @@ export function wasmTuiCommand(tui: TuiEntry): Command {
         },
         exit() {
           closing = true;
+          setArt(false);
           worker.terminate();
         },
       };
@@ -57,6 +98,7 @@ export function wasmTuiCommand(tui: TuiEntry): Command {
       }
 
       active = true;
+      setArt(true);
       shell.enterPassthrough(mode);
 
       const timeout = setTimeout(() => {
@@ -87,7 +129,8 @@ export function wasmTuiCommand(tui: TuiEntry): Command {
         leave(error("tui sandbox crashed"));
       };
 
-      worker.postMessage({ type: "start", url: tui.url, cols: shell.cols, rows: shell.rows });
+      if (!active || closing) return;
+      worker.postMessage({ type: "start", url: tui.url, cols: shell.cols, rows: shell.rows, profile });
     },
   };
 }

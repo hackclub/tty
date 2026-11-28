@@ -56,9 +56,17 @@ Imports are limited to these functions. Anything else fails instantiation.
 | `wasi_snapshot_preview1` | `clock_time_get(clock, precision, ptr)` | Nanoseconds since epoch (`clock=0`) or monotonic time (`clock=1`). |
 | `wasi_snapshot_preview1` | `random_get(ptr, len)` | Fills memory with cryptographic random bytes. |
 | `env` | `tui_size(ptr)` | Writes `u32` columns at `ptr` and `u32` rows at `ptr + 4`. Call again after a resize. |
+| `env` | `profile(ptr)` | Optional. Writes the signed-in HCA profile at `ptr`. Layout below. |
 | `wasi_snapshot_preview1` | `environ_sizes_get`, `environ_get`, `args_sizes_get`, `args_get`, `fd_close`, `fd_seek`, `fd_fdstat_get`, `poll_oneoff`, `sched_yield` | Stubs. No environment variables, arguments or files are available. |
 
-The module must import `env.memory` (256 pages / 16 MB); modules that define their own memory are rejected. Output is capped at 1 MB per second. The TUI is terminated when it exits, when Ctrl+C is pressed, or if it fails to start within 10 seconds. There is no DOM, `fetch`, filesystem, network or persistent storage.
+`env.profile(ptr)` carries the visitor's signed-in Hack Club Auth profile. At `ptr` the host writes:
+
+- `u32` little-endian count: 5
+- then exactly 5 entries, in order: `firstName`, `lastName`, `email`, `name`, `slackId`. Each entry is a `u32` little-endian UTF-8 byte length followed by that many bytes, with no NUL terminator.
+
+Every field is an empty string when the visitor is logged out.
+
+The module must still import `env.memory` (256 pages / 16 MB); modules that define their own memory are rejected. Output is capped at 1 MB per second. The TUI is terminated when it exits, when Ctrl+C is pressed, or if it fails to start within 10 seconds. There is no DOM, `fetch`, filesystem, network or persistent storage.
 
 OSC, DCS, APC, PM and SOS escape sequences and 8-bit C1 control bytes are stripped from TUI output before it reaches the terminal, so a TUI cannot draw hyperlinks, set the title or send device strings. CSI sequences (colour, cursor movement, erase, mode set/reset) and plain text pass through. When the TUI exits, the terminal is reset (attributes, scroll region, alternate screen, cursor, mouse and bracketed paste modes), `tui <name> exited` is printed, and the real prompt returns on a fresh line.
 
