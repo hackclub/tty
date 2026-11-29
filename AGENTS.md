@@ -132,7 +132,7 @@ Anything that needs the server goes through a route handler in `server.mjs` and 
 | `SLACK_BOT_TOKEN`, `SLACK_CHANNEL_ID` | bot that invites people to #tty |
 | `SLACK_SYNC`, `SLACK_APP_TOKEN` | Slack bridge, off unless `SLACK_SYNC=on` |
 | `FERRY_SECRET` | Ferry session signing key, 32+ random bytes (`openssl rand -hex 32`) |
-| `FERRY_HCA_CLIENT_ID`, `FERRY_HCA_CLIENT_SECRET` | Ferry's Hack Club Auth app (redirect `<APP_URL>/submit/hca`) |
+| `FERRY_HCA_CLIENT_ID`, `FERRY_HCA_CLIENT_SECRET` | optional; Ferry falls back to `HCA_CLIENT_ID` / `HCA_CLIENT_SECRET`, so that app needs the redirect `<APP_URL>/submit/hca` and the scopes `basic_info name birthdate address verification_status` |
 | `FERRY_HACKATIME_CLIENT_ID`, `FERRY_HACKATIME_CLIENT_SECRET` | Ferry's Hackatime app (redirect `<APP_URL>/submit/hackatime`) |
 | `FERRY_EVENT_START_DATE` | `YYYY-MM-DD`, when hours start counting |
 | `FERRY_AIRTABLE_BASE_ID`, `FERRY_AIRTABLE_API_KEY` | Airtable base and token for submissions |

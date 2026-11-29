@@ -20,7 +20,13 @@ const dev = process.env.NODE_ENV !== "production";
 const secure = process.env.NODE_ENV === "production";
 const MAX_NAME = 32;
 const authLimit = createRateLimiter({ limit: 20, windowMs: 60_000 });
-const ferry = createFerry({ basePath: "/submit" });
+const ferry = createFerry({
+  basePath: "/submit",
+  hackClubAuth: {
+    clientId: process.env.FERRY_HCA_CLIENT_ID || process.env.HCA_CLIENT_ID,
+    clientSecret: process.env.FERRY_HCA_CLIENT_SECRET || process.env.HCA_CLIENT_SECRET,
+  },
+});
 const ferryPrefix = ferry.config.basePath;
 
 if (!dev && !process.env.APP_URL) throw new Error("APP_URL must be set in production");
@@ -249,7 +255,10 @@ function limited(handler) {
 }
 
 const ferryHandler = ferry.middleware();
-const ferryRoute = limited((req, res) => ferryHandler(req, res, () => json(res, 404, { error: "not found" })));
+const ferryRoute = limited((req, res) => {
+  for (const [name, value] of Object.entries(withSecurityHeaders({ "cache-control": "no-store" }))) res.setHeader(name, value);
+  return ferryHandler(req, res, () => json(res, 404, { error: "not found" }));
+});
 
 const routes = {
   "/api/auth/login": limited((req, res, url) => (req.method === "GET" ? login(req, res, url) : json(res, 405, { error: "method not allowed" }))),
