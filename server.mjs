@@ -282,9 +282,9 @@ const routes = {
   "/api/auth/callback": limited((req, res, url) =>
     req.method === "GET" ? callback(req, res, url) : json(res, 405, { error: "method not allowed" })),
   "/api/submit": limited((req, res, url) => (req.method === "GET" ? login(req, res, url, "submit") : json(res, 405, { error: "method not allowed" }))),
-  "/api/submit/verify": (req, res, url) => {
+  "/api/submit/verify": limited((req, res, url) => {
     return json(res, 200, { ok: verifySubmitSignature(url.searchParams) }, { "cache-control": "no-store" });
-  },
+  }),
   "/api/auth/me": (req, res) => (req.method === "GET" ? me(req, res) : json(res, 405, { error: "method not allowed" })),
   "/api/auth/logout": (req, res) => (req.method === "POST" ? logout(req, res) : json(res, 405, { error: "method not allowed" })),
 };

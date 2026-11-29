@@ -15,6 +15,9 @@ import { sameOrigin } from "./http.mjs";
 import { getSession } from "./session.mjs";
 
 const MAX_CONNECTIONS = 20;
+const MAX_PER_USER = 2;
+const IDLE_MS = 10 * 60_000;
+const MAX_SESSION_MS = 30 * 60_000;
 const MAX_PAYLOAD = 64 * 1024;
 const MIN_COLS = 40;
 const MIN_ROWS = 14;
@@ -378,6 +381,7 @@ function createSubmitApp(renderer, user, close) {
 
 export function createOpenTui() {
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD });
+  const perUser = new Map();
 
   wss.on("connection", (ws, req) => {
     const url = new URL(req.url ?? OPEN_TUI_PATH, "http://localhost");
@@ -399,10 +403,17 @@ export function createOpenTui() {
     let renderer;
     let app;
     let closed = false;
+    let idleTimer = setTimeout(() => close(), IDLE_MS);
+    const sessionTimer = setTimeout(() => close(), MAX_SESSION_MS);
 
     const close = () => {
       if (closed) return;
       closed = true;
+      clearTimeout(idleTimer);
+      clearTimeout(sessionTimer);
+      const remaining = (perUser.get(user.slackId) ?? 1) - 1;
+      if (remaining > 0) perUser.set(user.slackId, remaining);
+      else perUser.delete(user.slackId);
       try {
         renderer?.destroy();
       } catch {}
@@ -446,6 +457,8 @@ export function createOpenTui() {
 
     ws.on("message", (data, isBinary) => {
       if (isBinary || closed) return;
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => close(), IDLE_MS);
       let message;
       try {
         message = JSON.parse(data.toString());
@@ -485,7 +498,12 @@ export function createOpenTui() {
           socket.end("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n");
           return;
         }
+        if ((perUser.get(user.slackId) ?? 0) >= MAX_PER_USER) {
+          socket.end("HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n");
+          return;
+        }
         wss.handleUpgrade(req, socket, head, (ws) => {
+          perUser.set(user.slackId, (perUser.get(user.slackId) ?? 0) + 1);
           ws.user = user;
           wss.emit("connection", ws, req);
         });
