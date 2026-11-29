@@ -4,7 +4,6 @@ import { fileURLToPath } from "node:url";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import path from "node:path";
 import { createChat } from "./server/chat.mjs";
-import { createOpenTui } from "./server/opentui.mjs";
 import { buildClient } from "./scripts/client-build.mjs";
 import { authPage, authPageHeaders } from "./server/auth-page.mjs";
 import { baseUrl, clientIp, createRateLimiter, html, json, origin, parseCookies, sameOrigin, send, serializeCookie, withSecurityHeaders } from "./server/http.mjs";
@@ -13,15 +12,12 @@ import { clearSession, getSession, isBanned, setSession } from "./server/session
 import { inviteToChannel, isSlackId, slackConfig } from "./server/slack-invite.mjs";
 import { rsvpStore } from "./server/rsvp-store.mjs";
 import { sanitize } from "./src/lib/chat-shared.mjs";
-import { SUBMIT_SCOPES, submitFormUrl, verifySubmitSignature } from "./server/submit-link.mjs";
 
 const dist = fileURLToPath(new URL("./dist/", import.meta.url));
 const port = Number(process.env.PORT ?? 3000);
 const dev = process.env.NODE_ENV !== "production";
 const secure = process.env.NODE_ENV === "production";
 const MAX_NAME = 32;
-const MAX_PROFILE_NAME = 120;
-const MAX_EMAIL = 254;
 const authLimit = createRateLimiter({ limit: 20, windowMs: 60_000 });
 
 if (!dev && !process.env.APP_URL) throw new Error("APP_URL must be set in production");
@@ -119,7 +115,7 @@ async function serveStatic(req, res, pathname) {
   createReadStream(file).pipe(res);
 }
 
-function login(req, res, url, purpose = "login") {
+function login(req, res, url) {
   let clientId;
   try {
     clientId = hcaConfig().clientId;
@@ -131,12 +127,12 @@ function login(req, res, url, purpose = "login") {
     });
   }
 
-  const state = `${purpose}.${randomBytes(16).toString("base64url")}`;
+  const state = randomBytes(16).toString("base64url");
   const target = new URL(`${HCA}/oauth/authorize`);
   target.searchParams.set("client_id", clientId);
   target.searchParams.set("redirect_uri", redirectUri(origin(req)));
   target.searchParams.set("response_type", "code");
-  target.searchParams.set("scope", purpose === "submit" ? SUBMIT_SCOPES : SCOPES);
+  target.searchParams.set("scope", SCOPES);
   target.searchParams.set("state", state);
 
   send(res, 307, "", {
@@ -176,15 +172,6 @@ function takePendingSlack(slackId) {
   return entry?.slack ?? null;
 }
 
-function profileField(value, max) {
-  return sanitize(typeof value === "string" ? value : "").slice(0, max);
-}
-
-function splitDisplayName(display) {
-  const at = display.indexOf(" ");
-  return at < 0 ? [display, ""] : [display.slice(0, at), display.slice(at + 1).trim()];
-}
-
 async function callback(req, res, url) {
   const params = url.searchParams;
   if (params.get("error")) return page(res, "login cancelled", "you can close this window and try again.", false);
@@ -216,21 +203,8 @@ async function callback(req, res, url) {
 
     const raw = (await slackDisplayName(info.slack_id)) ?? info.nickname ?? info.name ?? info.slack_id;
     const name = sanitize(raw).slice(0, MAX_NAME) || info.slack_id;
-    const [firstFallback, lastFallback] = splitDisplayName(name);
-    const firstName = profileField(info.given_name, MAX_PROFILE_NAME) || firstFallback;
-    const lastName = profileField(info.family_name, MAX_PROFILE_NAME) || lastFallback;
-    const email = profileField(info.email, MAX_EMAIL);
-    if (state.startsWith("submit.")) {
-      const clearState = serializeCookie(STATE_COOKIE, "", { path: "/api/auth", maxAge: 0 });
-      return send(res, 303, "", {
-        location: submitFormUrl(info, { firstName, lastName, email }),
-        "cache-control": "no-store",
-        "referrer-policy": "no-referrer",
-        "set-cookie": clearState,
-      });
-    }
     const headers = { "cache-control": "no-store" };
-    setSession(headers, { sub: info.sub, slackId: info.slack_id, name, firstName, lastName, email });
+    setSession(headers, { sub: info.sub, slackId: info.slack_id, name });
     const clear = serializeCookie(STATE_COOKIE, "", { path: "/api/auth", maxAge: 0 });
     headers["set-cookie"] = [...(Array.isArray(headers["set-cookie"]) ? headers["set-cookie"] : [headers["set-cookie"]]), clear];
     const [slack] = await Promise.all([inviteToChannel(info.slack_id), recordSignup({ slackId: info.slack_id, name, sub: info.sub })]);
@@ -248,13 +222,7 @@ function me(req, res) {
   const slack = takePendingSlack(user.slackId);
   const channel = slackConfig()?.channel;
   return json(res, 200, {
-    user: {
-      name: user.name,
-      slackId: user.slackId,
-      firstName: user.firstName ?? "",
-      lastName: user.lastName ?? "",
-      email: user.email ?? "",
-    },
+    user: { name: user.name, slackId: user.slackId },
     ...(slack && { slack, channelUrl: channel ? `https://hackclub.slack.com/archives/${channel}` : null }),
   });
 }
@@ -281,10 +249,6 @@ const routes = {
   "/api/auth/login": limited((req, res, url) => (req.method === "GET" ? login(req, res, url) : json(res, 405, { error: "method not allowed" }))),
   "/api/auth/callback": limited((req, res, url) =>
     req.method === "GET" ? callback(req, res, url) : json(res, 405, { error: "method not allowed" })),
-  "/api/submit": limited((req, res, url) => (req.method === "GET" ? login(req, res, url, "submit") : json(res, 405, { error: "method not allowed" }))),
-  "/api/submit/verify": limited((req, res, url) => {
-    return json(res, 200, { ok: verifySubmitSignature(url.searchParams) }, { "cache-control": "no-store" });
-  }),
   "/api/auth/me": (req, res) => (req.method === "GET" ? me(req, res) : json(res, 405, { error: "method not allowed" })),
   "/api/auth/logout": (req, res) => (req.method === "POST" ? logout(req, res) : json(res, 405, { error: "method not allowed" })),
 };
@@ -316,13 +280,11 @@ const server = createServer((req, res) => {
 });
 
 const chat = createChat();
-const openTui = createOpenTui();
 server.on("upgrade", (req, socket, head) => {
   socket.on("error", () => socket.destroy());
   try {
     const { pathname } = new URL(req.url ?? "/", "http://localhost");
     if (pathname === chat.path) return chat.handleUpgrade(req, socket, head);
-    if (pathname === openTui.path) return openTui.handleUpgrade(req, socket, head);
     socket.end("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
   } catch (err) {
     console.error("upgrade failed:", err);

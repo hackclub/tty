@@ -97,7 +97,6 @@ canvas,img,svg{display:block;vertical-align:middle}
 :root{--font-mono:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,"Liberation Mono","Courier New",monospace}
 .art{position:absolute;inset:0;display:none;pointer-events:none;align-items:center;justify-content:flex-end;overflow:hidden;padding-right:4vw}
 @media(min-width:64rem){.art{display:flex}}
-body.tui-passthrough .art{display:none}
 .wrapper{height:var(--app-height,100dvh);width:100vw;display:flex;flex-direction:column;overflow:hidden;touch-action:manipulation;background:#161617;color:#c9c7cd;font-family:"Berkeley Mono","JetBrains Mono","JetBrains Mono Fallback"}
 .error{position:absolute;inset:0;display:grid;place-items:center;font-family:var(--font-mono);font-size:.875rem;color:#9f9fa9}`;
 
@@ -205,9 +204,6 @@ async function buildTuis() {
     if (typeof wasm !== "string" || !/^[a-z0-9._-]+\.wasm$/.test(wasm)) {
       throw new Error(`${base}: wasm must be a .wasm filename`);
     }
-    if (manifest.requiresAuth !== undefined && typeof manifest.requiresAuth !== "boolean") {
-      throw new Error(`${base}: requiresAuth must be a boolean`);
-    }
     const source = new URL(`${dir.name}/${wasm}`, tuisDir);
     const info = await assertRegularFile(source, tuisDir).catch((err) => {
       if (err.code === "ENOENT") return null;
@@ -219,16 +215,11 @@ async function buildTuis() {
       );
     }
     await cp(source, new URL(`tuis/${dir.name}/${wasm}`, distDir));
-    entries.push({
-      name,
-      summary,
-      url: `/${base}/${wasm}`,
-      ...(manifest.requiresAuth === true && { requiresAuth: true }),
-    });
+    entries.push({ name, summary, url: `/${base}/${wasm}` });
   }
 
   entries.sort((a, b) => a.name.localeCompare(b.name));
-  const source = `export type TuiEntry = { name: string; summary: string; url: string; requiresAuth?: boolean };\n\nexport const TUIS: TuiEntry[] = ${JSON.stringify(entries, null, 2)};\n`;
+  const source = `export type TuiEntry = { name: string; summary: string; url: string };\n\nexport const TUIS: TuiEntry[] = ${JSON.stringify(entries, null, 2)};\n`;
   const current = await readFile(registryFile, "utf8").catch(() => null);
   if (current !== source) await writeFile(registryFile, source);
 }

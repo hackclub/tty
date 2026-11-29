@@ -1,11 +1,4 @@
-export type SessionPayload = {
-  sub: string;
-  slackId: string;
-  name: string;
-  firstName: string;
-  lastName: string;
-  email: string;
-};
+export type SessionPayload = { sub: string; slackId: string; name: string };
 export type VerifiedSession = SessionPayload & { exp: number };
 export const SESSION_COOKIE: string;
 export const SESSION_MAX_AGE_S: number;

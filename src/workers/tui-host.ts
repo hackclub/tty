@@ -1,5 +1,4 @@
-type Profile = { firstName?: string; lastName?: string; email?: string; name?: string; slackId?: string };
-type StartMessage = { type: "start"; url: string; cols: number; rows: number; profile?: Profile };
+type StartMessage = { type: "start"; url: string; cols: number; rows: number };
 type InputMessage = { type: "key"; data: string };
 type ResizeMessage = { type: "resize"; cols: number; rows: number };
 type StopMessage = { type: "stop" };
@@ -17,7 +16,6 @@ const EXIT = Symbol("exit");
 let memory = new WebAssembly.Memory({ initial: 16, maximum: 256 });
 let cols = 80;
 let rows = 24;
-let currentProfile: Profile = {};
 let windowStart = Date.now();
 let windowBytes = 0;
 let exited = false;
@@ -138,28 +136,6 @@ const env = {
     view().setUint32(ptr, cols, true);
     view().setUint32(ptr + 4, rows, true);
   },
-  profile(ptr: number) {
-    if (ptr < 0) throw new Error("profile pointer outside memory");
-    const fields = [
-      currentProfile.firstName,
-      currentProfile.lastName,
-      currentProfile.email,
-      currentProfile.name,
-      currentProfile.slackId,
-    ].map((value) => encoder.encode(typeof value === "string" ? value : ""));
-    let size = 4;
-    for (const field of fields) size += 4 + field.length;
-    if (ptr + size > memory.buffer.byteLength) throw new Error("profile does not fit in memory");
-    const dv = view();
-    dv.setUint32(ptr, fields.length, true);
-    let offset = ptr + 4;
-    for (const field of fields) {
-      dv.setUint32(offset, field.length, true);
-      offset += 4;
-      new Uint8Array(memory.buffer, offset, field.length).set(field);
-      offset += field.length;
-    }
-  },
 };
 
 async function start(url: string) {
@@ -174,23 +150,6 @@ async function start(url: string) {
   );
   if (!usesHostMemory) throw new Error("tui must import env.memory");
   post({ type: "ready", cols, rows });
-  const step = instance.exports.step;
-  if (typeof step === "function") {
-    const tick = () => {
-      if (exited) return;
-      try {
-        (step as () => void)();
-      } catch (err) {
-        if (err !== EXIT) {
-          post({ type: "error", error: String(err) });
-          return;
-        }
-      }
-      if (!exited) setTimeout(tick, 0);
-    };
-    tick();
-    return;
-  }
   const entry = instance.exports._start ?? instance.exports.main;
   if (typeof entry === "function") (entry as () => void)();
   if (!exited) post({ type: "exit", code: 0 });
@@ -199,7 +158,6 @@ async function start(url: string) {
 ctx.onmessage = (event) => {
   const message = event.data;
   if (message.type === "start") {
-    currentProfile = message.profile || {};
     start(message.url).catch((err: unknown) => post({ type: "error", error: String(err) }));
   } else if (message.type === "key") {
     for (const byte of encoder.encode(message.data)) input.push(byte);

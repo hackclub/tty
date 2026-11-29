@@ -1,5 +1,5 @@
 export const HCA = "https://auth.hackclub.com";
-export const SCOPES = "openid profile email slack_id";
+export const SCOPES = "openid profile slack_id";
 export const STATE_COOKIE = "tty_oauth_state";
 
 export function hcaConfig() {

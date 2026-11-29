@@ -1,6 +1,0 @@
-{
-  "name": "submit",
-  "summary": "draft a ysws project submission",
-  "wasm": "submit.wasm",
-  "requiresAuth": true
-}

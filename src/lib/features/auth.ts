@@ -2,16 +2,9 @@ import { bold, cyan, dim, error, link, warning, yellow } from "../ansi";
 import { sanitize } from "../chat-types";
 import type { Command, Ctx } from "../shell";
 
-export type User = {
-  name: string;
-  slackId: string;
-  firstName: string;
-  lastName: string;
-  email: string;
-};
+export type User = { name: string; slackId: string };
 export type SlackResult = { ok: true; already?: boolean } | { ok: false; reason?: string };
 type Me = { user: User | null; slack?: SlackResult; channelUrl?: string | null };
-type MeResponse = { user: Partial<User> | null; slack?: SlackResult; channelUrl?: string | null };
 
 const POLL_MS = 1000;
 const LOGIN_TIMEOUT_MS = 10 * 60_000;
@@ -22,19 +15,7 @@ async function fetchMe(): Promise<Me | null> {
   try {
     const res = await fetch("/api/auth/me", { cache: "no-store" });
     if (!res.ok) return null;
-    const data = (await res.json()) as MeResponse;
-    return {
-      ...data,
-      user: data.user
-        ? {
-            name: data.user.name ?? "",
-            slackId: data.user.slackId ?? "",
-            firstName: data.user.firstName ?? "",
-            lastName: data.user.lastName ?? "",
-            email: data.user.email ?? "",
-          }
-        : null,
-    };
+    return (await res.json()) as Me;
   } catch {
     return null;
   }
