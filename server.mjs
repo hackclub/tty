@@ -25,6 +25,7 @@ const ferry = createFerry({
   hackClubAuth: {
     clientId: process.env.FERRY_HCA_CLIENT_ID || process.env.HCA_CLIENT_ID,
     clientSecret: process.env.FERRY_HCA_CLIENT_SECRET || process.env.HCA_CLIENT_SECRET,
+    scopes: ["openid", "profile", "email", "name", "slack_id", "verification_status", "birthdate", "address"],
   },
 });
 const ferryPrefix = ferry.config.basePath;
