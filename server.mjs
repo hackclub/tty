@@ -3,6 +3,7 @@ import { createReadStream, existsSync, realpathSync, statSync, watch } from "nod
 import { fileURLToPath } from "node:url";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import path from "node:path";
+import { createFerry } from "@jeremy46231/ferry";
 import { createChat } from "./server/chat.mjs";
 import { buildClient } from "./scripts/client-build.mjs";
 import { authPage, authPageHeaders } from "./server/auth-page.mjs";
@@ -19,6 +20,8 @@ const dev = process.env.NODE_ENV !== "production";
 const secure = process.env.NODE_ENV === "production";
 const MAX_NAME = 32;
 const authLimit = createRateLimiter({ limit: 20, windowMs: 60_000 });
+const ferry = createFerry({ basePath: "/submit" });
+const ferryPrefix = ferry.config.basePath;
 
 if (!dev && !process.env.APP_URL) throw new Error("APP_URL must be set in production");
 
@@ -245,6 +248,9 @@ function limited(handler) {
   };
 }
 
+const ferryHandler = ferry.middleware();
+const ferryRoute = limited((req, res) => ferryHandler(req, res, () => json(res, 404, { error: "not found" })));
+
 const routes = {
   "/api/auth/login": limited((req, res, url) => (req.method === "GET" ? login(req, res, url) : json(res, 405, { error: "method not allowed" }))),
   "/api/auth/callback": limited((req, res, url) =>
@@ -260,6 +266,9 @@ const server = createServer((req, res) => {
   }
   try {
     const url = baseUrl(req);
+    if (url.pathname === ferryPrefix || url.pathname.startsWith(`${ferryPrefix}/`)) {
+      return void ferryRoute(req, res, url);
+    }
     const route = routes[url.pathname];
     if (route) return void Promise.resolve(route(req, res, url)).catch((err) => {
       console.error("route failed:", err);

@@ -38,6 +38,7 @@ server/auth-page.mjs          HTML for the login callback result page
 server/slack-invite.mjs       Slack channel invite helper
 server/chat.mjs               chat WebSocket server (auth, rate limits, broadcast)
 server/slack.mjs              Slack <-> chat bridge (draft, off unless SLACK_SYNC=on)
+server.mjs (ferry)            Ferry (@jeremy46231/ferry) mounted at /submit via its node:http middleware, rate limited
 src/client/main.ts            vanilla client entry: boots ghostty-web, wires input to the shell, registers WASM TUIs
 src/client/shop.ts            /shop page script: pixelates images, animates a clicked prize into a centered detail view
 src/client/tui-registry.generated.ts  generated list of contributed TUI commands
@@ -45,7 +46,7 @@ src/workers/tui-host.ts       Web Worker host: WASI-style ABI, input buffering, 
 src/lib/tui-runner.ts         browser-side launcher for contributed WASM TUIs
 src/lib/shell.ts              the shell: line editor, history, command dispatch, modes
 src/lib/lazy-command.ts       registers commands whose implementation loads on first use
-src/lib/features/*.ts         one file per command (auth, chat, prizes, shop, guide)
+src/lib/features/*.ts         one file per command (auth, chat, prizes, shop, guide, submit)
 src/lib/soft-keyboard.ts      mobile keyboard input that ghostty-web drops
 src/lib/touch-scroll.ts       mobile touch-drag scrollback for the terminal
 src/lib/touch-exit.ts         double-tap/two-finger exit from fullscreen TUIs
@@ -109,6 +110,12 @@ Anything that needs the server goes through a route handler in `server.mjs` and 
 - All text is passed through `sanitize` (strips control and bidi characters) on the server and again on the client.
 - State is in memory, so the app must run as exactly one instance.
 
+## Submissions
+
+- Ferry handles `/submit`: Hack Club Auth, then Hackatime, then the Fillout form `o5K8DyqW37us`, which writes to the Airtable base `appCmuKUDaqyAARhi` ("YSWS - TTY").
+- `server.mjs` mounts `ferry.middleware()` with `basePath: "/submit"` (callbacks `/submit/hca`, `/submit/hackatime`) behind the `authLimit` limiter. Ferry writes its own responses, so the site CSP from `server/http.mjs` does not apply to them.
+- `hc submit` in the terminal opens `/submit` in a new tab. Ferry is separate from the `tty_session` login above.
+
 ## Data
 
 - Signups live in Postgres in the `rsvps` table (`slack_id` primary key, `name`, `sub`, `at`). The table is created on first use. Every login (`hc auth login`) records the signup best-effort (a DB error is logged, never fails the login; a repeat is a no-op) and invites the person to #tty on Slack. `already_in_channel` counts as ok, so a failed invite retries on the next login. The invite result is held in memory for about 2 minutes and returned once by `/api/auth/me` as `slack` plus `channelUrl`, which the terminal prints.
@@ -124,6 +131,12 @@ Anything that needs the server goes through a route handler in `server.mjs` and 
 | `DATABASE_URL` | Postgres for signups |
 | `SLACK_BOT_TOKEN`, `SLACK_CHANNEL_ID` | bot that invites people to #tty |
 | `SLACK_SYNC`, `SLACK_APP_TOKEN` | Slack bridge, off unless `SLACK_SYNC=on` |
+| `FERRY_SECRET` | Ferry session signing key, 32+ random bytes (`openssl rand -hex 32`) |
+| `FERRY_HCA_CLIENT_ID`, `FERRY_HCA_CLIENT_SECRET` | Ferry's Hack Club Auth app (redirect `<APP_URL>/submit/hca`) |
+| `FERRY_HACKATIME_CLIENT_ID`, `FERRY_HACKATIME_CLIENT_SECRET` | Ferry's Hackatime app (redirect `<APP_URL>/submit/hackatime`) |
+| `FERRY_EVENT_START_DATE` | `YYYY-MM-DD`, when hours start counting |
+| `FERRY_AIRTABLE_BASE_ID`, `FERRY_AIRTABLE_API_KEY` | Airtable base and token for submissions |
+| `FERRY_FILLOUT_FORM_URL` | published Fillout form URL |
 
 Local values go in `.env.local` (never committed). `.env.example` documents them.
 
