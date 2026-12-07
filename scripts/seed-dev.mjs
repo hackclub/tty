@@ -123,12 +123,15 @@ async function log(actor, action, target, user, details, when) {
   await db.query("INSERT INTO admin_log (actor_slack_id, actor_name, action, target, user_slack_id, details, at) VALUES ($1, $2, $3, $4, $5, $6, $7)", [actor[0], actor[1], action, target, user, JSON.stringify(details), at(when)]);
 }
 
+const SCREENSHOTS = ["8bitdo-controller.jpg", "aseprite.jpg", "balatro.jpg"].map((name) => `https://tty.hackclub.com/prizes/${name}`);
+let screenshotCount = 0;
+
 async function insertProject(u, p) {
   const { rows } = await db.query(
     `INSERT INTO projects (slack_id, name, description, code_url, demo_url, hackatime_projects, status, approved_hours, used_ai, ai_usage,
-       submitted_at, review_stage, reviewed_at, reviewer_slack_id, maker_note, tracked_hours, created_at, updated_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18) RETURNING id`,
-    [u.id, p.name, p.description, p.code, p.demo, p.hackatime, p.status, p.hours ?? 0, p.usedAi, p.aiUsage ?? "", p.submittedAt ? at(p.submittedAt) : null, p.stage ?? null, p.reviewedAt ? at(p.reviewedAt) : null, p.reviewer ?? null, p.note ?? "", p.tracked ?? null, at(p.createdAt), at(p.updatedAt ?? p.createdAt)],
+       submitted_at, review_stage, reviewed_at, reviewer_slack_id, maker_note, tracked_hours, created_at, updated_at, screenshot_url)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19) RETURNING id`,
+    [u.id, p.name, p.description, p.code, p.demo, p.hackatime, p.status, p.hours ?? 0, p.usedAi, p.aiUsage ?? "", p.submittedAt ? at(p.submittedAt) : null, p.stage ?? null, p.reviewedAt ? at(p.reviewedAt) : null, p.reviewer ?? null, p.note ?? "", p.tracked ?? null, at(p.createdAt), at(p.updatedAt ?? p.createdAt), SCREENSHOTS[screenshotCount++ % SCREENSHOTS.length]],
   );
   return String(rows[0].id);
 }

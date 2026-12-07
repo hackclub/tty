@@ -34,6 +34,8 @@ server/http.mjs               cookie parsing/serialization, send/json/html, orig
 server/session.mjs            session cookie helpers (get/set/clear)
 server/hca.mjs                Hack Club Auth client (scopes, token exchange, user info, `/api/v1/me` identity)
 server/identity-store.mjs     the `identities` table: each maker's HCA name, email, phone, birthday and address, encrypted, refreshed on every login
+server/admin-api.mjs          the admin panel's page and /api/admin routes
+server/env-check.mjs          environment check behind npm run doctor, startup and the System page
 server/unified.mjs            Unified YSWS push: field mapping, pre-send checks, the single in-process worker, admin routes
 server/safe-fetch.mjs         outbound fetches of user-supplied URLs: public-address checks inside the connect-time DNS lookup, https only, size and time limits
 server/unified-store.mjs      the `unified_pushes` queue table
@@ -162,6 +164,15 @@ Anything that needs the server goes through a route handler in `server.mjs` and 
 - `securityConfigProblems()` lists weak or malformed key config for startup checks. Compare secrets with `safeEqual`, never `===`.
 - Hackatime project names on a project are checked against the user's own Hackatime projects on create, update and ship (`assertOwnHackatimeProjects`); the check is skipped on save only when the user has no connected account.
 
+## Admin panel
+
+- `/admin` is a React + shadcn app in `src/admin`, bundled by `scripts/admin-build.mjs` and served by `server/admin-api.mjs` (page and `/api/admin/*`). Data access is in `server/admin-store.mjs` (review queue, decisions, orders, audit log `admin_log`) and `server/admin-insights.mjs` (overview, analytics, signups, referrals, CSV).
+- Roles (`server/roles.mjs`): `reviewer` sees only the review queue and detail; `admin` sees everything, including orders, users, shop settings, Unified, Team and System. `ADMIN_SLACK_IDS` owners are always admins; other roles are granted on the Team page and stored in the `roles` table. Non-staff get a 404 for the page and API.
+- Review is two-stage: T1 checks the work, T2 sets tracked and approved hours and makes the final call. A reviewer claims a project (or presses "Claim next"); claims expire after a few minutes. The detail page pre-fills tracked hours and Hackatime date ranges from the maker's connected Hackatime (`hackatimeHours`, `hackatimeProjectRanges`), shows the screenshot through the admin proxy `/api/admin/review/screenshot`, the Unified push status with a Retry button, and the Slack DM result of each decision (`server/maker-dm.mjs`, `dm_status` on `project_reviews`; the queue has a "DM failed" filter). AI-assisted work counts at one third at most.
+- Fulfilment details (legal name, email, phone, address from `identityFor`) are returned only by the admin-role order and user detail endpoints, never in lists or CSV, and never logged.
+- Links built from maker data go through `safeHref` in `src/admin/lib/format.ts` (http and https only).
+- `npm run seed` (`scripts/seed-dev.mjs`) fills the local database with fake `UFAKE*` users, projects, reviews, orders and referrals (screenshots point at https://tty.hackclub.com/prizes/); `npm run seed -- --clear` removes them. Seeded accounts are never DMed, never asked of Hackatime and never pushed to Unified.
+
 ## Chat
 
 - `hc chat` opens a WebSocket to `/api/chat`, handled by `server/chat.mjs` directly in the Node server.
@@ -218,7 +229,9 @@ Anything that needs the server goes through a route handler in `server.mjs` and 
 | `BANNED_SLACK_IDS` | comma-separated Slack IDs refused at login, session read and chat |
 | `DEV_USER` | dev only: `name` or `U123ABC:name`. Requests without a session act as this user (Slack ID `UDEVUSER` unless given), so the account pages, API and chat work locally without Hack Club Auth. Ignored (with a warning at startup) unless `NODE_ENV` is unset or `development`, and only applied to loopback requests to localhost; still subject to `BANNED_SLACK_IDS`; logging out can't end it |
 | `DATABASE_URL` | Postgres for signups, projects, orders and referrals |
-| `SLACK_BOT_TOKEN`, `SLACK_CHANNEL_ID` | bot that invites people to #tty |
+| `SLACK_BOT_TOKEN`, `SLACK_CHANNEL_ID` | bot that invites people to #tty and DMs makers their review result. Scopes: `channels:manage`/invite scopes as before, plus `im:write` (open the DM) and `chat:write` (send it) |
+| `SLACK_API_URL` | optional, defaults to https://slack.com/api; point it at a local stub to test review DMs |
+| `ADMIN_SLACK_IDS` | comma-separated Slack IDs that are always admins (owners). They can't be changed in the Team page; everyone else gets a role from there |
 | `SLACK_SYNC`, `SLACK_APP_TOKEN` | Slack bridge, off unless `SLACK_SYNC=on` |
 | `EVENT_START_DATE` | `YYYY-MM-DD`, when Hackatime hours start counting. Required in production when Hackatime is configured: the server refuses to start without a valid date, and the Hackatime hour calls refuse with `not_configured`. In development a missing date warns once and counts all-time hours |
 | `HOST` | listen address; defaults to `127.0.0.1` outside production and all interfaces in production |
@@ -230,6 +243,8 @@ Anything that needs the server goes through a route handler in `server.mjs` and 
 | `UNIFIED_AIRTABLE_API_KEY` | Airtable token with data read/write on the tty ops base (schema read is only needed to check field names) |
 | `UNIFIED_AIRTABLE_BASE_ID`, `UNIFIED_SUBMISSIONS_TABLE_ID` | no defaults, set on purpose: `appCmuKUDaqyAARhi` and `tblZyVX6rKDuQZARA` (`YSWS Project Submission`) |
 | `AIRTABLE_API_URL` | optional, defaults to https://api.airtable.com; point it at a local stub to test the push |
+
+`npm run doctor` (`scripts/doctor.mjs`, logic in `server/env-check.mjs`) prints every variable grouped by feature as set, missing or invalid with what breaks, never the values, and tests `DATABASE_URL` with a 2 s connection. The dev server prints a short summary at startup; in production it refuses to start when a security-relevant variable (`securityConfigProblems()` in `server/keys.mjs`, `APP_URL`, `DEV_USER`, malformed keys or Slack ID lists) is missing or invalid. The admin System page shows the same table to admins.
 
 Local values go in `.env.local` (never committed). `.env.example` documents them.
 

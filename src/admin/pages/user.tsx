@@ -5,6 +5,7 @@ import { Button } from "@/admin/components/ui/button"
 import { Skeleton } from "@/admin/components/ui/skeleton"
 import { ActivityList } from "@/admin/components/activity-list"
 import { Empty, Failure, Mono, Panel, Stat, StatusBadge } from "@/admin/components/common"
+import { FulfilmentPanel } from "@/admin/components/fulfilment"
 import { OrderTable } from "@/admin/pages/orders"
 import { useResource, type Order, type UserDetail } from "@/admin/lib/api"
 import { ago, date, displayName, hours, initials } from "@/admin/lib/format"
@@ -83,6 +84,7 @@ export function UserPage({ slackId }: { slackId: string }) {
       </div>
 
       <div className="grid gap-8">
+        <FulfilmentPanel data={data.fulfilment} />
         <Section title="Projects" count={data.projects.length}>
           <Panel>
             {data.projects.length ? (

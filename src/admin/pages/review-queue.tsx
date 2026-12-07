@@ -7,7 +7,8 @@ import { Kbd } from "@/admin/components/ui/kbd"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/admin/components/ui/table"
 import { Tabs, TabsList, TabsTrigger } from "@/admin/components/ui/tabs"
 import { Empty, Failure, PageHeader, Panel, RowsSkeleton, SearchBox, StatusBadge, Toolbar } from "@/admin/components/common"
-import { query, useResource } from "@/admin/lib/api"
+import { toast } from "sonner"
+import { ApiError, post, query, useResource } from "@/admin/lib/api"
 import { ago, date, displayName, hours } from "@/admin/lib/format"
 import type { Queue, QueueRow, QueueTab } from "@/admin/lib/review"
 import { Link, navigate, useQueryState } from "@/admin/lib/router"
@@ -61,9 +62,11 @@ export function ReviewQueuePage() {
   const [q, setQ] = useQueryState("q")
   const [flagged, setFlagged] = useQueryState("flagged")
   const [unclaimed, setUnclaimed] = useQueryState("unclaimed")
+  const [dmFailed, setDmFailed] = useQueryState("dm")
+  const [claiming, setClaiming] = React.useState(false)
   const status = (TABS.some(([key]) => key === tab) ? tab : "t1") as QueueTab
   const inQueue = status === "t1" || status === "t2"
-  const { data, error, loading, reload } = useResource<Queue>(query("/api/admin/reviews", { tab: status, q, flagged, unclaimed }))
+  const { data, error, loading, reload } = useResource<Queue>(query("/api/admin/reviews", { tab: status, q, flagged, unclaimed, dm: dmFailed }))
   const me = useResource<{ admin: { slackId: string } }>("/api/admin/me")
   const viewer = me.data?.admin.slackId ?? ""
   const [cursor, setCursor] = React.useState(0)
@@ -71,7 +74,7 @@ export function ReviewQueuePage() {
   const rowRefs = React.useRef<(HTMLTableRowElement | null)[]>([])
   const searchRef = React.useRef<HTMLDivElement>(null)
 
-  React.useEffect(() => setCursor(0), [status, q, flagged, unclaimed])
+  React.useEffect(() => setCursor(0), [status, q, flagged, unclaimed, dmFailed])
 
   React.useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -110,15 +113,24 @@ export function ReviewQueuePage() {
           </>
         }
         actions={
-          data?.projects.length && inQueue ? (
+          inQueue ? (
             <Button
-              onClick={() => {
-                const next = data.projects.find((p) => p.user.slackId !== viewer && (!p.claim?.active || p.claim.slackId === viewer))
-                if (next) navigate(`/review/${next.id}`)
+              disabled={claiming}
+              onClick={async () => {
+                setClaiming(true)
+                try {
+                  const next = await post<{ id: string | null }>("/api/admin/review/claim-next", { stage: status })
+                  if (next.id) navigate(`/review/${next.id}`)
+                  else toast.info(`Nothing in ${status.toUpperCase()} is free to claim right now`)
+                } catch (err) {
+                  toast.error("Couldn't claim", { description: err instanceof ApiError ? err.message : String(err) })
+                } finally {
+                  setClaiming(false)
+                }
               }}
             >
               <ClipboardCheckIcon data-icon="inline-start" />
-              Start {status.toUpperCase()}
+              Claim next {status.toUpperCase()}
             </Button>
           ) : null
         }
@@ -146,6 +158,9 @@ export function ReviewQueuePage() {
           <Button variant={unclaimed ? "secondary" : "outline"} size="sm" aria-pressed={Boolean(unclaimed)} onClick={() => setUnclaimed(unclaimed ? "" : "1")}>
             Unclaimed only
           </Button>
+          <Button variant={dmFailed ? "secondary" : "outline"} size="sm" aria-pressed={Boolean(dmFailed)} onClick={() => setDmFailed(dmFailed ? "" : "failed")}>
+            DM failed
+          </Button>
         </div>
       </Toolbar>
       <Panel>
@@ -154,8 +169,8 @@ export function ReviewQueuePage() {
         ) : !data ? (
           <RowsSkeleton columns={6} />
         ) : !rows.length ? (
-          <Empty title={q || flagged || unclaimed ? "No matches" : inQueue ? `The ${status.toUpperCase()} queue is empty` : "Nothing here"} icon={ClipboardCheckIcon}>
-            {q || flagged || unclaimed ? "Try clearing the filters." : status === "t1" ? "Projects show up here when makers ship them for review." : status === "t2" ? "Projects show up here once they pass T1." : null}
+          <Empty title={q || flagged || unclaimed || dmFailed ? "No matches" : inQueue ? `The ${status.toUpperCase()} queue is empty` : "Nothing here"} icon={ClipboardCheckIcon}>
+            {q || flagged || unclaimed || dmFailed ? "Try clearing the filters." : status === "t1" ? "Projects show up here when makers ship them for review." : status === "t2" ? "Projects show up here once they pass T1." : null}
           </Empty>
         ) : (
           <Table className={cn(loading && "opacity-60")}>
@@ -163,7 +178,7 @@ export function ReviewQueuePage() {
               <TableRow className="hover:bg-transparent">
                 <TableHead className="pl-4">Project</TableHead>
                 <TableHead className="hidden md:table-cell">Maker</TableHead>
-                <TableHead className="text-right">Claimed</TableHead>
+                <TableHead className="text-right">Tracked</TableHead>
                 <TableHead>{inQueue ? "Waiting" : "Updated"}</TableHead>
                 <TableHead>Flags</TableHead>
                 <TableHead className="hidden lg:table-cell">Claimed by</TableHead>
@@ -192,6 +207,7 @@ export function ReviewQueuePage() {
                       #{row.id}
                       {!inQueue ? <StatusBadge status={row.status} stage={row.reviewStage} className="h-5 border-0 bg-transparent px-0 text-xs" /> : null}
                       {row.updateOf ? <span className="text-info">update of #{row.updateOf}</span> : null}
+                      {row.dmFailed ? <span className="text-bad">DM failed</span> : null}
                       <span className="md:hidden">{displayName(row.user)}</span>
                     </span>
                   </TableCell>

@@ -19,6 +19,7 @@ import { adminPage, adminRoutes, isAdminPage } from "./server/admin-api.mjs";
 import { refreshIdentity } from "./server/identity-store.mjs";
 import { startUnifiedWorker } from "./server/unified.mjs";
 import { checkHackatimeStartDate } from "./server/hackatime.mjs";
+import { assertSecureForProduction, report as envReport, summary as envSummary } from "./server/env-check.mjs";
 import { sanitize } from "./src/lib/chat-shared.mjs";
 
 const dist = fileURLToPath(new URL("./dist/", import.meta.url));
@@ -32,6 +33,11 @@ const LEGACY_SUBMIT = "/submit";
 
 if (!dev && !process.env.APP_URL) throw new Error("APP_URL must be set in production");
 checkHackatimeStartDate();
+assertSecureForProduction();
+envReport().then(
+  (result) => envSummary(result).forEach((line) => console.log(line)),
+  () => console.warn("env: couldn't run the environment check"),
+);
 
 if (dev || !existsSync(path.join(dist, "terminal.html"))) await buildClient();
 

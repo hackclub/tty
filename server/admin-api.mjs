@@ -2,6 +2,7 @@ import { sanitize } from "../src/lib/chat-shared.mjs";
 import { StoreError } from "./app-store.mjs";
 import { DASHBOARD_RANGES, RANGES, SIGNUP_FILTERS, SIGNUP_SORTS, analytics, dashboard, listSignups, referralOverview, referrerDetail, signupsCsv } from "./admin-insights.mjs";
 import { ORDER_STATUSES, PROJECT_STATUSES, QUEUE_TABS, adminStore } from "./admin-store.mjs";
+import { report as envReport } from "./env-check.mjs";
 import { hackatimeStartDate } from "./hackatime.mjs";
 import { createRateLimiter, json, origin, send, sameOrigin } from "./http.mjs";
 import { IDENTITY_KEYS, identityFor, identityStatus } from "./identity-store.mjs";
@@ -279,6 +280,9 @@ export const adminRoutes = {
     },
     "reviewer",
   ),
+  "/api/admin/system": adminEndpoint({
+    GET: () => envReport(),
+  }),
   "/api/admin/team": adminEndpoint({
     GET: () => team(),
     POST: async (admin, req) => grantRole(admin, await readJson(req)),

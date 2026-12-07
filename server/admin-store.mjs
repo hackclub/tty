@@ -405,13 +405,20 @@ class AdminStore {
       ),
       this.allProjects(db),
     ]);
+    const failedDms = rows.rows.length
+      ? await db.query(
+          "SELECT DISTINCT project_id FROM project_reviews WHERE dm_status = 'failed' AND created_at > now() - interval '30 days' AND project_id = ANY($1::bigint[])",
+          [rows.rows.map((r) => r.id)],
+        )
+      : { rows: [] };
+    const dmFailed = new Set(failedDms.rows.map((r) => String(r.project_id)));
     const projects = rows.rows.map((r) => {
       const project = toProject(r);
       const related = relatedProjects(project, all);
       const evidence = cachedEvidence(project);
       const flags = [...databaseFlags(project, related, viewer), ...evidenceFlags(project, evidence, { eventStart: hackatimeStartDate() })];
       const update = updateOf(related);
-      return { ...project, flags: flags.map(({ code, level, title }) => ({ code, level, title })), evidenceChecked: Boolean(evidence), updateOf: update ? update.id : null };
+      return { ...project, flags: flags.map(({ code, level, title }) => ({ code, level, title })), evidenceChecked: Boolean(evidence), updateOf: update ? update.id : null, dmFailed: dmFailed.has(project.id) };
     });
     const filtered = needsAll ? projects.filter((p) => (!flagged || p.flags.length) && (!unclaimed || !p.claim?.active || p.claim.slackId === viewer)) : projects;
     const tally = Object.fromEntries(counts.rows.map((r) => [r.tab, r.n]));

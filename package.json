@@ -8,6 +8,7 @@
     "start": "NODE_ENV=production node server.mjs",
     "typecheck": "tsc --noEmit",
     "tui:build": "node scripts/tui-build.mjs",
+    "doctor": "node --import ./scripts/load-env.mjs scripts/doctor.mjs",
     "seed": "node --import ./scripts/load-env.mjs scripts/seed-dev.mjs",
     "postinstall": "node scripts/patch-ghostty-web.mjs"
   },

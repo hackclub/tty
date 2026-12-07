@@ -19,6 +19,7 @@ export type Project = {
   trackedHours: number | null
   usedAi: boolean | null
   aiUsage: string
+  screenshotUrl: string
   makerNote: string
   submittedAt: string | null
   reviewedAt: string | null
@@ -167,6 +168,7 @@ export type UserRow = {
 }
 
 export type UserDetail = {
+  fulfilment: Identity
   user: { slackId: string; name: string | null; sub: string | null; joinedAt: string | null }
   balance: Balance
   referralCode: string | null

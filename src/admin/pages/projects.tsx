@@ -87,7 +87,7 @@ export function ProjectsPage() {
                       <StatusBadge status={project.status} />
                     </TableCell>
                     <TableCell className="text-right tabular-nums">
-                      {project.status === "approved" ? hours(project.approvedHours) : project.trackedHours !== null ? <span className="text-muted-foreground">{hours(project.trackedHours)} claimed</span> : <span className="text-faint">-</span>}
+                      {project.status === "approved" ? hours(project.approvedHours) : project.trackedHours !== null ? <span className="text-muted-foreground">{hours(project.trackedHours)} tracked</span> : <span className="text-faint">-</span>}
                     </TableCell>
                     <TableCell className="hidden text-muted-foreground lg:table-cell" title={dateTime(project.updatedAt)}>
                       {ago(project.updatedAt)}

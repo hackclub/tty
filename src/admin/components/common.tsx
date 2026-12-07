@@ -8,7 +8,7 @@ import { Input } from "@/admin/components/ui/input"
 import { Skeleton } from "@/admin/components/ui/skeleton"
 import { Link } from "@/admin/lib/router"
 import type { ApiError, UserRef } from "@/admin/lib/api"
-import { displayName } from "@/admin/lib/format"
+import { displayName, safeHref } from "@/admin/lib/format"
 
 const STATUS_TONE: Record<string, string> = {
   submitted: "bg-warn",
@@ -277,7 +277,9 @@ export function Yes({ value, yes = "Yes", no = "No" }: { value: boolean; yes?: s
   return <span className={value ? "text-foreground" : "text-faint"}>{value ? yes : no}</span>
 }
 
-export function ExternalLink({ href, children }: { href: string; children: React.ReactNode }) {
+export function ExternalLink({ href: raw, children }: { href: string; children: React.ReactNode }) {
+  const href = safeHref(raw)
+  if (!href) return <span className="text-faint">{children}</span>
   return (
     <a href={href} target="_blank" rel="noopener noreferrer" className="text-muted-foreground underline-offset-4 hover:text-foreground hover:underline">
       {children}

@@ -1,4 +1,4 @@
-import type { Project, UserRef } from "@/admin/lib/api"
+import type { Project, UnifiedPush, UserRef } from "@/admin/lib/api"
 
 export type FlagLevel = "blocking" | "warning"
 
@@ -22,6 +22,7 @@ export type QueueRow = ReviewProject & {
   flags: Pick<Flag, "code" | "level" | "title">[]
   evidenceChecked: boolean
   updateOf: string | null
+  dmFailed: boolean
 }
 
 export type QueueTab = "t1" | "t2" | "changes" | "approved" | "rejected" | "all"
@@ -48,6 +49,7 @@ export type ReviewRecord = {
   additionalJustification: string
   noteToMaker: string
   internalNote: string
+  dm: { status: "sent" | "failed" | "skipped"; detail: string } | null
   snapshot: { dismissedFlags?: string[]; flags?: string[]; commitCount?: number | null; evidenceFetchedAt?: string | null }
   createdAt: string
 }
@@ -64,6 +66,7 @@ export type ReviewDetail = {
     balance: { approved: number; spent: number; available: number }
     projects: { id: string; name: string; status: string; approvedHours: number; reviewedAt: string | null }[]
   }
+  unified: UnifiedPush | null
   queue: { stage: Stage | null; position: number | null; total: number; prev: string | null; next: string | null }
   config: { eventStart: string | null; claimMinutes: number; viewer: string; sameReviewerBothStages: boolean }
 }
@@ -176,6 +179,19 @@ export function defaultRanges(project: ReviewProject, eventStart: string | null)
   const end = project.submittedAt ?? project.updatedAt
   const range = eventStart ? `${usDate(eventStart)}-${usDate(end)}` : `M/D/YYYY-${usDate(end)}`
   return project.hackatimeProjects.map((name) => `${name} ${range}`).join(", ")
+}
+
+export function hackatimeDefaults(ev: HackatimeEvidence | undefined, eventStart: string | null) {
+  if (!ev || ev.status !== "ok") return null
+  const ranges = ev.projects
+    .map((p) => {
+      if (!p.last) return ""
+      const first = p.first && (!eventStart || p.first.slice(0, 10) >= eventStart) ? p.first : eventStart ?? p.first
+      return `${p.name} ${first ? usDate(first) : "M/D/YYYY"}-${usDate(p.last)}`
+    })
+    .filter(Boolean)
+    .join(", ")
+  return { hours: String(round(ev.totalSeconds / 3600)), ranges }
 }
 
 export function duplicateTemplate(related: RelatedProject | null) {

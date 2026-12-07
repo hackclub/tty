@@ -1,6 +1,7 @@
 import * as React from "react"
 import { toast } from "sonner"
 import { Button } from "@/admin/components/ui/button"
+import { Checkbox } from "@/admin/components/ui/checkbox"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/admin/components/ui/dialog"
 import { Input } from "@/admin/components/ui/input"
 import { Label } from "@/admin/components/ui/label"
@@ -55,6 +56,11 @@ function examples(rate: number) {
   const all = prizeCatalog({ rate, baseRate: rate })
   const step = Math.max(1, Math.floor(all.length / EXAMPLES))
   return all.filter((_, i) => i % step === 0).slice(0, EXAMPLES)
+}
+
+function isoOrNull(local: string) {
+  const parsed = new Date(local)
+  return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString()
 }
 
 export function ShopSettingsPage() {
@@ -148,7 +154,7 @@ export function ShopSettingsPage() {
               <Input id="base-rate" type="number" inputMode="decimal" min={min} max={max} step={0.01} value={draft.baseRate} onChange={(e) => set("baseRate")(e.target.value)} />
             </div>
             <label className="flex items-center gap-2 text-sm">
-              <input type="checkbox" checked={draft.promo} onChange={(e) => set("promo")(e.target.checked)} className="size-4 accent-[var(--primary)]" />
+              <Checkbox checked={draft.promo} onCheckedChange={(checked) => set("promo")(checked === true)} />
               Run a promo rate for a limited time
             </label>
             {draft.promo ? (
@@ -193,7 +199,7 @@ export function ShopSettingsPage() {
             <DialogTitle>Change the shop rates?</DialogTitle>
             <DialogDescription>
               Base ${data.rates.baseRate} becomes ${Number(draft.baseRate)}
-              {draft.promo ? `, promo $${Number(draft.promoRate)} from ${dateTime(new Date(draft.promoStartsAt).toISOString())} to ${dateTime(new Date(draft.promoEndsAt).toISOString())}` : ", with no promo"}. Orders
+              {draft.promo ? `, promo $${Number(draft.promoRate)} from ${dateTime(isoOrNull(draft.promoStartsAt))} to ${dateTime(isoOrNull(draft.promoEndsAt))}` : ", with no promo"}. Orders
               already placed keep the price they were placed at.
             </DialogDescription>
           </DialogHeader>

@@ -27,12 +27,13 @@ import { Textarea } from "@/admin/components/ui/textarea"
 import { ToggleGroup, ToggleGroupItem } from "@/admin/components/ui/toggle-group"
 import { Failure, Mono, Panel, StatusBadge } from "@/admin/components/common"
 import { Readme } from "@/admin/components/readme"
-import { ApiError, get, post, useResource } from "@/admin/lib/api"
-import { ago, date, dateTime, displayName, hours } from "@/admin/lib/format"
+import { ApiError, get, post, useResource, type UnifiedPush } from "@/admin/lib/api"
+import { ago, date, dateTime, displayName, hours, safeHref } from "@/admin/lib/format"
 import {
   CHECKLIST,
   decisionLabel,
   defaultRanges,
+  hackatimeDefaults,
   duplicateTemplate,
   justificationPreview,
   round,
@@ -47,6 +48,7 @@ import {
   type ReviewRecord,
 } from "@/admin/lib/review"
 import { Link, navigate } from "@/admin/lib/router"
+import { RetryPush } from "@/admin/pages/unified"
 
 type Verdict = Exclude<Decision, "reverted">
 type EvidenceState = { data: { evidence: Evidence; flags: Flag[] } | null; loading: boolean; error: string }
@@ -91,15 +93,18 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
   )
 }
 
-function CheckRow({ label, href, check }: { label: string; href: string; check: LinkCheck | null | undefined }) {
+function CheckRow({ label, href: raw, check }: { label: string; href: string; check: LinkCheck | null | undefined }) {
+  const href = safeHref(raw)
   return (
     <div className="flex flex-col gap-1.5 py-2.5 first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between">
       <div className="min-w-0">
         <p className="text-xs text-muted-foreground">{label}</p>
         {href ? (
           <a href={href} target="_blank" rel="noopener noreferrer" className="block truncate text-sm underline-offset-4 hover:underline">
-            {href}
+            {raw}
           </a>
+        ) : raw ? (
+          <p className="truncate text-sm text-bad">{raw} (not an http or https link)</p>
         ) : (
           <p className="text-sm text-bad">missing</p>
         )}
@@ -228,9 +233,13 @@ function RepoPanel({ repo, codeUrl, eventStart, state }: { repo: RepoEvidence | 
         <p className="mb-1.5 text-xs text-muted-foreground">Latest release</p>
         {repo.release ? (
           <div className="text-sm">
-            <a href={repo.release.url} target="_blank" rel="noopener noreferrer" className="font-medium underline-offset-4 hover:underline">
-              {repo.release.name || repo.release.tag}
-            </a>
+            {safeHref(repo.release.url) ? (
+              <a href={safeHref(repo.release.url)} target="_blank" rel="noopener noreferrer" className="font-medium underline-offset-4 hover:underline">
+                {repo.release.name || repo.release.tag}
+              </a>
+            ) : (
+              <span className="font-medium">{repo.release.name || repo.release.tag}</span>
+            )}
             <span className="text-faint"> {date(repo.release.publishedAt)}</span>
             {repo.release.assets.length ? (
               <ul className="mt-1.5 flex flex-wrap gap-1.5">
@@ -358,6 +367,57 @@ function FlagsBar({ flags, dismissed, onToggle, loadingEvidence }: { flags: Flag
   )
 }
 
+const PUSH_LABEL: Record<string, string> = { pending: "queued", sending: "sending", sent: "sent", dry_run: "dry run", failed: "failed", cancelled: "cancelled" }
+
+function UnifiedCard({ push, admin, onChange }: { push: UnifiedPush | null; admin: boolean; onChange: (push: UnifiedPush) => void }) {
+  if (!push) return null
+  return (
+    <Card
+      title="Unified push"
+      actions={
+        <Badge
+          variant="outline"
+          className={cn(push.status === "failed" ? "border-bad/40 bg-bad/10 text-bad" : push.status === "sent" ? "border-ok/40 bg-ok/10 text-ok" : "border-warn/40 bg-warn/10 text-warn")}
+        >
+          {PUSH_LABEL[push.status] ?? push.status}
+        </Badge>
+      }
+    >
+      <p className="text-sm text-muted-foreground">
+        {push.attempts} attempt{push.attempts === 1 ? "" : "s"}, updated {ago(push.updatedAt)}
+        {push.sentAt ? `, sent ${ago(push.sentAt)}` : ""}
+      </p>
+      {push.lastError ? <p className={cn("mt-2 text-sm text-pretty", push.status === "failed" ? "text-bad" : "text-muted-foreground")}>{push.lastError}</p> : null}
+      {admin && push.status !== "sent" && push.status !== "sending" ? (
+        <div className="mt-3">
+          <RetryPush push={push} onDone={onChange} size="sm" />
+        </div>
+      ) : null}
+    </Card>
+  )
+}
+
+function ScreenshotCard({ project }: { project: ReviewDetail["project"] }) {
+  const [failed, setFailed] = React.useState(false)
+  React.useEffect(() => setFailed(false), [project.id, project.screenshotUrl])
+  return (
+    <Card title="Screenshot">
+      {!project.screenshotUrl ? (
+        <p className="text-sm text-bad">No screenshot added.</p>
+      ) : failed ? (
+        <p className="text-sm text-bad text-pretty">The screenshot couldn't be loaded as an image: {project.screenshotUrl}</p>
+      ) : (
+        <img
+          src={`/api/admin/review/screenshot?id=${encodeURIComponent(project.id)}`}
+          alt={`Screenshot of ${project.name}`}
+          className="max-h-64 w-full rounded-lg border border-border bg-muted object-contain"
+          onError={() => setFailed(true)}
+        />
+      )}
+    </Card>
+  )
+}
+
 function History({ history }: { history: ReviewRecord[] }) {
   if (!history.length) return <p className="text-sm text-muted-foreground">No earlier reviews.</p>
   return (
@@ -385,6 +445,12 @@ function History({ history }: { history: ReviewRecord[] }) {
               by {displayName(r.reviewer)}, {dateTime(r.createdAt)}
             </span>
           </p>
+          {r.dm ? (
+            <p className={cn("mt-1 text-xs", r.dm.status === "failed" ? "text-bad" : "text-faint")}>
+              Slack DM to maker: {r.dm.status}
+              {r.dm.detail ? `, ${r.dm.detail}` : ""}
+            </p>
+          ) : null}
           {r.noteToMaker ? (
             <p className="mt-1 text-[13px] whitespace-pre-line text-pretty">
               <span className="text-faint">To maker: </span>
@@ -550,6 +616,25 @@ export function ReviewDetailPage({ id }: { id: string }) {
     }
   }, [data, id])
 
+  const me = useResource<{ role: string }>("/api/admin/me")
+  const [unifiedPush, setUnifiedPush] = React.useState<UnifiedPush | null>(null)
+  React.useEffect(() => setUnifiedPush(data?.unified ?? null), [data])
+  const autofilled = React.useRef({ tracked: "", ranges: "" })
+  const liveHackatime = evidence.data?.evidence.hackatime
+  React.useEffect(() => {
+    if (!data || data.project.id !== id) return
+    const found = hackatimeDefaults(liveHackatime, data.config.eventStart)
+    if (!found) return
+    const last = autofilled.current
+    setForm((f) => ({
+      ...f,
+      trackedHours: !f.trackedHours || f.trackedHours === last.tracked || (!approvedTouched && f.trackedHours === String(data.project.trackedHours)) ? found.hours : f.trackedHours,
+      approvedHours: !approvedTouched ? found.hours : f.approvedHours,
+      hackatimeRanges: found.ranges && (!f.hackatimeRanges || f.hackatimeRanges === last.ranges || f.hackatimeRanges === defaultRanges(data.project, data.config.eventStart)) ? found.ranges : f.hackatimeRanges,
+    }))
+    autofilled.current = { tracked: found.hours, ranges: found.ranges }
+  }, [liveHackatime, data, id, approvedTouched])
+
   const takeOver = async () => {
     try {
       const r = await post<{ claim: Claim }>(`/api/admin/review/claim?id=${encodeURIComponent(id)}`, { takeover: true })
@@ -581,7 +666,7 @@ export function ReviewDetailPage({ id }: { id: string }) {
     if (!allChecked) problems.push(`tick all ${CHECKLIST.length} checklist items`)
     if (openBlocking.length) problems.push(`resolve or dismiss ${openBlocking.length} blocking flag${openBlocking.length === 1 ? "" : "s"}`)
   } else if (verdict === "approved" && stage === "t2") {
-    if (!hoursValid) problems.push("enter claimed hours and approved hours no higher than claimed")
+    if (!hoursValid) problems.push("enter tracked hours and approved hours no higher than tracked")
     if (!form.hackatimeRanges.trim()) problems.push("add the Hackatime ranges")
     if (!featuresValid) problems.push("describe the technical features (40+ characters, not the description)")
     if (!form.justification.trim()) problems.push("explain the hours")
@@ -700,10 +785,10 @@ export function ReviewDetailPage({ id }: { id: string }) {
         event.preventDefault()
         if (!verdict) setVerdict("changes")
         window.setTimeout(() => noteRef.current?.focus(), 0)
-      } else if (key === "g" && data.project.codeUrl) {
-        window.open(data.project.codeUrl, "_blank", "noopener,noreferrer")
-      } else if (key === "d" && data.project.demoUrl) {
-        window.open(data.project.demoUrl, "_blank", "noopener,noreferrer")
+      } else if (key === "g" && safeHref(data.project.codeUrl)) {
+        window.open(safeHref(data.project.codeUrl), "_blank", "noopener,noreferrer")
+      } else if (key === "d" && safeHref(data.project.demoUrl)) {
+        window.open(safeHref(data.project.demoUrl), "_blank", "noopener,noreferrer")
       } else if (key === "[" && data.queue.prev) {
         navigate(`/review/${data.queue.prev}`)
       } else if (key === "]" && data.queue.next) {
@@ -822,8 +907,8 @@ export function ReviewDetailPage({ id }: { id: string }) {
         ) : null}
       </header>
 
-      <div className="grid items-start gap-6 lg:grid-cols-3">
-        <div className="grid min-w-0 gap-4 lg:col-span-2">
+      <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+        <div className="grid min-w-0 gap-4">
           <FlagsBar flags={flags} dismissed={dismissed} loadingEvidence={evidence.loading} onToggle={(code) => setDismissed((d) => {
             const next = new Set(d)
             if (next.has(code)) next.delete(code)
@@ -928,6 +1013,10 @@ export function ReviewDetailPage({ id }: { id: string }) {
             ) : null}
           </Card>
 
+          <ScreenshotCard project={project} />
+
+          <UnifiedCard push={unifiedPush} admin={me.data?.role === "admin"} onChange={setUnifiedPush} />
+
           <Card title="Maker">
             <dl className="grid gap-x-8 sm:grid-cols-2">
               <Field label="Joined tty">{date(data.maker.joinedAt)}</Field>
@@ -963,7 +1052,7 @@ export function ReviewDetailPage({ id }: { id: string }) {
           </Card>
         </div>
 
-        <aside ref={panelRef} className="grid gap-4 lg:sticky lg:top-4 lg:max-h-[calc(100svh-2rem)] lg:overflow-y-auto lg:pr-1">
+        <aside ref={panelRef} className="grid grid-cols-[minmax(0,1fr)] gap-4 min-w-0 lg:sticky lg:top-4 lg:max-h-[calc(100svh-2rem)] lg:overflow-y-auto lg:pr-1">
           {project.status === "submitted" ? (
             <Panel className="p-4">
               <div className="mb-3">
@@ -989,7 +1078,7 @@ export function ReviewDetailPage({ id }: { id: string }) {
                   {own ? "You can't review your own project." : "Someone else is reviewing this. Take it over to decide."}
                 </p>
               ) : null}
-              <fieldset disabled={!reviewable || busy} className="grid gap-4 disabled:opacity-60">
+              <fieldset disabled={!reviewable || busy} className="grid min-w-0 gap-4 disabled:opacity-60">
                 {stage === "t1" ? (
                 <div className="grid gap-3">
                   {(["Hard requirements", "Hours", "Eligibility and duplicates"] as const).map((group) => (
@@ -1036,26 +1125,26 @@ export function ReviewDetailPage({ id }: { id: string }) {
                   aria-label="Decision"
                 >
                   <ToggleGroupItem value="approved" className="flex-1 px-1.5 data-[state=on]:bg-ok/15 data-[state=on]:text-ok">
-                    Approve <Kbd className="ml-0.5 hidden sm:inline-flex">a</Kbd>
+                    Approve <Kbd className="ml-0.5 hidden 2xl:inline-flex">a</Kbd>
                   </ToggleGroupItem>
                   <ToggleGroupItem value="changes" className="flex-1 px-1.5 data-[state=on]:bg-info/15 data-[state=on]:text-info">
-                    Changes <Kbd className="ml-0.5 hidden sm:inline-flex">c</Kbd>
+                    Changes <Kbd className="ml-0.5 hidden 2xl:inline-flex">c</Kbd>
                   </ToggleGroupItem>
                   <ToggleGroupItem value="rejected" className="flex-1 px-1.5 data-[state=on]:bg-bad/15 data-[state=on]:text-bad">
-                    Reject <Kbd className="ml-0.5 hidden sm:inline-flex">x</Kbd>
+                    Reject <Kbd className="ml-0.5 hidden 2xl:inline-flex">x</Kbd>
                   </ToggleGroupItem>
                   {stage === "t2" ? (
                     <ToggleGroupItem value="returned" className="flex-1 px-1.5 data-[state=on]:bg-warn/15 data-[state=on]:text-warn">
-                      To T1 <Kbd className="ml-0.5 hidden sm:inline-flex">b</Kbd>
+                      To T1 <Kbd className="ml-0.5 hidden 2xl:inline-flex">b</Kbd>
                     </ToggleGroupItem>
                   ) : null}
                 </ToggleGroup>
 
                 {verdict === "approved" && stage === "t2" ? (
-                  <div className="grid gap-4">
+                  <div className="grid grid-cols-[minmax(0,1fr)] gap-4">
                     <div className="grid grid-cols-2 gap-3">
                       <div className="grid gap-1.5">
-                        <Label htmlFor="claimed-hours">Claimed hours</Label>
+                        <Label htmlFor="claimed-hours">Tracked hours</Label>
                         <Input id="claimed-hours" type="number" inputMode="decimal" min={0} max={1000} step={0.01} value={form.trackedHours} onChange={(e) => set("trackedHours")(e.target.value)} required />
                       </div>
                       <div className="grid gap-1.5">
@@ -1074,7 +1163,16 @@ export function ReviewDetailPage({ id }: { id: string }) {
                           required
                         />
                       </div>
-                      <p className="col-span-2 text-xs text-muted-foreground">Claimed is what Hackatime tracked since the event start. Approved can't be higher.</p>
+                      <div className="col-span-2 grid gap-1 text-xs text-muted-foreground">
+                        <p>Tracked is what Hackatime counted since the event start. Approved can't be higher.</p>
+                        {liveHackatime?.status === "not_connected" ? <p className="text-warn">The maker hasn't connected Hackatime, so nothing was prefilled.</p> : null}
+                        {project.usedAi ? (
+                          <p className="text-info">
+                            The maker declared AI use. AI-assisted work counts at one third at most
+                            {Number.isFinite(claimed) && form.trackedHours ? `, so up to ${hours(round(claimed / 3))} of ${hours(round(claimed))} if it was all AI` : ""}.
+                          </p>
+                        ) : null}
+                      </div>
                     </div>
                     <TextField id="ranges" label="Hackatime ranges" value={form.hackatimeRanges} onChange={set("hackatimeRanges")} required rows={2} hint="name M/D/YYYY-M/D/YYYY, one per Hackatime project. Check the dates." />
                     <TextField

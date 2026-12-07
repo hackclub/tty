@@ -76,3 +76,13 @@ export function initials(name: string | null) {
   const clean = (name ?? "").trim()
   return clean ? clean[0]!.toUpperCase() : "?"
 }
+
+export function safeHref(url: string | null | undefined) {
+  if (!url) return ""
+  try {
+    const parsed = new URL(url)
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.href : ""
+  } catch {
+    return ""
+  }
+}
