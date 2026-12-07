@@ -1,6 +1,7 @@
 const USER_AGENT = "tty-ship-check (+https://tty.hackclub.com)";
 const TIMEOUT_MS = 8_000;
 const MAX_README_READ = 64 * 1024;
+const MAX_JSON_BYTES = 1024 * 1024;
 
 export const MIN_README_BYTES = 200;
 
@@ -41,15 +42,50 @@ export function commitUrl(ref, sha) {
   return ref.host === "gitlab" ? `${ref.web}/-/commit/${sha}` : `${ref.web}/commit/${sha}`;
 }
 
+async function readCapped(res, max) {
+  const declared = Number(res.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > max) {
+    await res.body?.cancel().catch(() => {});
+    return { text: "", bytes: declared, truncated: true };
+  }
+  if (!res.body) return { text: "", bytes: 0, truncated: false };
+  const reader = res.body.getReader();
+  const chunks = [];
+  let bytes = 0;
+  let truncated = false;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    bytes += value.length;
+    if (bytes > max) {
+      chunks.push(value.subarray(0, value.length - (bytes - max)));
+      bytes = max;
+      truncated = true;
+      await reader.cancel().catch(() => {});
+      break;
+    }
+    chunks.push(value);
+  }
+  return { text: Buffer.concat(chunks).toString("utf8"), bytes, truncated };
+}
+
 async function call(url, { accept = "application/json", raw = false } = {}) {
   const headers = { "user-agent": USER_AGENT, accept };
   if (url.startsWith("https://api.github.com") && process.env.GITHUB_TOKEN) headers.authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
   try {
     const res = await repoHost.fetch(url, { headers, signal: AbortSignal.timeout(TIMEOUT_MS) });
-    if (res.status === 404 || (res.status === 401 && url.startsWith("https://api.github.com"))) return { state: "missing" };
-    if (!res.ok) return { state: "unavailable", status: res.status };
-    if (raw) return { state: "ok", text: (await res.text()).slice(0, MAX_README_READ) };
-    return { state: "ok", body: await res.json() };
+    if (res.status === 404 || (res.status === 401 && url.startsWith("https://api.github.com"))) {
+      await res.body?.cancel().catch(() => {});
+      return { state: "missing" };
+    }
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
+      return { state: "unavailable", status: res.status };
+    }
+    const read = await readCapped(res, raw ? MAX_README_READ : MAX_JSON_BYTES);
+    if (raw) return { state: "ok", text: read.text, bytes: read.bytes, truncated: read.truncated };
+    if (read.truncated) return { state: "unavailable" };
+    return { state: "ok", body: JSON.parse(read.text) };
   } catch {
     return { state: "unavailable" };
   }
@@ -93,7 +129,7 @@ async function readmeBytes(adapter, ref, branch, entry) {
   const url = adapter.rawFile(ref, branch, entry.name);
   if (!url) return null;
   const file = await call(url, { accept: "text/plain", raw: true });
-  return file.state === "ok" ? Buffer.byteLength(file.text) : null;
+  return file.state === "ok" ? file.bytes : null;
 }
 
 export async function inspectRepo(codeUrl) {

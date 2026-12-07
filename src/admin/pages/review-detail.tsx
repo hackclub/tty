@@ -43,6 +43,8 @@ import {
   type Evidence,
   type Flag,
   type LinkCheck,
+  type RepoChecks,
+  type ReviewProject,
   type RepoEvidence,
   type ReviewDetail,
   type ReviewRecord,
@@ -174,6 +176,97 @@ function CommitChart({ days, eventStart }: { days: Record<string, number>; event
         <span>{keys.at(-1)}</span>
       </figcaption>
     </figure>
+  )
+}
+
+function FactRow({ label, children, badge }: { label: string; children: React.ReactNode; badge: React.ReactNode }) {
+  return (
+    <div className="flex flex-col gap-1.5 py-2.5 first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between">
+      <div className="min-w-0">
+        <p className="text-xs text-muted-foreground">{label}</p>
+        <div className="text-sm">{children}</div>
+      </div>
+      <div className="flex flex-none items-center gap-2 text-xs">{badge}</div>
+    </div>
+  )
+}
+
+const PILL = { ok: "border-ok/40 bg-ok/10 text-ok", bad: "border-bad/40 bg-bad/10 text-bad", warn: "border-warn/40 bg-warn/10 text-warn" }
+
+function RepoFacts({ project, checks, loading }: { project: ReviewProject; checks: RepoChecks | null | undefined; loading: boolean }) {
+  const pinned = project.pinnedSha ?? null
+  const pinnedHref = safeHref(project.pinnedUrl ?? "")
+  const headMoved = Boolean(pinned && checks?.state === "ok" && checks.sha && !checks.sha.startsWith(pinned) && !pinned.startsWith(checks.sha))
+  const headHref = safeHref(checks?.url ?? "")
+  const pending = checks === undefined && loading
+  const license = checks?.license
+  const readme = checks?.readme
+  return (
+    <div className="mt-4 divide-y divide-border border-t border-border pt-4">
+      <FactRow
+        label="Reviewed commit"
+        badge={
+          pinned && headMoved ? (
+            <Badge variant="outline" className={PILL.warn}>
+              {headHref ? (
+                <a href={headHref} target="_blank" rel="noopener noreferrer" className="underline-offset-2 hover:underline">
+                  new commits since ship, head {checks?.sha?.slice(0, 7)}
+                </a>
+              ) : (
+                "new commits since ship"
+              )}
+            </Badge>
+          ) : pinned && checks?.state === "ok" ? (
+            <Badge variant="outline" className={PILL.ok}>head unchanged</Badge>
+          ) : pending ? (
+            <Skeleton className="h-5 w-28 bg-muted" />
+          ) : null
+        }
+      >
+        {pinned ? (
+          <>
+            {pinnedHref ? (
+              <a href={pinnedHref} target="_blank" rel="noopener noreferrer" className="underline-offset-4 hover:underline">
+                <Mono>{pinned.slice(0, 12)}</Mono>
+              </a>
+            ) : (
+              <Mono>{pinned.slice(0, 12)}</Mono>
+            )}
+            <span className="text-faint"> {project.pinnedBranch ?? ""}{project.pinnedAt ? `, pinned ${ago(project.pinnedAt)}` : ""}</span>
+          </>
+        ) : (
+          <span className="text-warn">not pinned, the host API didn't answer when it shipped</span>
+        )}
+      </FactRow>
+      <FactRow
+        label="Open-source licence"
+        badge={
+          pending ? (
+            <Skeleton className="h-5 w-24 bg-muted" />
+          ) : license ? (
+            <Badge variant="outline" className={license.ok === true ? PILL.ok : license.ok === false ? PILL.bad : PILL.warn}>
+              {license.ok === true ? license.name ?? "found" : license.ok === false ? "none found" : "couldn't check"}
+            </Badge>
+          ) : null
+        }
+      >
+        <span className="text-muted-foreground">A LICENSE or COPYING file at the root, or a licence the host reports.</span>
+      </FactRow>
+      <FactRow
+        label="README written by the maker"
+        badge={
+          pending ? (
+            <Skeleton className="h-5 w-24 bg-muted" />
+          ) : readme ? (
+            <Badge variant="outline" className={readme.ok === true ? PILL.ok : readme.ok === false ? PILL.bad : PILL.warn}>
+              {readme.ok === null ? "couldn't check" : readme.bytes ? `${readme.bytes} bytes` : "none at the root"}
+            </Badge>
+          ) : null
+        }
+      >
+        <span className="text-muted-foreground">Length is automatic. Read it in the README tab to confirm the maker wrote it.</span>
+      </FactRow>
+    </div>
   )
 }
 
@@ -953,6 +1046,7 @@ export function ReviewDetailPage({ id }: { id: string }) {
               <CheckRow label="Code" href={project.codeUrl} check={ev ? ev.code : evidence.loading ? undefined : null} />
               <CheckRow label="Playable" href={project.demoUrl} check={ev ? ev.demo : evidence.loading ? undefined : null} />
             </div>
+            <RepoFacts project={project} checks={ev ? ev.checks ?? null : evidence.loading ? undefined : null} loading={evidence.loading} />
             {ev?.package ? (
               <p className="mt-3 text-sm text-muted-foreground">
                 {ev.package.registry} package <Mono>{ev.package.name}</Mono>:{" "}
@@ -1161,6 +1255,19 @@ export function ReviewDetailPage({ id }: { id: string }) {
 
                 {verdict === "approved" && stage === "t2" ? (
                   <div className="grid grid-cols-[minmax(0,1fr)] gap-4">
+                    {project.challenge ? (
+                      <div className="rounded-lg border border-info/40 bg-info/10 px-3 py-2 text-sm">
+                        <p className="font-medium">Challenge: {project.challenge.title}</p>
+                        {project.challenge.multiplier ? (
+                          <p className="mt-1 text-xs text-muted-foreground">
+                            Shipped in time, {project.challenge.multiplier}x. Approved hours stay as you enter them
+                            {Number.isFinite(approved) && form.approvedHours ? `; the maker is also credited ${hours(round(approved * (project.challenge.multiplier - 1)))} as a separate challenge bonus` : ""}. Unified receives the real hours.
+                          </p>
+                        ) : (
+                          <p className="mt-1 text-xs text-muted-foreground">Shipped after the deadline, so no multiplier applies.</p>
+                        )}
+                      </div>
+                    ) : null}
                     <div className="grid grid-cols-2 gap-3">
                       <div className="grid gap-1.5">
                         <Label htmlFor="claimed-hours">Tracked hours</Label>

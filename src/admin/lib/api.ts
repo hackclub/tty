@@ -26,6 +26,13 @@ export type Project = {
   updateNote?: string
   baselineHours?: number
   trackedBaseline?: number
+  pinnedSha?: string | null
+  pinnedUrl?: string | null
+  pinnedBranch?: string | null
+  pinnedAt?: string | null
+  claimedHours?: number | null
+  fastPass?: boolean
+  challenge?: { slug: string; title: string; multiplier: number | null } | null
   userBanned?: boolean
   submittedAt: string | null
   reviewedAt: string | null

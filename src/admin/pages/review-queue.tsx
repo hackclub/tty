@@ -206,6 +206,11 @@ export function ReviewQueuePage() {
                     <span className="flex items-center gap-2 text-xs text-faint">
                       #{row.id}
                       {!inQueue ? <StatusBadge status={row.status} stage={row.reviewStage} className="h-5 border-0 bg-transparent px-0 text-xs" /> : null}
+                      {inQueue && row.fastPass ? (
+                        <Badge variant="outline" className="h-5 border-ok/40 bg-ok/10 text-ok" title={`${row.claimedHours}h tracked hours claimed`}>
+                          fast pass
+                        </Badge>
+                      ) : null}
                       {row.updateOf ? <span className="text-info">update of #{row.updateOf}</span> : null}
                       {row.isUpdate ? <span className="text-info">update, {row.baselineHours}h before</span> : null}
                       {row.userBanned ? <span className="text-bad">banned maker</span> : null}

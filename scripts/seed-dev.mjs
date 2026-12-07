@@ -49,6 +49,7 @@ async function clear() {
     ["hackatime_tokens", "DELETE FROM hackatime_tokens WHERE slack_id LIKE $1"],
     ["roles", "DELETE FROM roles WHERE slack_id LIKE $1"],
     ["projects", "DELETE FROM projects WHERE slack_id LIKE $1"],
+    ["challenges", "DELETE FROM challenges WHERE slug LIKE 'ufake-%'"],
     ["rsvps", "DELETE FROM rsvps WHERE slack_id LIKE $1"],
     ["traffic_events", "DELETE FROM traffic_events WHERE visitor LIKE $1"],
   ];
@@ -154,7 +155,7 @@ async function review(projectId, u, project, r) {
       r.decision,
       r.tracked ?? null,
       r.approved ?? null,
-      JSON.stringify(r.stage === "t1" && r.decision === "approved" ? Object.fromEntries(Array.from({ length: 14 }, (_, i) => [i + 1, true])) : {}),
+      JSON.stringify(r.stage === "t1" && r.decision === "approved" ? Object.fromEntries(Array.from({ length: 16 }, (_, i) => [i + 1, true])) : {}),
       final ? `${project.hackatime.join(", ")} 10/3/2026-11/28/2026` : "",
       final ? String(1000 + Math.floor(rand() * 9000)) : "",
       final ? `${project.description} Custom renderer, keyboard navigation, config loading and saved state.` : "",
@@ -226,6 +227,24 @@ for (const u of users) {
   await generatedProject(u, 0);
   if (chance(0.25)) await generatedProject(u, 1);
 }
+
+await db.query(
+  `INSERT INTO challenges (slug, title, description, multiplier, starts_at, ends_at) VALUES ('ufake-launch-week', 'Launch week', 'Ship in your first week for bonus shells.', 1.10, $1, $2)`,
+  [at(now - 2 * DAY), at(now + 5 * DAY)],
+);
+await db.query(
+  `UPDATE projects SET claimed_hours = round((4 + (id % 11) * 1.3)::numeric, 2),
+     pinned_sha = CASE WHEN id % 5 = 0 THEN NULL ELSE lpad(to_hex(id * 7919), 40, 'a') END
+   WHERE slack_id LIKE $1 AND status IN ('submitted', 'approved')`,
+  [LIKE],
+);
+await db.query(
+  `UPDATE projects SET pinned_branch = CASE WHEN pinned_sha IS NULL THEN NULL ELSE 'main' END, pinned_at = CASE WHEN pinned_sha IS NULL THEN NULL ELSE submitted_at END,
+     pinned_url = CASE WHEN pinned_sha IS NULL THEN NULL ELSE code_url || '/commit/' || pinned_sha END
+   WHERE slack_id LIKE $1 AND status IN ('submitted', 'approved')`,
+  [LIKE],
+);
+await db.query("UPDATE projects SET challenge_slug = 'ufake-launch-week' WHERE slack_id LIKE $1 AND status = 'building' AND id % 4 = 0", [LIKE]);
 
 const makers = (await db.query("SELECT DISTINCT slack_id FROM projects WHERE slack_id LIKE $1", [LIKE])).rows.map((r) => r.slack_id);
 for (const id of makers) {

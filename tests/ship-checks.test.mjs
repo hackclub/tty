@@ -26,7 +26,7 @@ const SLUG = "tstship-launch";
 const REPO = "https://github.com/tty-tests/app";
 const SHA = "a".repeat(40);
 
-const json = (body, status = 200) => ({ ok: status < 300, status, json: async () => body, text: async () => (typeof body === "string" ? body : JSON.stringify(body)) });
+const json = (body, status = 200) => new Response(typeof body === "string" ? body : JSON.stringify(body), { status });
 const LONG = "x".repeat(400);
 
 function githubStub({ license = { spdx_id: "MIT" }, files, readme = LONG.length, head = SHA, fail = false } = {}) {
@@ -117,6 +117,13 @@ test("gitlab and codeberg heads and licences are read", async () => {
   const cb = await inspectRepo("https://codeberg.org/o/r");
   assert.equal(cb.url, `https://codeberg.org/o/r/commit/${"c".repeat(40)}`);
   assert.equal(cb.license.ok, true);
+});
+
+test("host responses are read with a size cap", async () => {
+  repoHost.fetch = async (url) => (/repos\/tty-tests\/app$/.test(url) ? new Response("x".repeat(2 * 1024 * 1024)) : json({}, 404));
+  assert.equal((await inspectRepo(REPO)).state, "unavailable");
+  repoHost.fetch = async () => new Response("x", { headers: { "content-length": "99999999" } });
+  assert.equal((await inspectRepo(REPO)).state, "unavailable");
 });
 
 test("refuses a missing licence and README by name, passes through when the API is down", async () => {

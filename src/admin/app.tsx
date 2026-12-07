@@ -13,6 +13,7 @@ import { ActivityPage } from "@/admin/pages/activity"
 import { AnalyticsPage } from "@/admin/pages/analytics"
 import { TrafficPage } from "@/admin/pages/traffic"
 import { OrderPage } from "@/admin/pages/order"
+import { ChallengesPage } from "@/admin/pages/challenges"
 import { PrizesPage } from "@/admin/pages/prizes"
 import { ShopSettingsPage } from "@/admin/pages/shop-settings"
 import { SignupsPage } from "@/admin/pages/signups"
@@ -58,6 +59,7 @@ const NAV: { label: string | null; items: NavItem[] }[] = [
     items: [
       { to: "/unified", label: "Unified", badge: null },
       { to: "/prizes", label: "Prizes", badge: null },
+      { to: "/challenges", label: "Challenges", badge: null },
       { to: "/shop-settings", label: "Shop settings", badge: null },
       { to: "/team", label: "Team", badge: null },
       { to: "/mcp", label: "MCP", badge: null },
@@ -93,6 +95,7 @@ function route(path: string, role: Role | null): { title: string; page: React.Re
   if (head === "traffic") return { title: "Traffic", page: <TrafficPage /> }
   if (head === "unified") return { title: "Unified", page: <UnifiedPage /> }
   if (head === "prizes") return { title: "Prizes", page: <PrizesPage /> }
+  if (head === "challenges") return { title: "Challenges", page: <ChallengesPage /> }
   if (head === "shop-settings") return { title: "Shop settings", page: <ShopSettingsPage /> }
   if (head === "system") return { title: "System", page: <SystemPage /> }
   if (head === "team") return { title: "Team", page: <TeamPage /> }

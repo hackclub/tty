@@ -84,6 +84,16 @@ export type LinkCheck = {
 
 export type Commit = { sha: string; date: string | null; message: string; author: string }
 
+export type RepoChecks = {
+  state: "ok" | "missing" | "unavailable" | "unsupported"
+  host: "github" | "gitlab" | "codeberg" | null
+  branch: string | null
+  sha: string | null
+  url: string | null
+  license: { ok: boolean | null; name: string | null } | null
+  readme: { ok: boolean | null; bytes: number | null } | null
+}
+
 export type RepoEvidence = {
   host: "github"
   status: "ok" | "unreachable" | "rate_limited" | "error"
@@ -131,6 +141,7 @@ export type Evidence = {
   demo: LinkCheck | null
   package: PackageEvidence | null
   hackatime?: HackatimeEvidence
+  checks?: RepoChecks | null
 }
 
 export type ChecklistItem = { id: number; group: "Hard requirements" | "Hours" | "Eligibility and duplicates"; label: string; detail: string }
@@ -150,6 +161,8 @@ export const CHECKLIST: ChecklistItem[] = [
   { id: 12, group: "Eligibility and duplicates", label: "Not a duplicate", detail: "Not already in Unified or approved in tty, unless it's an update or team project with a duplicate justification." },
   { id: 13, group: "Eligibility and duplicates", label: "Not excluded work", detail: "No school assignment, paid Hack Club work, external hackathon time or block coding." },
   { id: 14, group: "Eligibility and duplicates", label: "No signs of fraud", detail: "No scripted heartbeats, plagiarism, fabricated history or one-prompt AI output. Fraud is rejected, never deflated to 0." },
+  { id: 15, group: "Hard requirements", label: "Open-source licence", detail: "A LICENSE or COPYING file at the repo root, or a licence the host reports. The Submission card shows what was detected." },
+  { id: 16, group: "Hard requirements", label: "README written by the maker", detail: "Not copied boilerplate or a template: it says what the app does and how to run it. The Submission card shows its length." },
 ]
 
 export type DecisionForm = {
