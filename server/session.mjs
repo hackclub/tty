@@ -1,8 +1,8 @@
-import { createHmac } from "node:crypto";
 import { parseCookies, serializeCookie } from "./http.mjs";
 import { isSlackId } from "./slack-invite.mjs";
-import { SESSION_COOKIE, SESSION_MAX_AGE_S, sessionSecret, signSession, verifySession } from "../src/lib/session-token.mjs";
+import { SESSION_COOKIE, SESSION_MAX_AGE_S, signSession, verifySession } from "../src/lib/session-token.mjs";
 import { sanitize } from "../src/lib/chat-shared.mjs";
+import { chatIdKey, hmacHex } from "./keys.mjs";
 
 const options = {
   httpOnly: true,
@@ -61,7 +61,7 @@ function devUserFromEnv() {
 const devUser = devUserFromEnv();
 
 export function chatId(slackId) {
-  return createHmac("sha256", sessionSecret()).update(`chat:${slackId}`).digest("hex").slice(0, 16);
+  return hmacHex(chatIdKey(), `chat:${slackId}`).slice(0, 16);
 }
 
 export function sessionFromToken(token) {

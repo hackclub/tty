@@ -155,6 +155,13 @@ Anything that needs the server goes through a route handler in `server.mjs` and 
 - Absolute URLs use `APP_URL` at build time, falling back to https://tty.hackclub.com.
 - Prizes live in `src/lib/prizes.mjs`. Both shops, the agent files, `hc prizes` and the order API read them from there.
 
+## Keys
+
+- `server/keys.mjs` gives each purpose its own key: HKDF-SHA256 of `SESSION_SECRET` with the labels `tty chat id`, `tty hackatime token`, `tty identity`, or the dedicated env key when set. Sessions are still signed with `SESSION_SECRET` itself so existing cookies stay valid. Never reuse one key for two purposes.
+- Stored Hackatime tokens and identities are tried with the current key, then the older derivation, and re-encrypted on read.
+- `securityConfigProblems()` lists weak or malformed key config for startup checks. Compare secrets with `safeEqual`, never `===`.
+- Hackatime project names on a project are checked against the user's own Hackatime projects on create, update and ship (`assertOwnHackatimeProjects`); the check is skipped on save only when the user has no connected account.
+
 ## Chat
 
 - `hc chat` opens a WebSocket to `/api/chat`, handled by `server/chat.mjs` directly in the Node server.
@@ -204,7 +211,9 @@ Anything that needs the server goes through a route handler in `server.mjs` and 
 | Variable | Purpose |
 | --- | --- |
 | `HCA_CLIENT_ID`, `HCA_CLIENT_SECRET` | Hack Club Auth app |
-| `SESSION_SECRET` | session signing key, at least 32 characters |
+| `SESSION_SECRET` | session signing key, at least 32 characters; also the root for derived keys below |
+| `IDENTITY_ENCRYPTION_KEY` | base64, 32 bytes (`openssl rand -base64 32`); encrypts stored identities, required in production |
+| `HACKATIME_TOKEN_KEY` | base64, 32 bytes; encrypts stored Hackatime tokens, falls back to a key derived from `SESSION_SECRET` |
 | `APP_URL` | public origin; required in production (the server refuses to start without it) and the only origin used for the OAuth redirect URI; also the origin for referral links and, at build time, for absolute URLs in the landing og image, JSON-LD and agent files |
 | `BANNED_SLACK_IDS` | comma-separated Slack IDs refused at login, session read and chat |
 | `DEV_USER` | dev only: `name` or `U123ABC:name`. Requests without a session act as this user (Slack ID `UDEVUSER` unless given), so the account pages, API and chat work locally without Hack Club Auth. Ignored (with a warning at startup) unless `NODE_ENV` is unset or `development`, and only applied to loopback requests to localhost; still subject to `BANNED_SLACK_IDS`; logging out can't end it |

@@ -234,6 +234,20 @@ export async function hackatimeProjects(slackId) {
   return { projects: projects.filter((project) => !since || project.seconds > 0).slice(0, MAX_PROJECTS), since };
 }
 
+export async function assertOwnHackatimeProjects(slackId, names, { shipping = false } = {}) {
+  const wanted = [...new Set(names ?? [])];
+  if (!wanted.length || !hackatimeConfigured()) return;
+  if (!shipping && !(await hackatimeConnected(slackId))) return;
+  const since = eventStart();
+  const owned = await cached(`${slackId}|list|${since}`, () => withToken(slackId, (token) => fetchProjects(token, since)));
+  if (!owned) throw notConnected();
+  const known = new Set(owned.map((project) => project.name));
+  const unknown = wanted.filter((name) => !known.has(name));
+  if (unknown.length) {
+    throw new HackatimeError(400, "unknown_project", `these aren't Hackatime projects on your account: ${unknown.join(", ")}. pick them from your own list`);
+  }
+}
+
 export async function hackatimeHours(slackId, names) {
   if (!hackatimeConfigured()) throw notConfigured();
   const since = eventStart();

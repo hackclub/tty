@@ -6,9 +6,15 @@ import { llmsTxt, shopCatalogJson } from "../scripts/agent-files.mjs";
 import { getRates, rateAt, rateInfo } from "./rates.mjs";
 import { sanitize } from "../src/lib/chat-shared.mjs";
 import { ACTIVE_REFERRAL_HOURS, appStore, StoreError } from "./app-store.mjs";
-import { HackatimeError, connectHackatime, hackatimeAuthorizeUrl, hackatimeConfigured, hackatimeConnected, hackatimeProjects } from "./hackatime.mjs";
+import { HackatimeError, assertOwnHackatimeProjects, connectHackatime, hackatimeAuthorizeUrl, hackatimeConfigured, hackatimeConnected, hackatimeProjects } from "./hackatime.mjs";
 import { clientIp, createRateLimiter, json, origin, parseCookies, sameOrigin, send, serializeCookie } from "./http.mjs";
-import { identityProblem, identityStatus } from "./identity-store.mjs";
+import { identityProblem, identityStale, identityStatus } from "./identity-store.mjs";
+
+function identityReason(status) {
+  if (status.complete && !identityStale(status.checkedAt) && status.verificationStatus === "verified") return null;
+  if (status.stored && status.complete && !identityStale(status.checkedAt)) return "unverified";
+  return status.stored && status.complete ? "stale" : "missing";
+}
 import { getSession } from "./session.mjs";
 import { screenshotUrlProblem } from "./unified.mjs";
 
@@ -255,13 +261,21 @@ export const appRoutes = {
     GET: async (user) => ({
       user: { name: user.name, slackId: user.slackId, ...(user.dev && { dev: true }) },
       ...(await appStore.account(user.slackId)),
-      identityComplete: (await identityStatus(user.slackId)).complete,
+      ...(await identityStatus(user.slackId).then((status) => ({ identityComplete: status.complete, identityReason: identityReason(status) }))),
     }),
   }),
   "/api/projects": endpoint({
     GET: async (user) => ({ projects: await appStore.listProjects(user.slackId) }),
-    POST: async (user, req) => ({ project: await appStore.createProject(user.slackId, projectFields(await readJson(req))) }),
-    PUT: async (user, req, url) => ({ project: await appStore.updateProject(user.slackId, idParam(url), projectFields(await readJson(req))) }),
+    POST: async (user, req) => {
+      const fields = projectFields(await readJson(req));
+      await assertOwnHackatimeProjects(user.slackId, fields.hackatimeProjects);
+      return { project: await appStore.createProject(user.slackId, fields) };
+    },
+    PUT: async (user, req, url) => {
+      const fields = projectFields(await readJson(req));
+      await assertOwnHackatimeProjects(user.slackId, fields.hackatimeProjects);
+      return { project: await appStore.updateProject(user.slackId, idParam(url), fields) };
+    },
     DELETE: async (user, _req, url) => {
       await appStore.deleteProject(user.slackId, idParam(url));
       return { ok: true };
@@ -274,6 +288,7 @@ export const appRoutes = {
       const id = idParam(url);
       if (hackatimeConfigured() && !(await hackatimeConnected(user.slackId))) throw new StoreError(409, "connect your Hackatime account before shipping");
       const project = (await appStore.listProjects(user.slackId)).find((p) => p.id === id);
+      if (project) await assertOwnHackatimeProjects(user.slackId, project.hackatimeProjects, { shipping: true });
       if (project && !project.screenshotUrl) throw new StoreError(409, "add a screenshot of the app before shipping it");
       const identityMissing = user.dev ? null : await identityProblem(user.slackId, { requireVerified: true });
       if (identityMissing) throw new StoreError(409, identityMissing);

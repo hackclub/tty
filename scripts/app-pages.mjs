@@ -22,6 +22,8 @@ h2 .count{display:inline-block;color:var(--mute);font-weight:500;margin-left:6px
 .btn.primary:disabled:hover{background:var(--text)}
 .notice{margin-bottom:36px;padding:13px 16px;border-radius:12px;background:#1d1d20;border:1px solid var(--line);color:var(--soft);font-size:14.5px;max-width:720px}
 .notice a{color:var(--text);text-underline-offset:3px}
+.notice.relogin{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 16px;margin-bottom:28px}
+.notice.relogin .btn{height:34px;padding:0 16px;font-size:13.5px;color:#141416}
 body:has(.toast) .app{padding-bottom:128px}
 .toasts{position:fixed;left:0;right:0;bottom:0;z-index:20;display:flex;justify-content:center;padding:0 16px max(16px,env(safe-area-inset-bottom));pointer-events:none}
 .toast{display:flex;align-items:flex-start;gap:12px;width:100%;max-width:560px;padding:12px 10px 12px 16px;border-radius:14px;background:#232326;border:1px solid #3b3e45;box-shadow:0 18px 48px rgba(0,0,0,.55);color:var(--text);font-size:14.5px;line-height:1.5;pointer-events:auto;animation:toast-in .22s cubic-bezier(.2,.8,.2,1)}

@@ -1,5 +1,6 @@
-import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { hcaIdentity } from "./hca.mjs";
+import { identityKeys } from "./keys.mjs";
 import { rsvpStore } from "./rsvp-store.mjs";
 
 const SCHEMA = `
@@ -75,32 +76,19 @@ export function identityFromHca(identity = {}, claims = {}) {
 
 const missingOf = (identity) => Object.entries(REQUIRED).filter(([key]) => !identity[key]).map(([, label]) => label);
 
-function sealingKeys() {
-  const keys = new Map();
-  const raw = (process.env.IDENTITY_ENCRYPTION_KEY ?? "").trim();
-  if (raw) {
-    const key = Buffer.from(raw, "base64");
-    if (key.length !== 32) throw new Error("IDENTITY_ENCRYPTION_KEY must be 32 bytes, base64 encoded");
-    keys.set("k1", key);
-  }
-  if (process.env.SESSION_SECRET) keys.set("s1", Buffer.from(hkdfSync("sha256", process.env.SESSION_SECRET, "", "tty identity v1", 32)));
-  return keys;
-}
-
 function seal(slackId, identity) {
-  const keys = sealingKeys();
-  const kid = keys.has("k1") ? "k1" : keys.has("s1") ? "s1" : null;
-  if (!kid) return null;
+  const { keys, current } = identityKeys();
+  if (!current) return null;
   const iv = randomBytes(12);
-  const cipher = createCipheriv("aes-256-gcm", keys.get(kid), iv);
+  const cipher = createCipheriv("aes-256-gcm", keys.get(current), iv);
   cipher.setAAD(Buffer.from(slackId));
   const body = Buffer.concat([cipher.update(JSON.stringify(identity), "utf8"), cipher.final()]);
-  return [kid, iv.toString("base64"), cipher.getAuthTag().toString("base64"), body.toString("base64")].join(":");
+  return [current, iv.toString("base64"), cipher.getAuthTag().toString("base64"), body.toString("base64")].join(":");
 }
 
 function unseal(slackId, sealed) {
   const [kid, iv, tag, body] = String(sealed).split(":");
-  const key = sealingKeys().get(kid);
+  const key = identityKeys().keys.get(kid);
   if (!key || !iv || !tag || !body) return null;
   try {
     const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(iv, "base64"));
@@ -133,9 +121,22 @@ class IdentityStore {
     return rows[0] ?? null;
   }
 
+  async open(slackId, row) {
+    const identity = unseal(slackId, row.sealed);
+    if (identity && row.sealed.split(":")[0] !== identityKeys().current) {
+      const sealed = seal(slackId, identity);
+      if (sealed) {
+        await (await this.db()).query("UPDATE identities SET sealed = $2 WHERE slack_id = $1", [slackId, sealed]).catch((err) => {
+          console.warn(`identity: couldn't re-encrypt a stored identity (${err?.code ?? err?.name ?? "error"})`);
+        });
+      }
+    }
+    return identity;
+  }
+
   async save(slackId, fresh) {
     const row = await this.row(slackId);
-    const previous = (row && unseal(slackId, row.sealed)) ?? {};
+    const previous = (row && (await this.open(slackId, row))) ?? {};
     const merged = { ...previous };
     for (const key of IDENTITY_KEYS) if (fresh[key]) merged[key] = fresh[key];
     if (fresh.addressLine1) for (const key of ADDRESS_KEYS) merged[key] = fresh[key];
@@ -178,13 +179,13 @@ export async function refreshIdentity(slackId, accessToken, claims = {}) {
 export async function identityFor(slackId) {
   const row = await identityStore.row(slackId);
   if (!row) return null;
-  const identity = unseal(slackId, row.sealed);
+  const identity = await identityStore.open(slackId, row);
   return identity ? { ...identity, updatedAt: row.updated_at.toISOString() } : null;
 }
 
 export async function identityStatus(slackId) {
   const row = await identityStore.row(slackId);
-  const readable = row ? unseal(slackId, row.sealed) !== null : false;
+  const readable = row ? (await identityStore.open(slackId, row)) !== null : false;
   return {
     stored: readable,
     complete: readable && row.complete,

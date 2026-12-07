@@ -32,6 +32,7 @@ type Account = {
   referrals: number;
   activeReferrals?: number;
   balance: Balance;
+  identityReason?: "missing" | "unverified" | "stale" | null;
 };
 type Referral = { name: string; at: string; active?: boolean };
 type Referrals = { code: string; link: string; activeHours?: number; referrals: Referral[] };
@@ -182,6 +183,20 @@ function confirmable(button: HTMLButtonElement, confirmText: string | (() => str
   return disarm;
 }
 
+const IDENTITY_NOTICE = {
+  missing: "tty is missing your Hack Club details, so you can't ship or order yet.",
+  unverified: "Your Hack Club account isn't verified yet, so you can't ship or order.",
+  stale: "Your Hack Club details need refreshing before you can ship or order.",
+};
+
+function showIdentityNotice(account: Account) {
+  const reason = account.identityReason;
+  if (!reason || account.user.dev) return;
+  const login = h("a", { class: "btn primary", href: `/api/auth/login?next=${encodeURIComponent(location.pathname)}` }, "Log in again");
+  const notice = h("p", { class: "notice relogin", role: "status" }, h("span", {}, IDENTITY_NOTICE[reason]), login);
+  document.querySelector(".app")?.prepend(notice);
+}
+
 async function mePage() {
   const logout = $<HTMLButtonElement>("[data-logout]");
   logout.addEventListener("click", () =>
@@ -191,6 +206,7 @@ async function mePage() {
     }),
   );
   const account = await api<Account>("/api/account");
+  showIdentityNotice(account);
   const name = account.user.name.trim();
   const { approved, spent, available } = account.balance;
   fill("[data-name]", name);
@@ -596,6 +612,7 @@ function hackatimePicker(onConnect: () => void) {
 }
 
 async function projectsPage() {
+  void api<Account>("/api/account").then(showIdentityNotice, () => {});
   const list = $("[data-list]");
   const empty = $("[data-empty]");
   const editor = $<HTMLFormElement>("form[data-editor]");
@@ -870,6 +887,7 @@ async function referPage() {
 }
 
 async function shopPage() {
+  void api<Account>("/api/account").then(showIdentityNotice, () => {});
   const balanceValue = $("[data-balance]");
   const ordersList = $("ul[data-orders]");
   const empty = $("[data-empty]");
