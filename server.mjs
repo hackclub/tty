@@ -1,12 +1,11 @@
 import { createServer } from "node:http";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { createReadStream, existsSync, readFileSync, realpathSync, statSync, watch } from "node:fs";
+import { createReadStream, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, watch, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import path from "node:path";
 import { createChat } from "./server/chat.mjs";
-import { buildClient } from "./scripts/client-build.mjs";
 import { authPage, authPageHeaders } from "./server/auth-page.mjs";
 import { baseUrl, clientIp, createRateLimiter, html, json, origin, parseCookies, sameOrigin, send, serializeCookie, withSecurityHeaders } from "./server/http.mjs";
 import { HCA, SCOPES, STATE_COOKIE, exchangeCode, hcaConfig, redirectUri, slackDisplayName, userInfo } from "./server/hca.mjs";
@@ -43,7 +42,35 @@ envReport().then(
   () => console.warn("env: couldn't run the environment check"),
 );
 
-if (dev || !existsSync(path.join(dist, "terminal.html"))) await buildClient();
+const runBuild = promisify(execFile);
+const stagingDir = fileURLToPath(new URL("./.dist-next/", import.meta.url));
+const retiredDir = fileURLToPath(new URL("./.dist-old/", import.meta.url));
+const buildFailedPage = "<!doctype html><meta charset=utf-8><title>build failed</title><body style=\"font:16px monospace;padding:2em\">build failed, see terminal</body>\n";
+
+async function devBuild() {
+  rmSync(stagingDir, { recursive: true, force: true });
+  await runBuild(process.execPath, [fileURLToPath(new URL("./scripts/client-build.mjs", import.meta.url))], {
+    env: { ...process.env, TTY_DIST_DIR: stagingDir },
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  rmSync(retiredDir, { recursive: true, force: true });
+  if (existsSync(dist)) renameSync(dist, retiredDir);
+  renameSync(stagingDir, dist);
+  rmSync(retiredDir, { recursive: true, force: true });
+}
+
+if (dev) {
+  try {
+    await devBuild();
+  } catch (err) {
+    console.error("client build failed, serving the last good dist until the next change:", err.stderr || err);
+    if (!existsSync(dist)) {
+      mkdirSync(dist, { recursive: true });
+      writeFileSync(path.join(dist, "index.html"), buildFailedPage);
+      writeFileSync(path.join(dist, "terminal.html"), buildFailedPage);
+    }
+  }
+} else if (!existsSync(path.join(dist, "terminal.html"))) await (await import("./scripts/client-build.mjs")).buildClient();
 
 const TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -72,8 +99,6 @@ events.addEventListener("open", () => {
 });
 `;
 const reloadClients = new Set();
-const runBuild = promisify(execFile);
-
 function reloadStream(req, res) {
   res.writeHead(200, withSecurityHeaders({ "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" }));
   res.write(": connected\n\n");
@@ -423,7 +448,7 @@ if (dev) {
     do {
       pending = false;
       try {
-        await runBuild(process.execPath, [fileURLToPath(new URL("./scripts/client-build.mjs", import.meta.url))]);
+        await devBuild();
         console.log("client rebuilt");
         reloadPages();
       } catch (err) {

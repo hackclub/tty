@@ -2,6 +2,7 @@ import { initial, setUpSite } from "./site";
 import { track } from "../lib/track";
 import { formatShells, orderShells, perLabel, shellsFor } from "../lib/shells.mjs";
 import { dollars, promoText, whenPromoEnds, type RateInfo } from "../lib/shop-rate";
+import { BUSY_LINE, formatWait } from "../lib/queue-wait.mjs";
 
 type Balance = { approved: number; adjustments?: number; spent: number; available: number };
 type ProjectStatus = "building" | "submitted" | "changes" | "approved" | "rejected";
@@ -22,9 +23,13 @@ type Project = {
   aiUsage?: string;
   screenshotUrl?: string;
   showInGallery?: boolean;
+  challengeSlug?: string | null;
+  challengeMultiplier?: number | null;
+  queue?: { stage: "t1" | "t2"; position: number; waitMinutes: number } | null;
   createdAt: string;
   updatedAt: string;
 };
+type Challenge = { slug: string; title: string; description: string; multiplier: number; endsAt: string };
 type OrderStatus = "pending" | "fulfilled" | "cancelled" | "rejected";
 type Order = { id: string; prize: string; prizeName: string; quantity: number; hours: number; shells?: number; status: OrderStatus; statusNote?: string; fulfilmentNote?: string; createdAt: string };
 type Adjustment = { id: string; amount: number; reason: string; kind: string; createdAt: string };
@@ -272,7 +277,7 @@ const HACKATIME_RESULT: Record<string, ["ok" | "error", string]> = {
   failed: ["error", "Couldn't connect Hackatime. Try again in a minute."],
   unavailable: ["error", "Hackatime connections aren't set up on this server."],
 };
-type ProjectDraft = { id: string; name: string; description: string; codeUrl: string; demoUrl: string; screenshotUrl: string; hackatimeProjects: string[]; usedAi: string; aiUsage: string; showInGallery: boolean };
+type ProjectDraft = { id: string; name: string; description: string; codeUrl: string; demoUrl: string; screenshotUrl: string; hackatimeProjects: string[]; usedAi: string; aiUsage: string; showInGallery: boolean; challengeSlug: string };
 
 function takeDraft(): ProjectDraft | null {
   try {
@@ -293,6 +298,7 @@ function takeDraft(): ProjectDraft | null {
       usedAi: text(draft.usedAi),
       aiUsage: text(draft.aiUsage),
       showInGallery: draft.showInGallery !== false,
+      challengeSlug: text(draft.challengeSlug),
     };
   } catch {
     return null;
@@ -671,7 +677,23 @@ async function projectsPage() {
   };
   const picker = hackatimePicker(connectHackatime);
   let projects: Project[] = [];
+  let challenges: Challenge[] = [];
   let editing: Project | null = null;
+  const challengeField = $("[data-challenge-field]");
+  const challengeSelect = field("challengeSlug") as unknown as HTMLSelectElement;
+  const challengeBanner = $("[data-challenge-banner]");
+  const queueBusy = $("[data-queue-busy]");
+  const multiplierText = (multiplier: number) => `${multiplier.toFixed(2).replace(/0$/, "")}x`;
+  const challengeTitle = (slug: string) => challenges.find((c) => c.slug === slug)?.title ?? slug;
+  const syncChallenges = (kept: string | null | undefined) => {
+    const keptOption = kept && !challenges.some((c) => c.slug === kept) ? [h("option", { value: kept }, `${kept} (ended)`)] : [];
+    challengeSelect.replaceChildren(
+      h("option", { value: "" }, "No challenge"),
+      ...keptOption,
+      ...challenges.map((c) => h("option", { value: c.slug }, `${c.title}, ${multiplierText(c.multiplier)} until ${date(c.endsAt)}`)),
+    );
+    challengeField.hidden = !challenges.length && !keptOption.length;
+  };
 
   function draftFromForm(): ProjectDraft {
     return {
@@ -685,6 +707,7 @@ async function projectsPage() {
       usedAi: aiChoice(),
       aiUsage: field("aiUsage").value,
       showInGallery: showInGallery().checked,
+      challengeSlug: challengeSelect.value,
     };
   }
 
@@ -700,6 +723,7 @@ async function projectsPage() {
       usedAi: project.usedAi === true ? "yes" : project.usedAi === false ? "no" : "",
       aiUsage: project.aiUsage ?? "",
       showInGallery: project.showInGallery !== false,
+      challengeSlug: project.challengeSlug ?? "",
     };
   }
 
@@ -714,14 +738,25 @@ async function projectsPage() {
     empty.hidden = projects.length > 0;
   };
 
+  const showNotices = (queue: { busy: boolean } | null) => {
+    queueBusy.textContent = BUSY_LINE;
+    queueBusy.hidden = !(queue?.busy && projects.some((p) => p.status === "submitted"));
+    const first = challenges[0];
+    challengeBanner.textContent = first ? `${first.title}: ${multiplierText(first.multiplier)} shells on approved hours for projects shipped before ${date(first.endsAt)}. Pick it when you edit a project.` : "";
+    challengeBanner.hidden = !first;
+  };
+
   const put = (project: Project) => {
     projects = projects.some((p) => p.id === project.id) ? projects.map((p) => (p.id === project.id ? project : p)) : [project, ...projects];
     render();
   };
 
   const reload = async () => {
-    projects = (await api<{ projects: Project[] }>("/api/projects")).projects;
+    const data = await api<{ projects: Project[]; queue?: { busy: boolean } | null; challenges?: Challenge[] }>("/api/projects");
+    projects = data.projects;
+    challenges = data.challenges ?? [];
     render();
+    showNotices(data.queue ?? null);
   };
 
   const resyncOnConflict = async (action: () => Promise<void>) => {
@@ -734,9 +769,11 @@ async function projectsPage() {
   };
 
   const ship = async (project: Project) => {
-    const { project: updated } = await api<{ project: Project }>(`/api/projects/status?id=${encodeURIComponent(project.id)}`, "POST", { status: "submitted" });
+    const { project: updated, challenge } = await api<{ project: Project; challenge?: { slug: string; applied: boolean } | null }>(`/api/projects/status?id=${encodeURIComponent(project.id)}`, "POST", { status: "submitted" });
     if (editing?.id === project.id) close();
     put(updated);
+    void reload().catch(() => {});
+    if (challenge && !challenge.applied) flash("error", `${challengeTitle(challenge.slug)} had already ended when you shipped, so its multiplier doesn't apply to this project.`);
     return updated;
   };
 
@@ -758,6 +795,8 @@ async function projectsPage() {
       if (source.usedAi === "yes" || source.usedAi === "no") (editor.elements.namedItem("usedAi") as RadioNodeList).value = source.usedAi;
     }
     showInGallery().checked = source?.showInGallery ?? true;
+    syncChallenges(source?.challengeSlug || project?.challengeSlug);
+    challengeSelect.value = source?.challengeSlug ?? "";
     syncAi();
     editor.hidden = false;
     newButton.hidden = true;
@@ -805,6 +844,22 @@ async function projectsPage() {
     }
     const line = REVIEW_LINE[project.status];
     if (line) info.append(h("p", { class: "review-line" }, line));
+    if (project.status === "submitted" && project.queue) {
+      info.append(h("p", { class: "queue-line" }, `Number ${project.queue.position} in the ${project.queue.stage === "t1" ? "first" : "second"} review queue, estimated wait ${formatWait(project.queue.waitMinutes)}.`));
+    }
+    if (project.challengeSlug) {
+      const name = challengeTitle(project.challengeSlug);
+      const applied = typeof project.challengeMultiplier === "number";
+      const active = challenges.find((c) => c.slug === project.challengeSlug);
+      const text = applied
+        ? `Challenge ${name}: ${multiplierText(project.challengeMultiplier!)} shells on approved hours, credited when it is approved.`
+        : project.status === "building" || project.status === "changes"
+          ? active
+            ? `Entered in ${name}. It only counts if you ship before ${date(active.endsAt)}.`
+            : `Entered in ${name}, which has ended, so shipping it won't earn the multiplier.`
+          : `Entered in ${name}, but it shipped after the deadline, so no multiplier applies.`;
+      info.append(h("p", { class: "challenge-line" }, text));
+    }
     if (EDITABLE.includes(project.status) && typeof project.usedAi !== "boolean") info.append(h("p", { class: "review-line" }, "Edit it to say whether you used AI before you ship it."));
     if (EDITABLE.includes(project.status) && !project.screenshotUrl) info.append(h("p", { class: "review-line" }, "Edit it to add a screenshot before you ship it."));
 
@@ -896,6 +951,7 @@ async function projectsPage() {
       usedAi: aiChoice() === "yes",
       aiUsage: aiChoice() === "yes" ? value("aiUsage") : "",
       showInGallery: showInGallery().checked,
+      challengeSlug: challengeSelect.value,
     };
     formError.hidden = true;
     void busy(

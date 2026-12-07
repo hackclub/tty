@@ -94,6 +94,38 @@ CREATE TABLE IF NOT EXISTS app_settings (
   value text NOT NULL,
   updated_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE projects
+  ADD COLUMN IF NOT EXISTS pinned_sha text,
+  ADD COLUMN IF NOT EXISTS pinned_branch text,
+  ADD COLUMN IF NOT EXISTS pinned_url text,
+  ADD COLUMN IF NOT EXISTS pinned_at timestamptz,
+  ADD COLUMN IF NOT EXISTS repo_check jsonb,
+  ADD COLUMN IF NOT EXISTS claimed_hours numeric(8, 2),
+  ADD COLUMN IF NOT EXISTS challenge_slug text,
+  ADD COLUMN IF NOT EXISTS challenge_multiplier numeric(4, 2);
+CREATE TABLE IF NOT EXISTS challenges (
+  id bigserial PRIMARY KEY,
+  slug text NOT NULL UNIQUE,
+  title text NOT NULL,
+  description text NOT NULL DEFAULT '',
+  multiplier numeric(4, 2) NOT NULL CHECK (multiplier > 1 AND multiplier <= 3),
+  starts_at timestamptz NOT NULL,
+  ends_at timestamptz NOT NULL,
+  active boolean NOT NULL DEFAULT true,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  CHECK (ends_at > starts_at)
+);
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conrelid = 'shell_adjustments'::regclass AND conname = 'shell_adjustments_kind_check' AND pg_get_constraintdef(oid) LIKE '%challenge%'
+  ) THEN
+    ALTER TABLE shell_adjustments DROP CONSTRAINT IF EXISTS shell_adjustments_kind_check;
+    ALTER TABLE shell_adjustments ADD CONSTRAINT shell_adjustments_kind_check CHECK (kind IN ('manual', 'referral_reward', 'correction', 'challenge'));
+  END IF;
+END $$;
 `;
 
 export const MAX_PROJECTS = 50;
@@ -116,6 +148,15 @@ export class StoreError extends Error {
 }
 
 const hours = (value) => Math.round(Number(value) * 100) / 100;
+
+const shipValues = (ship) => [
+  ship.pin?.sha ?? null,
+  ship.pin?.branch ?? null,
+  ship.pin?.url ?? null,
+  ship.repoCheck ? JSON.stringify(ship.repoCheck) : null,
+  ship.claimedHours ?? null,
+  ship.challengeMultiplier ?? null,
+];
 
 const REFERRAL_IS_ACTIVE = `(SELECT coalesce(sum(p.approved_hours), 0) FROM projects p
   WHERE p.slack_id = r.referred_slack_id AND (p.status = 'approved' OR p.is_update)) >= $2`;
@@ -149,6 +190,10 @@ const toProject = (r) => ({
   updateNote: r.update_note ?? "",
   baselineHours: hours(r.baseline_hours ?? 0),
   trackedBaselineHours: hours(r.tracked_baseline ?? 0),
+  pinnedSha: r.pinned_sha ?? null,
+  pinnedUrl: r.pinned_url ?? null,
+  challengeSlug: r.challenge_slug ?? null,
+  challengeMultiplier: r.challenge_multiplier === null || r.challenge_multiplier === undefined ? null : Number(r.challenge_multiplier),
   createdAt: r.created_at.toISOString(),
   updatedAt: r.updated_at.toISOString(),
   ...(typeof r.maker_note === "string" && r.maker_note && { makerNote: r.maker_note }),
@@ -233,11 +278,11 @@ class AppStore {
   async createProject(slackId, fields) {
     const db = await this.db();
     const { rows } = await db.query(
-      `INSERT INTO projects (slack_id, name, description, code_url, demo_url, hackatime_projects, used_ai, ai_usage, screenshot_url, show_in_gallery)
-       SELECT $1, $2, $3, $4, $5, $6, $8, $9, $10, $11
+      `INSERT INTO projects (slack_id, name, description, code_url, demo_url, hackatime_projects, used_ai, ai_usage, screenshot_url, show_in_gallery, challenge_slug)
+       SELECT $1, $2, $3, $4, $5, $6, $8, $9, $10, $11, $12
        WHERE (SELECT count(*) FROM projects WHERE slack_id = $1) < $7
        RETURNING *`,
-      [slackId, fields.name, fields.description, fields.codeUrl, fields.demoUrl, fields.hackatimeProjects, MAX_PROJECTS, fields.usedAi, fields.aiUsage, fields.screenshotUrl ?? "", fields.showInGallery !== false],
+      [slackId, fields.name, fields.description, fields.codeUrl, fields.demoUrl, fields.hackatimeProjects, MAX_PROJECTS, fields.usedAi, fields.aiUsage, fields.screenshotUrl ?? "", fields.showInGallery !== false, fields.challengeSlug || null],
     );
     if (!rows[0]) throw new StoreError(409, `you can have at most ${MAX_PROJECTS} projects`);
     return toProject(rows[0]);
@@ -246,20 +291,22 @@ class AppStore {
   async updateProject(slackId, id, fields) {
     const db = await this.db();
     const { rows } = await db.query(
-      `UPDATE projects SET name = $3, description = $4, code_url = $5, demo_url = $6, hackatime_projects = $7, used_ai = $9, ai_usage = $10, screenshot_url = $11, show_in_gallery = $12, updated_at = now()
+      `UPDATE projects SET name = $3, description = $4, code_url = $5, demo_url = $6, hackatime_projects = $7, used_ai = $9, ai_usage = $10, screenshot_url = $11, show_in_gallery = $12, challenge_slug = $13, updated_at = now()
        WHERE id = $1 AND slack_id = $2 AND status = ANY($8) RETURNING *`,
-      [id, slackId, fields.name, fields.description, fields.codeUrl, fields.demoUrl, fields.hackatimeProjects, EDITABLE_STATUSES, fields.usedAi, fields.aiUsage, fields.screenshotUrl ?? "", fields.showInGallery !== false],
+      [id, slackId, fields.name, fields.description, fields.codeUrl, fields.demoUrl, fields.hackatimeProjects, EDITABLE_STATUSES, fields.usedAi, fields.aiUsage, fields.screenshotUrl ?? "", fields.showInGallery !== false, fields.challengeSlug || null],
     );
     if (!rows[0]) throw await lockedError(db, slackId, id);
     return toProject(rows[0]);
   }
 
-  async setProjectStatus(slackId, id, status) {
+  async setProjectStatus(slackId, id, status, ship = {}) {
     if (status !== "submitted") throw new StoreError(400, "you can only ship a project, a reviewer moves it out of review");
     const db = await this.db();
     const { rows } = await db.query(
-      "UPDATE projects SET status = 'submitted', updated_at = now() WHERE id = $1 AND slack_id = $2 AND status = ANY($3) AND used_ai IS NOT NULL RETURNING *",
-      [id, slackId, SHIPPABLE_STATUSES],
+      `UPDATE projects SET status = 'submitted', pinned_sha = $4, pinned_branch = $5, pinned_url = $6, pinned_at = CASE WHEN $4::text IS NULL THEN NULL ELSE now() END,
+         repo_check = $7, claimed_hours = $8, challenge_multiplier = $9, updated_at = now()
+       WHERE id = $1 AND slack_id = $2 AND status = ANY($3) AND used_ai IS NOT NULL RETURNING *`,
+      [id, slackId, SHIPPABLE_STATUSES, ...shipValues(ship)],
     );
     if (!rows[0]) throw await lockedError(db, slackId, id);
     return toProject(rows[0]);
@@ -274,7 +321,7 @@ class AppStore {
     throw await lockedError(db, slackId, id);
   }
 
-  async shipUpdate(slackId, id, note) {
+  async shipUpdate(slackId, id, note, ship = {}) {
     const client = await (await this.db()).connect();
     try {
       await client.query("BEGIN");
@@ -285,9 +332,11 @@ class AppStore {
       if (project.status !== "approved" || project.is_update) throw new StoreError(409, "only an approved project can get an update");
       const updated = await client.query(
         `UPDATE projects SET status = 'submitted', review_stage = 't1', submitted_at = now(), maker_note = '', review_claimed_by = NULL, review_claimed_at = NULL,
-           is_update = true, baseline_hours = approved_hours, cycle = cycle + 1, update_note = $3, updated_at = now()
+           is_update = true, baseline_hours = approved_hours, cycle = cycle + 1, update_note = $3,
+           pinned_sha = $4, pinned_branch = $5, pinned_url = $6, pinned_at = CASE WHEN $4::text IS NULL THEN NULL ELSE now() END,
+           repo_check = $7, claimed_hours = $8, challenge_multiplier = NULL, updated_at = now()
          WHERE id = $1 AND slack_id = $2 RETURNING *`,
-        [id, slackId, note],
+        [id, slackId, note, ...shipValues(ship).slice(0, 5)],
       );
       await client.query("COMMIT");
       return toProject(updated.rows[0]);

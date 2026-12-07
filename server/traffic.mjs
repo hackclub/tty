@@ -190,8 +190,8 @@ export async function aggregateTraffic({ from } = {}) {
   const db = await trafficDb();
   const { rows } = await db.query("SELECT to_char(min(at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS first FROM traffic_events");
   const first = rows[0].first;
-  if (!first) return { from: null };
-  const start = from && from < first ? from : first;
+  if (!first && !from) return { from: null };
+  const start = from && (!first || from < first) ? from : first;
   const client = await db.connect();
   try {
     await client.query("BEGIN");

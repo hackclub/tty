@@ -52,7 +52,7 @@ export const reviewTools = [
   readTool({
     name: "get_review",
     title: "Get a project for review",
-    description: "The full review view of one project: details, review history, flags, related projects, maker balance, queue position and unified push status. No personal identity data. Read only.",
+    description: "The full review view of one project: details (including the pinned commit the maker shipped, its link, the claimed-hours fast pass and any challenge), review history, flags, related projects, maker balance, queue position and unified push status. No personal identity data. Read only.",
     minRole: "reviewer",
     input: { id: idSchema.describe("project id") },
     target: (a) => `project:${a.id}`,
@@ -97,12 +97,12 @@ export const reviewTools = [
     name: "decide_t1_review",
     title: "Decide a project in T1",
     description:
-      "Records your T1 decision on a project in the T1 queue and notifies the maker by DM: approved moves it to T2, changes sends it back for edits (noteToMaker required), rejected closes it (noteToMaker required). Approval needs every checklist item ticked, which you assert by listing all 14 item numbers you verified. The same validation as the admin panel applies, and the project must be claimed by you or unclaimed.",
+      "Records your T1 decision on a project in the T1 queue and notifies the maker by DM: approved moves it to T2, changes sends it back for edits (noteToMaker required), rejected closes it (noteToMaker required). Approval needs every checklist item ticked, which you assert by listing all 16 item numbers you verified. The same validation as the admin panel applies, and the project must be claimed by you or unclaimed.",
     minRole: "reviewer",
     input: {
       ...decisionFields,
       decision: z.enum(["approved", "changes", "rejected"]),
-      checklist: z.array(z.number().int().min(1).max(14)).max(14).optional().describe("numbers 1 to 14 of the checklist items you verified; approval needs all 14"),
+      checklist: z.array(z.number().int().min(1).max(16)).max(16).optional().describe("numbers 1 to 16 of the checklist items you verified; approval needs all 16"),
     },
     target: (a) => `project:${a.id}`,
     run: (actor, a, ctx) => {

@@ -290,6 +290,7 @@ export function updateStatement(input) {
 export function additionalJustification(input) {
   const approved = `${formatHours(input.approvedHours)} hours approved.`;
   const sections = [updateStatement(input), `Hours: ${input.trackedHours === null ? approved : `Hackatime tracked ${formatHours(input.trackedHours)} hours; ${approved}`}`];
+  if (input.pinnedUrl) sections.push(`Reviewed commit (the default branch head when the project shipped): ${input.pinnedUrl}`);
   if (input.aiDeclaration) sections.push(`AI usage (declared by the maker): ${input.aiDeclaration}`);
   if (input.justification) sections.push(`Hours reasoning: ${input.justification}`);
   if (input.additionalJustification) sections.push(input.additionalJustification);
@@ -375,6 +376,7 @@ export function buildUnifiedFields({ project, review, identity, hackatimeRanges:
       approvedHours,
       trackedHours,
       aiDeclaration: aiDeclaration(project),
+      pinnedUrl: clean(project.pinned_url),
       justification: clean(review.justification),
       additionalJustification: clean(review.additionalJustification),
       reviewedAt: review.reviewedAt,

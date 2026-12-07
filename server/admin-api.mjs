@@ -2,6 +2,7 @@ import { sanitize } from "../src/lib/chat-shared.mjs";
 import { StoreError } from "./app-store.mjs";
 import { DASHBOARD_RANGES, RANGES, SIGNUP_FILTERS, SIGNUP_SORTS, analytics, dashboard, listSignups, referralOverview, referrerDetail, signupsCsv } from "./admin-insights.mjs";
 import { adminPrizeRoutes } from "./admin-prizes.mjs";
+import { adminChallengeRoutes } from "./challenges.mjs";
 import { TRAFFIC_RANGES, TRAFFIC_TABLES, liability, trafficCsv, trafficReport } from "./admin-traffic.mjs";
 import { serverEvent } from "./traffic.mjs";
 import { listPrizes } from "./prize-store.mjs";
@@ -287,6 +288,7 @@ function adminCsv(handler) {
 export const adminRoutes = {
   ...unifiedRoutes,
   ...adminPrizeRoutes({ adminEndpoint, readJson }),
+  ...adminChallengeRoutes({ adminEndpoint, readJson }),
   "/api/admin/review/screenshot": screenshot,
   "/api/admin/me": adminEndpoint(
     {

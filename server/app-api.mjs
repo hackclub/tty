@@ -10,6 +10,9 @@ import { ACTIVE_REFERRAL_HOURS, appStore, StoreError } from "./app-store.mjs";
 import { HackatimeError, assertOwnHackatimeProjects, connectHackatime, hackatimeAuthorizeUrl, hackatimeConfigured, hackatimeConnected, hackatimeHours, hackatimeProjects } from "./hackatime.mjs";
 import { clientIp, createRateLimiter, json, origin, parseCookies, sameOrigin, send, serializeCookie } from "./http.mjs";
 import { identityProblem, identityStale, identityStatus } from "./identity-store.mjs";
+import { adminStore } from "./admin-store.mjs";
+import { activeChallenges, runningChallenge } from "./challenges.mjs";
+import { inspectRepo, repoRecord, shipMessage, shipProblems } from "./repo-host.mjs";
 
 function identityReason(status) {
   if (status.complete && !identityStale(status.checkedAt) && status.verificationStatus === "verified") return null;
@@ -116,8 +119,20 @@ function screenshotLink(value) {
   return url;
 }
 
+function challengeSlug(value) {
+  const slug = typeof value === "string" ? value.trim() : "";
+  if (slug && (slug.length > 60 || !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(slug))) throw new BadRequest("that challenge doesn't exist");
+  return slug;
+}
+
+async function assertChallenge(slug, kept) {
+  if (!slug || slug === kept) return;
+  if (!(await runningChallenge(await appStore.db(), slug))) throw new BadRequest("that challenge isn't running right now");
+}
+
 function projectFields(body) {
   return {
+    challengeSlug: challengeSlug(body.challengeSlug),
     name: text(body.name, 80, "name", { required: true }),
     description: text(body.description, 1000, "description", { multiline: true }),
     codeUrl: link(body.codeUrl, "code URL"),
@@ -243,6 +258,26 @@ function publicGet(handler) {
   };
 }
 
+async function shipChecks(project, { enforce }) {
+  const result = await inspectRepo(project.codeUrl);
+  const problems = shipProblems(result);
+  if (enforce && problems.refuse.length) throw new StoreError(409, shipMessage(problems.refuse));
+  return {
+    pin: result.state === "ok" && result.sha ? { sha: result.sha, branch: result.branch, url: result.url } : null,
+    repoCheck: repoRecord(result, problems),
+  };
+}
+
+async function claimedHoursFor(user, project, { since = 0 } = {}) {
+  if (user.dev || user.slackId.startsWith("UFAKE") || !hackatimeConfigured() || !project.hackatimeProjects.length) return null;
+  try {
+    const found = await hackatimeHours(user.slackId, project.hackatimeProjects);
+    return Math.round(Math.max(0, found.totalSeconds / 3600 - since) * 100) / 100;
+  } catch {
+    return null;
+  }
+}
+
 const shopRate = publicGet(async (_req, res) => json(res, 200, await rateInfo(), PUBLIC_CACHE));
 
 function regionParam(url) {
@@ -274,6 +309,7 @@ const llms = publicGet(async (_req, res) => {
 });
 
 export const appRoutes = {
+  "/api/challenges": publicGet(async (_req, res) => json(res, 200, { challenges: await activeChallenges() }, PUBLIC_CACHE)),
   "/api/shop/rate": shopRate,
   "/api/shop/catalog": shopCatalog,
   "/shop/public.json": shopJson,
@@ -286,9 +322,17 @@ export const appRoutes = {
     }),
   }),
   "/api/projects": endpoint({
-    GET: async (user) => ({ projects: await appStore.listProjects(user.slackId) }),
+    GET: async (user) => {
+      const [projects, status, challenges] = await Promise.all([
+        appStore.listProjects(user.slackId),
+        adminStore.queueStatus(user.slackId).catch(() => ({ projects: {}, queue: null })),
+        activeChallenges().catch(() => []),
+      ]);
+      return { projects: projects.map((p) => ({ ...p, queue: status.projects[p.id] ?? null })), queue: status.queue, challenges };
+    },
     POST: async (user, req) => {
       const fields = projectFields(await readJson(req));
+      await assertChallenge(fields.challengeSlug, null);
       await assertOwnHackatimeProjects(user.slackId, fields.hackatimeProjects);
       const project = await appStore.createProject(user.slackId, fields);
       serverEvent("project_created");
@@ -296,6 +340,8 @@ export const appRoutes = {
     },
     PUT: async (user, req, url) => {
       const fields = projectFields(await readJson(req));
+      const kept = (await appStore.listProjects(user.slackId)).find((p) => p.id === idParam(url))?.challengeSlug ?? null;
+      await assertChallenge(fields.challengeSlug, kept);
       await assertOwnHackatimeProjects(user.slackId, fields.hackatimeProjects);
       return { project: await appStore.updateProject(user.slackId, idParam(url), fields) };
     },
@@ -324,7 +370,10 @@ export const appRoutes = {
         const fresh = Math.round((found.totalSeconds / 3600 - project.trackedBaselineHours) * 10) / 10;
         if (fresh < MIN_UPDATE_HOURS) throw new StoreError(409, `you need at least ${MIN_UPDATE_HOURS} new hours tracked on Hackatime since your last approval to ship an update, you have ${Math.max(0, fresh)} so far`);
       }
-      const shipped = await appStore.shipUpdate(user.slackId, id, note);
+      const shipped = await appStore.shipUpdate(user.slackId, id, note, {
+        ...(await shipChecks(project, { enforce: false })),
+        claimedHours: await claimedHoursFor(user, project, { since: project.trackedBaselineHours }),
+      });
       serverEvent("project_shipped");
       return { project: shipped };
     },
@@ -340,9 +389,15 @@ export const appRoutes = {
       if (project && !project.screenshotUrl) throw new StoreError(409, "add a screenshot of the app before shipping it");
       const identityMissing = user.dev ? null : await identityProblem(user.slackId, { requireVerified: true });
       if (identityMissing) throw new StoreError(409, identityMissing);
-      const shipped = await appStore.setProjectStatus(user.slackId, id, status);
+      const checks = project ? await shipChecks(project, { enforce: true }) : {};
+      const challenge = project?.challengeSlug ? await runningChallenge(await appStore.db(), project.challengeSlug) : null;
+      const shipped = await appStore.setProjectStatus(user.slackId, id, status, {
+        ...checks,
+        claimedHours: project ? await claimedHoursFor(user, project) : null,
+        challengeMultiplier: challenge?.multiplier ?? null,
+      });
       serverEvent("project_shipped");
-      return { project: shipped };
+      return { project: shipped, challenge: project?.challengeSlug ? { slug: project.challengeSlug, applied: Boolean(challenge) } : null };
     },
   }),
   "/api/shop": endpoint({

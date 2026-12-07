@@ -3,6 +3,7 @@ import https from "node:https";
 import { isIP } from "node:net";
 import { HackatimeError, hackatimeHours, hackatimeProjectRanges, hackatimeStartDate } from "./hackatime.mjs";
 import { guardedLookup as pinnedLookup, isPublicAddress } from "./safe-fetch.mjs";
+import { inspectRepo } from "./repo-host.mjs";
 
 const CACHE_MS = 10 * 60_000;
 const CHECK_TIMEOUT_MS = 5_000;
@@ -352,14 +353,16 @@ async function hackatimeEvidence(project) {
 async function collect(project) {
   const repoRef = githubRepo(project.codeUrl);
   const pkg = packageRef(project.demoUrl);
-  const [repo, code, demo, registry, hackatime] = await Promise.all([
+  const [repo, code, demo, registry, hackatime, inspected] = await Promise.all([
     repoRef ? githubEvidence(repoRef.owner, repoRef.repo).catch(() => ({ host: "github", status: "error", ...repoRef })) : null,
     project.codeUrl ? checkUrl(project.codeUrl) : null,
     project.demoUrl ? checkUrl(project.demoUrl) : null,
     pkg ? packageEvidence(pkg) : null,
     hackatimeEvidence(project),
+    project.codeUrl ? inspectRepo(project.codeUrl).catch(() => ({ state: "unavailable", ref: null })) : null,
   ]);
-  return { fetchedAt: new Date().toISOString(), codeUrl: project.codeUrl, demoUrl: project.demoUrl, repo, code, demo, package: registry, hackatime };
+  const checks = inspected && { state: inspected.state, host: inspected.ref?.host ?? null, branch: inspected.branch ?? null, sha: inspected.sha ?? null, url: inspected.url ?? null, license: inspected.license ?? null, readme: inspected.readme ?? null };
+  return { fetchedAt: new Date().toISOString(), codeUrl: project.codeUrl, demoUrl: project.demoUrl, repo, code, demo, package: registry, hackatime, checks };
 }
 
 const cache = new Map();
@@ -394,7 +397,14 @@ const flag = (code, level, title, meaning, action, extra = {}) => ({ code, level
 export function evidenceFlags(project, evidence, { eventStart } = {}) {
   if (!evidence) return [];
   const flags = [];
-  const { repo, code, demo, hackatime } = evidence;
+  const { repo, code, demo, hackatime, checks } = evidence;
+  if (checks?.state === "ok") {
+    if (project.pinnedSha && checks.sha && !checks.sha.startsWith(project.pinnedSha) && !project.pinnedSha.startsWith(checks.sha)) {
+      flags.push(flag("NEW_COMMITS_SINCE_SHIP", "warning", "New commits since ship", `The default branch is now at ${checks.sha.slice(0, 7)}, the pinned commit is ${project.pinnedSha.slice(0, 7)}.`, "Review the pinned commit, not the branch head, and check what changed since."));
+    }
+    if (checks.license?.ok === false) flags.push(flag("NO_LICENSE", "warning", "No open-source licence", "No LICENSE or COPYING file at the root of the repo, and the host reports none.", "Request changes: shipping needs an open-source licence."));
+    if (checks.readme?.ok === false) flags.push(flag("README_TOO_SHORT", "warning", checks.readme.bytes ? "README is very short" : "No README at the root", checks.readme.bytes ? `The README is ${checks.readme.bytes} bytes.` : "There is no README at the root of the repo.", "Request changes: shipping needs a README the maker wrote."));
+  }
   if (repo) {
     if (repo.status === "unreachable") {
       flags.push(flag("REPO_UNREACHABLE", "blocking", "Repo is private or deleted", `GitHub answered ${repo.httpStatus} for ${repo.owner}/${repo.repo}.`, "Request changes: the code has to be in a public repo."));

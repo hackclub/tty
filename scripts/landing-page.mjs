@@ -58,6 +58,7 @@ ${tabBar("/")}
 <h1><span><span class="pre" aria-hidden="true"></span>tty.</span><span class="later">You ship a terminal app,</span><span class="later">we ship you prizes.</span><span class="sizer" aria-hidden="true"></span></h1>
 <p class="lede">${lede}</p>
 <p class="promo" data-promo hidden></p>
+<p class="promo" data-challenge hidden></p>
 <div class="auth" data-auth>
 <a class="login" href="/api/auth/login?next=/">Log in with Hack Club${ARROW_ICON}</a>
 <div class="account" hidden>

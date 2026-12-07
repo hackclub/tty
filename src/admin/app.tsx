@@ -11,6 +11,7 @@ import { initials } from "@/admin/lib/format"
 import { Link, RouterProvider, useLocation } from "@/admin/lib/router"
 import { ActivityPage } from "@/admin/pages/activity"
 import { AnalyticsPage } from "@/admin/pages/analytics"
+import { TrafficPage } from "@/admin/pages/traffic"
 import { OrderPage } from "@/admin/pages/order"
 import { PrizesPage } from "@/admin/pages/prizes"
 import { ShopSettingsPage } from "@/admin/pages/shop-settings"
@@ -49,6 +50,7 @@ const NAV: { label: string | null; items: NavItem[] }[] = [
       { to: "/projects", label: "Projects", badge: null },
       { to: "/referrals", label: "Referrals", badge: null },
       { to: "/analytics", label: "Analytics", badge: null },
+      { to: "/traffic", label: "Traffic", badge: null },
     ],
   },
   {
@@ -88,6 +90,7 @@ function route(path: string, role: Role | null): { title: string; page: React.Re
   if (head === "users" || head === "signups") return { title: "Signups", page: <SignupsPage /> }
   if (head === "referrals") return { title: "Referrals", page: <ReferralsPage /> }
   if (head === "analytics") return { title: "Analytics", page: <AnalyticsPage /> }
+  if (head === "traffic") return { title: "Traffic", page: <TrafficPage /> }
   if (head === "unified") return { title: "Unified", page: <UnifiedPage /> }
   if (head === "prizes") return { title: "Prizes", page: <PrizesPage /> }
   if (head === "shop-settings") return { title: "Shop settings", page: <ShopSettingsPage /> }

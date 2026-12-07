@@ -10,6 +10,8 @@ import { issuer } from "./config.mjs";
 import { adminTools } from "./tools/admin.mjs";
 import { reviewTools } from "./tools/review.mjs";
 import { extraTools } from "./tools/extra.mjs";
+import { challengeTools } from "./tools/challenges.mjs";
+import { trafficTools } from "./tools/traffic.mjs";
 
 const MAX_BODY = 1024 * 1024;
 const MAX_LOG_STRING = 160;
@@ -33,7 +35,7 @@ const whoami = {
   input: {},
 };
 
-export const allTools = [whoami, ...reviewTools, ...adminTools, ...extraTools()];
+export const allTools = [whoami, ...reviewTools, ...adminTools, ...extraTools(), ...challengeTools(), ...trafficTools()];
 
 const HIDDEN_KEYS = new Set(["fulfilmentNote", "payload"]);
 

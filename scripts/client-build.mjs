@@ -10,7 +10,7 @@ import {
 import { createBrotliCompress, createGzip } from "node:zlib";
 import { pipeline } from "node:stream/promises";
 import { createReadStream, createWriteStream } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { buildTuiWat } from "./tui-build.mjs";
@@ -25,7 +25,7 @@ import { assertNoSymlinks, assertRegularFile, readRegularFile } from "./safe-fs.
 
 const root = new URL("../", import.meta.url);
 const publicDir = new URL("../public/", import.meta.url);
-const distDir = new URL("../dist/", import.meta.url);
+const distDir = process.env.TTY_DIST_DIR ? pathToFileURL(`${path.resolve(process.env.TTY_DIST_DIR)}${path.sep}`) : new URL("../dist/", import.meta.url);
 const entry = new URL("../src/client/main.ts", import.meta.url);
 const workerEntry = new URL("../src/workers/tui-host.ts", import.meta.url);
 const shopEntry = new URL("../src/client/shop.ts", import.meta.url);
@@ -346,6 +346,11 @@ async function writeDist(rel, content) {
   await writeFile(target, content);
 }
 
+async function readIdeas() {
+  const text = await readRegularFile(new URL("ideas.mdx", guidesDir), guidesDir, "utf8");
+  return [...text.matchAll(/^\d+\.\s+(.+)$/gm)].map((m) => m[1].replace(/`/g, "").replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").trim());
+}
+
 async function writeSitePages({ origin, iconVersion, guides, shopScript, appPagesScript, legalScript, galleryScript }) {
   for (const [rel, page] of Object.entries(renderAppPages({ iconVersion, script: appPagesScript }))) {
     await writeDist(rel, page);
@@ -354,6 +359,7 @@ async function writeSitePages({ origin, iconVersion, guides, shopScript, appPage
   await writeDist("gallery.html", renderGallery({ iconVersion, script: galleryScript }));
   await writeDist("shop/public.html", renderShop({ origin, iconVersion, script: shopScript }));
   await writeDist("guides.json", `${JSON.stringify(guides.map(({ title, url, description }) => ({ title, url, description })))}\n`);
+  await writeDist("ideas.json", `${JSON.stringify({ ideas: await readIdeas() })}\n`);
   await writeDist("robots.txt", robotsTxt(origin));
   await writeDist("sitemap.xml", sitemapXml({ origin, guides }));
 }

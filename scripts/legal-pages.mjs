@@ -107,6 +107,9 @@ const PRIVACY = `<h1>Privacy</h1>
 <h2>Slack</h2>
 <p>tty invites you to #tty when you first log in, and a bot sends you a direct message when a reviewer decides on one of your projects. Approved projects can be announced in #tty with your name, the project name and its links.</p>
 
+<h2>Analytics</h2>
+<p>tty counts visits with its own small first-party counter, with no cookies and no third-party trackers. It records the page, the site you came from, whether you are on a phone or a computer, the country when the host provides one, whether you are logged in, and the names of a few actions such as starting a login or running a terminal command (the command name only, never what you typed after it). To count unique visitors it keeps a one-way hash of your IP address and browser that changes every day, so it cannot follow you from one day to the next. Your IP address and browser details are never stored. Raw rows are deleted after 30 days and only daily totals remain. If your browser sends Do Not Track or Global Privacy Control, nothing is sent.</p>
+
 <h2>How long we keep it</h2>
 <p>For as long as the program runs, so we can ship your orders and answer questions about reviews. Records that went to the Unified YSWS database are kept by Hack Club under its own policy.</p>
 

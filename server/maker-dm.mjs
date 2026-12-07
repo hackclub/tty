@@ -1,4 +1,5 @@
 import { isSlackId } from "./slack-invite.mjs";
+import { SKIPPED_DEV, slackOutboundAllowed } from "./slack-outbound.mjs";
 
 const TIMEOUT_MS = 5000;
 const MAX_DETAIL = 200;
@@ -31,6 +32,7 @@ export async function sendMakerDm(slackId, text) {
   if (!token) return { status: "skipped", detail: "SLACK_BOT_TOKEN is not set" };
   if (!isSlackId(slackId)) return { status: "skipped", detail: "not a Slack user ID" };
   if (slackId.startsWith("UFAKE")) return { status: "skipped", detail: "seeded test account" };
+  if (!slackOutboundAllowed()) return { status: "skipped", detail: SKIPPED_DEV };
   try {
     const opened = await call("conversations.open", token, { users: slackId });
     const channel = opened.ok ? opened.channel?.id : null;

@@ -8,6 +8,7 @@ import { DayChart } from "@/admin/components/lazy-charts"
 import { useResource, type Attention, type Dashboard, type Metric } from "@/admin/lib/api"
 import { ago, count, hours, shells, waited } from "@/admin/lib/format"
 import { Link, useQueryState } from "@/admin/lib/router"
+import { LiabilityPanel, useLiability } from "@/admin/pages/traffic"
 
 const RANGES = [
   ["7d", "7 days"],
@@ -98,6 +99,7 @@ export function OverviewPage() {
   const current = range === "30d" ? "30d" : "7d"
   const { data, error, reload } = useResource<Dashboard>(`/api/admin/overview?range=${current}`)
   const period = current === "30d" ? "30 days" : "7 days"
+  const liability = useLiability()
 
   return (
     <>
@@ -114,6 +116,7 @@ export function OverviewPage() {
         <Loading />
       ) : (
         <div className="grid gap-6">
+          {liability.data ? <LiabilityPanel data={liability.data} /> : null}
           <Section title="Needs attention" description="Urgent first. Each row opens the filtered list." bodyClassName="p-0">
             <AttentionList items={data.attention} />
           </Section>

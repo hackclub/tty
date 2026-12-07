@@ -125,6 +125,8 @@ select{cursor:pointer}
 .adjustment .reason{flex:1 1 20ch;overflow-wrap:anywhere}
 .review-note[data-status=changes]{border-color:#5c4a3e}
 .review-label{font-size:12.5px;font-weight:500;color:var(--soft);white-space:normal}
+.queue-line{margin-top:10px;font-size:13.5px;color:var(--soft);max-width:68ch}
+.challenge-line{margin-top:10px;font-size:13.5px;color:var(--soft);max-width:68ch}
 .review-line{margin-top:10px;font-size:13.5px;color:var(--mute);max-width:68ch}
 .me-head{justify-content:flex-start;align-items:center}
 .me-head .avatar{width:76px;height:76px;font-size:30px}
@@ -255,6 +257,8 @@ const PROJECTS = `<header class="head">
 </div>
 <button class="btn primary" type="button" data-new>New project</button>
 </header>
+<p class="notice" data-queue-busy hidden></p>
+<p class="notice promo" data-challenge-banner hidden></p>
 <form class="editor" data-editor hidden>
 <h2 data-editor-title>New project</h2>
 <div class="fields">
@@ -280,6 +284,7 @@ const PROJECTS = `<header class="head">
 <div class="picker-status" id="hackatime-status" aria-live="polite" data-picker-status hidden></div>
 <template data-chip><li class="chip"><span></span><button type="button">${CLOSE_ICON}</button></li></template>
 </div>
+<label class="field wide" data-challenge-field hidden>Challenge<small data-challenge-hint>Enter a running challenge before you ship. It only applies if you ship before it ends.</small><select name="challengeSlug"><option value="">No challenge</option></select></label>
 <div class="field wide" role="radiogroup" aria-labelledby="ai-label" aria-describedby="ai-hint">
 <span id="ai-label">Did you use AI to build this?</span>
 <small id="ai-hint">AI-assisted time counts at one third.</small>

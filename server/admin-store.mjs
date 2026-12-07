@@ -12,6 +12,7 @@ import { NOTIFY, orderMessage, reviewMessage, sendMakerDm } from "./maker-dm.mjs
 import { formatShells } from "../src/lib/shells.mjs";
 import { REVIEW_SCHEMA } from "./review-schema.mjs";
 import { cachedEvidence, evidenceFlags, normaliseRepoUrl } from "./review-evidence.mjs";
+import { BUSY_QUEUE_LENGTH, QUEUE_ORDER, REVIEW_GAP_MAX_MINUTES, isFastPass, perReviewMinutes, waitMinutes } from "./queue-config.mjs";
 import { cancelUnifiedPush, enqueueUnifiedPush, kickUnifiedWorker, screenshotUrlProblem, unifiedPushFor } from "./unified.mjs";
 
 const SCHEMA = `${REVIEW_SCHEMA}
@@ -38,7 +39,7 @@ CREATE INDEX IF NOT EXISTS project_reviews_dm_failed ON project_reviews (created
 export const PAGE_SIZE = 50;
 export const PROJECT_STATUSES = ["building", "submitted", "changes", "approved", "rejected"];
 export const ORDER_STATUSES = ["pending", "fulfilled", "cancelled", "rejected"];
-export const CHECKLIST_SIZE = 14;
+export const CHECKLIST_SIZE = 16;
 export const CLAIM_MINUTES = 30;
 export const MAX_HOURS = 1000;
 const QUEUE_SCAN = 2000;
@@ -98,8 +99,9 @@ const ownerIds = () =>
 const isSeeded = (slackId) => /^UFAKE/.test(slackId ?? "");
 const toUser = (slackId, name) => ({ slackId, name: name ?? null });
 
-const PROJECT_SELECT = `SELECT p.*, s.name AS user_name, rv.name AS reviewer_name, cl.name AS claimer_name, ${bannedOf("p.slack_id")} AS user_banned
+const PROJECT_SELECT = `SELECT p.*, s.name AS user_name, rv.name AS reviewer_name, cl.name AS claimer_name, ch.title AS challenge_title, ${bannedOf("p.slack_id")} AS user_banned
   FROM projects p
+  LEFT JOIN challenges ch ON ch.slug = p.challenge_slug
   LEFT JOIN rsvps s ON s.slack_id = p.slack_id
   LEFT JOIN rsvps rv ON rv.slack_id = p.reviewer_slack_id
   LEFT JOIN rsvps cl ON cl.slack_id = p.review_claimed_by`;
@@ -130,6 +132,15 @@ const toProject = (r) => ({
   updateNote: r.update_note ?? "",
   baselineHours: hours(r.baseline_hours ?? 0),
   trackedBaseline: hours(r.tracked_baseline ?? 0),
+  pinnedSha: r.pinned_sha ?? null,
+  pinnedUrl: r.pinned_url ?? null,
+  pinnedBranch: r.pinned_branch ?? null,
+  pinnedAt: iso(r.pinned_at),
+  repoCheck: r.repo_check ?? null,
+  claimedHours: r.claimed_hours === null || r.claimed_hours === undefined ? null : hours(r.claimed_hours),
+  fastPass: isFastPass(r.claimed_hours),
+  challengeMultiplier: r.challenge_multiplier === null || r.challenge_multiplier === undefined ? null : Number(r.challenge_multiplier),
+  challenge: r.challenge_slug ? { slug: r.challenge_slug, title: r.challenge_title ?? r.challenge_slug, multiplier: r.challenge_multiplier === null || r.challenge_multiplier === undefined ? null : Number(r.challenge_multiplier) } : null,
   userBanned: r.user_banned === true,
   submittedAt: iso(r.submitted_at),
   reviewedAt: iso(r.reviewed_at),
@@ -310,6 +321,14 @@ export function databaseFlags(project, related, viewer) {
       ),
     );
   }
+  if ((project.status === "submitted" || project.status === "approved") && !project.pinnedSha) {
+    flags.push(flag("NO_PINNED_COMMIT", "warning", "Reviewed commit not pinned", "The code host's API didn't answer when this shipped, so no commit was recorded.", "Note the head commit you reviewed in the technical notes, and check the history by hand."));
+  }
+  if (project.repoCheck?.unavailable && project.repoCheck.state === "ok") {
+    flags.push(flag("SHIP_CHECKS_PARTIAL", "warning", "Licence or README not verified at ship", "The code host answered only partly, so the licence and README checks didn't all run.", "Check the licence file and the README by hand."));
+  } else if (project.repoCheck?.unavailable) {
+    flags.push(flag("SHIP_CHECKS_SKIPPED", "warning", "Ship checks skipped", "The code host's API wasn't available when this shipped, so the public repo, licence and README weren't verified.", "Check that the repo is public, licensed and has a README."));
+  }
   if (!project.hackatimeProjects.length) flags.push(flag("NO_HACKATIME", "warning", "No Hackatime projects", "Hours can't be matched to tracked time.", "Ask which Hackatime project tracked this work."));
   if (project.usedAi === true) {
     flags.push(flag("AI_DECLARED", "warning", "Maker declared AI use", project.aiUsage || "They didn't say how.", "Time Hackatime marks as AI coding counts at a third at most. Check the commits for one-prompt output."));
@@ -366,6 +385,14 @@ function checklistInput(value) {
   const out = {};
   for (let i = 1; i <= CHECKLIST_SIZE; i++) out[i] = Boolean(value && typeof value === "object" && value[i] === true);
   return out;
+}
+
+async function challengeOutstanding(client, projectId) {
+  const { rows } = await client.query(
+    "SELECT coalesce(sum(amount), 0) AS n FROM shell_adjustments WHERE (kind = 'challenge' AND ref LIKE $1) OR (kind = 'correction' AND ref LIKE $2)",
+    [`${projectId}:%`, `challenge-revert:${projectId}:%`],
+  );
+  return Math.max(0, hours(rows[0].n));
 }
 
 class AdminStore {
@@ -458,7 +485,7 @@ class AdminStore {
       params.push(q);
     }
     if (dm === "failed") where.push("EXISTS (SELECT 1 FROM project_reviews pr WHERE pr.project_id = p.id AND pr.dm_status = 'failed' AND pr.created_at > now() - interval '30 days')");
-    const order = tab === "t1" || tab === "t2" ? "coalesce(p.submitted_at, p.updated_at) ASC, p.id ASC" : "coalesce(p.reviewed_at, p.updated_at) DESC, p.id DESC";
+    const order = tab === "t1" || tab === "t2" ? QUEUE_ORDER : "coalesce(p.reviewed_at, p.updated_at) DESC, p.id DESC";
     const start = page(offset);
     const needsAll = flagged || unclaimed;
     const [rows, total, counts, all] = await Promise.all([
@@ -497,6 +524,32 @@ class AdminStore {
     };
   }
 
+  async queueStatus(slackId) {
+    const db = await this.db();
+    const [mine, length, gaps] = await Promise.all([
+      db.query(
+        `SELECT id, stage, position::int FROM (
+           SELECT p.id, p.slack_id, coalesce(p.review_stage, 't1') AS stage, row_number() OVER (PARTITION BY coalesce(p.review_stage, 't1') ORDER BY ${QUEUE_ORDER}) AS position
+           FROM projects p WHERE p.status = 'submitted'
+         ) q WHERE q.slack_id = $1`,
+        [slackId],
+      ),
+      db.query("SELECT count(*)::int AS n FROM projects WHERE status = 'submitted'"),
+      db.query(
+        `SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY gap) AS median, count(*)::int AS n FROM (
+           SELECT extract(epoch FROM (created_at - lag(created_at) OVER (PARTITION BY reviewer_slack_id ORDER BY created_at))) / 60 AS gap
+           FROM project_reviews WHERE created_at > now() - interval '7 days' AND decision IN ('approved', 'changes', 'rejected', 'returned')
+         ) g WHERE gap >= 0.5 AND gap <= $1`,
+        [REVIEW_GAP_MAX_MINUTES],
+      ),
+    ]);
+    const perReview = perReviewMinutes(gaps.rows[0].median === null ? null : Number(gaps.rows[0].median), gaps.rows[0].n);
+    return {
+      projects: Object.fromEntries(mine.rows.map((r) => [String(r.id), { stage: r.stage, position: r.position, waitMinutes: waitMinutes({ stage: r.stage, position: r.position, perReview }) }])),
+      queue: { length: length.rows[0].n, busy: length.rows[0].n >= BUSY_QUEUE_LENGTH, perReviewMinutes: perReview },
+    };
+  }
+
   async claimNext(actor, stage) {
     if (stage !== "t1" && stage !== "t2") throw new StoreError(400, "pick T1 or T2");
     const blockT1Approver = stage === "t2" && !SAME_REVIEWER_BOTH_STAGES;
@@ -507,7 +560,7 @@ class AdminStore {
          WHERE ${QUEUE_FILTERS[stage]} AND p.slack_id <> $1
            AND (p.review_claimed_by IS NULL OR p.review_claimed_by = $1 OR p.review_claimed_at < now() - make_interval(mins => $2))
            AND (NOT $3 OR NOT EXISTS (SELECT 1 FROM project_reviews r WHERE r.project_id = p.id AND r.stage = 't1' AND r.decision = 'approved' AND r.reviewer_slack_id = $1))
-         ORDER BY coalesce(p.submitted_at, p.updated_at) ASC, p.id ASC
+         ORDER BY ${QUEUE_ORDER}
          LIMIT 1
          FOR UPDATE SKIP LOCKED
        )
@@ -540,7 +593,7 @@ class AdminStore {
             `SELECT position::int, prev, next FROM (
                SELECT p.id, row_number() OVER w AS position, lag(p.id) OVER w AS prev, lead(p.id) OVER w AS next
                FROM projects p WHERE ${QUEUE_FILTERS[stage]}
-               WINDOW w AS (ORDER BY coalesce(p.submitted_at, p.updated_at) ASC, p.id ASC)
+               WINDOW w AS (ORDER BY ${QUEUE_ORDER})
              ) q WHERE q.id = $1`,
             [id],
           )
@@ -627,7 +680,7 @@ class AdminStore {
       `SELECT p.id FROM projects p
        WHERE ${QUEUE_FILTERS[stage]} AND p.id <> $2 AND p.slack_id <> $1
          AND (p.review_claimed_by IS NULL OR p.review_claimed_by = $1 OR p.review_claimed_at < now() - make_interval(mins => $3))
-       ORDER BY coalesce(p.submitted_at, p.updated_at) ASC, p.id ASC LIMIT 1`,
+       ORDER BY ${QUEUE_ORDER} LIMIT 1`,
       [viewer, skip, CLAIM_MINUTES],
     );
     return rows[0] ? String(rows[0].id) : null;
@@ -708,8 +761,9 @@ class AdminStore {
 
       if (decision === "reverted") {
         const balance = await balanceWith(client, slackId);
-        if (hours(balance.available - project.approvedHours) < 0) {
-          throw new StoreError(409, `reverting takes back ${formatShells(project.approvedHours)} but the maker only has ${formatShells(balance.available)} unspent`);
+        const bonus = await challengeOutstanding(client, id);
+        if (hours(balance.available - project.approvedHours - bonus) < 0) {
+          throw new StoreError(409, `reverting takes back ${formatShells(hours(project.approvedHours + bonus))} but the maker only has ${formatShells(balance.available)} unspent`);
         }
       }
 
@@ -721,6 +775,9 @@ class AdminStore {
         hackatimeProjects: project.hackatimeProjects,
         usedAi: project.usedAi,
         aiUsage: project.aiUsage,
+        pinnedSha: project.pinnedSha,
+        claimedHours: project.claimedHours,
+        challenge: project.challenge,
         trackedSeconds: evidence?.hackatime?.status === "ok" ? evidence.hackatime.totalSeconds : null,
         statusBefore: project.status,
         stageBefore: project.reviewStage,
@@ -832,6 +889,26 @@ class AdminStore {
         ...(internalNote && { note: internalNote }),
       });
       if (stage === "t2" && decision === "approved") await grantReferralReward(client, slackId, actor);
+      if (stage === "t2" && decision === "approved" && project.challengeMultiplier > 1 && fields.approvedHours > 0) {
+        const bonus = hours(fields.approvedHours * (project.challengeMultiplier - 1));
+        if (bonus > 0) {
+          const granted = await insertAdjustment(client, {
+            slackId,
+            amount: bonus,
+            reason: `challenge ${project.challenge.title}: ${project.challengeMultiplier}x on ${fields.approvedHours}h approved`,
+            kind: "challenge",
+            createdBy: actor.slackId,
+            ref: `${id}:${inserted.rows[0].id}`,
+          });
+          if (granted) await writeLog(client, actor, "challenge.bonus", `project:${id}`, slackId, { challenge: project.challenge.slug, multiplier: project.challengeMultiplier, approvedHours: fields.approvedHours, shells: bonus });
+        }
+      }
+      if (decision === "reverted") {
+        const bonus = await challengeOutstanding(client, id);
+        if (bonus > 0) {
+          await insertAdjustment(client, { slackId, amount: -bonus, reason: `challenge bonus taken back, approval of "${project.name}" reverted`, kind: "correction", createdBy: actor.slackId, ref: `challenge-revert:${id}:${inserted.rows[0].id}` });
+        }
+      }
       if (stage === "t2" && decision === "approved" && !isSeeded(slackId)) await unifiedStep(client, () => enqueueUnifiedPush(id, { client, update: project.isUpdate }));
       if (decision === "reverted") await unifiedStep(client, () => cancelUnifiedPush(id, { client, reason: "the approval was reverted in review" }));
       return {

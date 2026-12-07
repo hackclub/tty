@@ -19,6 +19,8 @@
 
 # generated client bundle
 /dist/
+/.dist-next/
+/.dist-old/
 
 # production
 /build

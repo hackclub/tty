@@ -123,6 +123,9 @@ async function boot() {
       lazyCommand("guide", [["hc guide [name]", "open the guides in your browser"]], async () => (await import("../lib/features/guide")).guideCommand),
     );
     shell.register(
+      lazyCommand("ideas", [["hc ideas", "8 random terminal app ideas"]], async () => (await import("../lib/features/ideas")).ideasCommand),
+    );
+    shell.register(
       lazyCommand("balance", [["hc balance", "your shells: approved, spent, available"]], async () => (await import("../lib/features/balance")).balanceCommand),
     );
     shell.register(

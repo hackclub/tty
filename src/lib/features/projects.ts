@@ -2,6 +2,7 @@ import { accountGet, dateText, wrap } from "../account-api";
 import { bold, dim, error, green, link, red, yellow } from "../ansi";
 import { sanitize } from "../chat-types";
 import type { Command, Shell } from "../shell";
+import { formatWait } from "../queue-wait.mjs";
 
 type Project = {
   id: string;
@@ -16,8 +17,29 @@ type Project = {
   usedAi: boolean | null;
   aiUsage: string;
   makerNote?: string;
+  challengeSlug?: string | null;
+  challengeMultiplier?: number | null;
+  queue?: { stage: "t1" | "t2"; position: number; waitMinutes: number } | null;
   updatedAt: string;
 };
+
+type Challenge = { slug: string; title: string; multiplier: number; endsAt: string };
+type Data = { projects: Project[]; queue?: { busy: boolean } | null; challenges?: Challenge[] };
+
+const multiplier = (value: number) => `${value.toFixed(2).replace(/0$/, "")}x`;
+
+function queueLine(project: Project) {
+  if (project.status !== "submitted" || !project.queue) return "";
+  return `queue #${project.queue.position} (${project.queue.stage}), ${formatWait(project.queue.waitMinutes)}`;
+}
+
+function challengeLine(project: Project, challenges: Challenge[]) {
+  if (!project.challengeSlug) return "";
+  const name = sanitize(challenges.find((c) => c.slug === project.challengeSlug)?.title ?? project.challengeSlug);
+  if (typeof project.challengeMultiplier === "number") return `challenge ${name}, ${multiplier(project.challengeMultiplier)} when approved`;
+  const open = challenges.some((c) => c.slug === project.challengeSlug);
+  return project.status === "building" || project.status === "changes" ? `challenge ${name}${open ? ", counts if shipped before it ends" : ", ended, no multiplier"}` : `challenge ${name}, shipped too late, no multiplier`;
+}
 
 const STATUS_COLOR: Record<string, (s: string) => string> = { approved: green, rejected: red, changes: yellow, submitted: yellow };
 
@@ -30,23 +52,31 @@ function note(shell: Shell, project: Project, indent: string) {
   for (const line of lines.slice(1)) shell.println(`${indent}${" ".repeat(15)}${line}`);
 }
 
-function list(shell: Shell, projects: Project[]) {
+function list(shell: Shell, { projects, queue, challenges = [] }: Data) {
   if (!projects.length) return shell.println(dim(`no projects yet, add one at ${link(new URL("/me/projects", location.origin).href, "/me/projects")}`));
   const width = Math.max(...projects.map((p) => sanitize(p.name).length));
   for (const [i, project] of projects.entries()) {
     const hours = project.status === "approved" ? `${project.approvedHours}h approved` : "";
     shell.println(`  ${yellow(`[${i + 1}]`.padEnd(5))}${bold(sanitize(project.name).padEnd(width))}  ${statusText(project)}${hours ? `  ${dim(hours)}` : ""}`);
+    for (const extra of [queueLine(project), challengeLine(project, challenges)]) if (extra) shell.println(`       ${dim(extra)}`);
     note(shell, project, "       ");
   }
+  if (queue?.busy && projects.some((p) => p.status === "submitted")) shell.println(dim("reviews are busy right now, waits are longer than usual"));
+  const open = challenges[0];
+  if (open) shell.println(dim(`challenge ${sanitize(open.title)}: ${multiplier(open.multiplier)} shells on approved hours if shipped before ${open.endsAt.slice(0, 10)}`));
   shell.println(dim(`tip: ${yellow("hc projects <n>")}${dim(" for details")}`));
 }
 
-function detail(shell: Shell, project: Project) {
+function detail(shell: Shell, project: Project, challenges: Challenge[]) {
   const width = Math.max(20, shell.cols - 14);
   const row = (label: string, value: string) => shell.println(`${label.padEnd(12)}${value}`);
   shell.println(bold(sanitize(project.name)));
   row("status", statusText(project));
   if (project.status === "approved") row("approved", `${project.approvedHours}h`);
+  const queued = queueLine(project);
+  if (queued) row("queue", queued.replace(/^queue /, ""));
+  const challenge = challengeLine(project, challenges);
+  if (challenge) row("challenge", challenge.replace(/^challenge /, ""));
   row("updated", dateText(project.updatedAt));
   if (project.description) {
     const lines = wrap(project.description, width);
@@ -65,12 +95,12 @@ export const projectsCommand: Command = {
   name: "projects",
   help: [["hc projects [n]", "your projects, their status and reviewer notes"]],
   async run(args, { shell }) {
-    const data = await accountGet<{ projects: Project[] }>(shell, "/api/projects");
+    const data = await accountGet<Data>(shell, "/api/projects");
     if (!data) return;
-    if (!args[0]) return list(shell, data.projects);
+    if (!args[0]) return list(shell, data);
     const n = Number(args[0]);
     const project = data.projects[n - 1];
     if (!Number.isInteger(n) || !project) return shell.println(error(`no project #${sanitize(args[0])}, pick 1-${data.projects.length}`));
-    detail(shell, project);
+    detail(shell, project, data.challenges ?? []);
   },
 };

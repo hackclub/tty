@@ -1,5 +1,6 @@
 import { appStore } from "./app-store.mjs";
 import { isSlackId, slackConfig } from "./slack-invite.mjs";
+import { slackOutboundAllowed } from "./slack-outbound.mjs";
 
 const TIMEOUT_MS = 5000;
 const MAX_DESCRIPTION = 160;
@@ -43,9 +44,6 @@ async function record(db, actor, project, details) {
   );
 }
 
-const outboundAllowed = () =>
-  process.env.NODE_ENV === "production" || process.env.SLACK_OUTBOUND === "on" || Boolean((process.env.SLACK_API_URL ?? "").trim());
-
 export async function announceShip(projectId, { actor, isUpdate = false } = {}) {
   try {
     const config = slackConfig();
@@ -55,7 +53,7 @@ export async function announceShip(projectId, { actor, isUpdate = false } = {}) 
     const project = rows[0];
     if (!project || project.status !== "approved" || !project.show_in_gallery) return { status: "skipped" };
     if (!isSlackId(project.slack_id) || project.slack_id.startsWith("UFAKE")) return { status: "skipped" };
-    if (!outboundAllowed()) {
+    if (!slackOutboundAllowed()) {
       console.log(`ship announcement for project ${projectId} skipped (dev)`);
       await record(db, actor, project, { status: "skipped", detail: "dev: set SLACK_OUTBOUND=on to post", ...(isUpdate && { update: true }) });
       return { status: "skipped" };

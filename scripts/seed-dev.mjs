@@ -24,6 +24,7 @@ const { adminStore } = await import("../server/admin-store.mjs");
 const { identityStore } = await import("../server/identity-store.mjs");
 const { hackatimeStore } = await import("../server/hackatime-store.mjs");
 const { getRates, rateAt } = await import("../server/rates.mjs");
+const { aggregateTraffic, trafficDb } = await import("../server/traffic.mjs");
 const { catalogFor } = await import("../server/prize-store.mjs");
 const { shellsFor } = await import("../src/lib/shells.mjs");
 const db = await adminStore.db();
@@ -34,6 +35,8 @@ async function exists(table) {
 }
 
 async function clear() {
+  const traffic = await trafficDb();
+  const fakeFirst = (await traffic.query("SELECT to_char(min(at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS first FROM traffic_events WHERE visitor LIKE $1", [LIKE])).rows[0].first;
   const fakeProjects = `SELECT id FROM projects WHERE slack_id LIKE $1`;
   const steps = [
     ["project_reviews", `DELETE FROM project_reviews WHERE project_id IN (${fakeProjects}) OR reviewer_slack_id LIKE $1`],
@@ -47,12 +50,14 @@ async function clear() {
     ["roles", "DELETE FROM roles WHERE slack_id LIKE $1"],
     ["projects", "DELETE FROM projects WHERE slack_id LIKE $1"],
     ["rsvps", "DELETE FROM rsvps WHERE slack_id LIKE $1"],
+    ["traffic_events", "DELETE FROM traffic_events WHERE visitor LIKE $1"],
   ];
   const removed = {};
   for (const [table, sql] of steps) {
     if (!(await exists(table))) continue;
     removed[table] = (await db.query(sql, [LIKE])).rowCount;
   }
+  if (fakeFirst) await aggregateTraffic({ from: fakeFirst });
   return removed;
 }
 
@@ -274,6 +279,75 @@ for (const row of approvedRows) {
     }
   }
 }
+
+const TRAFFIC_DAYS = 28;
+const COUNTRIES = [["US", 40], ["GB", 8], ["IN", 12], ["CA", 7], ["DE", 5], ["AU", 4], ["FR", 3], ["BR", 3], ["PL", 2], ["NL", 2], ["SG", 2], ["NG", 2]];
+const REFERRERS = [["hackclub.slack.com", 30], ["github.com", 12], ["news.ycombinator.com", 9], ["x.com", 8], ["youtube.com", 6], ["reddit.com", 5], ["google.com", 8], ["hackclub.com", 14]];
+const CAMPAIGNS = [["slack", "social", "launch"], ["x", "social", "launch"], ["newsletter", "email", "week-one"], ["yt", "video", "demo"]];
+const COMMANDS = [["help", 30], ["auth", 18], ["prizes", 14], ["projects", 9], ["balance", 8], ["refer", 7], ["guide", 7], ["shop", 6], ["orders", 4], ["chat", 5], ["snake", 4], ["clock", 2]];
+const GUIDES = [["start", 40], ["ideas", 24], ["opentui", 14]];
+const weighted = (list) => {
+  let roll = rand() * list.reduce((sum, [, w]) => sum + w, 0);
+  for (const [value, w] of list) if ((roll -= w) < 0) return value;
+  return list[0][0];
+};
+const trafficRows = [];
+const trafficAt = (day, spread = 1) => new Date(Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate()) + Math.min(spread, 0.999) * DAY);
+const todayStart = new Date(new Date(now).toISOString().slice(0, 10) + "T00:00:00Z").getTime();
+for (let d = TRAFFIC_DAYS - 1; d >= 0; d--) {
+  const day = new Date(todayStart - d * DAY);
+  const launch = d < 7 ? 1 + (7 - d) * 0.35 : 1;
+  const visitors = Math.round((45 + (TRAFFIC_DAYS - d) * 3 + between(0, 40)) * launch);
+  for (let v = 0; v < visitors; v++) {
+    const visitor = `${PREFIX}${String(d).padStart(2, "0")}${String(v).padStart(4, "0")}`;
+    const mobile = chance(0.38);
+    const country = chance(0.9) ? weighted(COUNTRIES) : null;
+    const ref = chance(0.55) ? weighted(REFERRERS) : null;
+    const tagged = chance(0.18) ? pick(CAMPAIGNS) : [null, null, null];
+    const loggedIn = chance(0.22);
+    const base = { visitor, device: mobile ? "mobile" : "desktop", country, loggedIn };
+    const t = rand();
+    const row = (extra) => trafficRows.push({ ...base, at: trafficAt(day, t + (extra.offset ?? 0) / 1000), hasRef: false, ...extra });
+    row({ kind: "view", name: "view", path: "/", refHost: ref, utmSource: tagged[0], utmMedium: tagged[1], utmCampaign: tagged[2], hasRef: chance(0.07) });
+    if (chance(0.3)) row({ kind: "view", name: "view", path: "/terminal", offset: 1 });
+    if (chance(0.14)) row({ kind: "view", name: "view", path: "/gallery", offset: 2 }), row({ kind: "event", name: "gallery_viewed", path: "/gallery", offset: 2 });
+    if (chance(0.16)) {
+      const guide = weighted(GUIDES);
+      row({ kind: "view", name: "view", path: `/guides/${guide}`, offset: 3 });
+      row({ kind: "event", name: "guide_viewed", path: `/guides/${guide}`, arg: guide, offset: 3 });
+    }
+    if (chance(0.09)) {
+      row({ kind: "view", name: "view", path: "/shop", offset: 4 });
+      if (chance(0.3)) row({ kind: "event", name: "shop_region_changed", path: "/shop", arg: pick(["us", "ca", "gb", "eu", "in", "au", "other"]), offset: 4 });
+    }
+    if (chance(0.12)) row({ kind: "event", name: "login_started", path: "/", offset: 5 });
+    if (loggedIn) {
+      row({ kind: "view", name: "view", path: pick(["/me", "/me/projects", "/me/shop", "/me/refer"]), offset: 6 });
+      if (chance(0.15)) row({ kind: "event", name: "referral_link_copied", path: "/me/refer", offset: 7 });
+    }
+    for (let c = Math.floor(rand() * (chance(0.3) ? 6 : 1)); c > 0; c--) row({ kind: "event", name: "terminal_command", path: "/terminal", arg: weighted(COMMANDS), offset: 8 });
+  }
+}
+const COLUMNS = ["at", "kind", "name", "path", "utmSource", "utmMedium", "utmCampaign", "hasRef", "refHost", "device", "country", "loggedIn", "visitor", "arg"];
+const SQL_COLUMNS = ["at", "kind", "name", "path", "utm_source", "utm_medium", "utm_campaign", "has_ref", "ref_host", "device", "country", "logged_in", "visitor", "arg"];
+const TYPES = ["timestamptz", "text", "text", "text", "text", "text", "text", "boolean", "text", "text", "text", "boolean", "text", "text"];
+for (let i = 0; i < trafficRows.length; i += 2000) {
+  const chunk = trafficRows.slice(i, i + 2000);
+  await db.query(
+    `INSERT INTO traffic_events (${SQL_COLUMNS.join(", ")}) SELECT * FROM unnest(${TYPES.map((type, n) => `$${n + 1}::${type}[]`).join(", ")})`,
+    COLUMNS.map((column) => chunk.map((r) => r[column] ?? (column === "hasRef" || column === "loggedIn" ? false : null))),
+  );
+}
+const SERVER_EVENTS = `INSERT INTO traffic_events (at, kind, name, logged_in, server, visitor)
+  SELECT at, 'event', 'login_completed', true, true, 'UFAKESRV' FROM rsvps WHERE slack_id LIKE $1
+  UNION ALL SELECT created_at, 'event', 'project_created', true, true, 'UFAKESRV' FROM projects WHERE slack_id LIKE $1
+  UNION ALL SELECT submitted_at, 'event', 'project_shipped', true, true, 'UFAKESRV' FROM projects WHERE slack_id LIKE $1 AND submitted_at IS NOT NULL
+  UNION ALL SELECT connected_at, 'event', 'hackatime_connected', true, true, 'UFAKESRV' FROM hackatime_tokens WHERE slack_id LIKE $1
+  UNION ALL SELECT created_at, 'event', 'order_placed', true, true, 'UFAKESRV' FROM orders WHERE slack_id LIKE $1
+  UNION ALL SELECT created_at, 'event', 'review_approved_' || stage, true, true, 'UFAKESRV' FROM project_reviews WHERE reviewer_slack_id LIKE $1 AND decision = 'approved'`;
+await db.query(SERVER_EVENTS, [LIKE]);
+await db.query("DELETE FROM traffic_events WHERE visitor = 'UFAKESRV' AND at < now() - make_interval(days => 30)");
+await aggregateTraffic();
 
 await (await import("../server/roles.mjs")).team();
 if (await exists("roles")) {
