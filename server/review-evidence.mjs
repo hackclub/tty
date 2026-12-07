@@ -3,7 +3,7 @@ import https from "node:https";
 import { isIP } from "node:net";
 import { HackatimeError, hackatimeHours, hackatimeProjectRanges, hackatimeStartDate } from "./hackatime.mjs";
 import { guardedLookup as pinnedLookup, isPublicAddress } from "./safe-fetch.mjs";
-import { inspectRepo } from "./repo-host.mjs";
+import { inspectRepo, testRewrite } from "./repo-host.mjs";
 
 const CACHE_MS = 10 * 60_000;
 const CHECK_TIMEOUT_MS = 5_000;
@@ -192,7 +192,7 @@ export function githubRepo(raw) {
 async function github(path, { raw = false } = {}) {
   const headers = { "user-agent": USER_AGENT, accept: raw ? "application/vnd.github.raw" : "application/vnd.github+json", "x-github-api-version": "2022-11-28" };
   if (process.env.GITHUB_TOKEN) headers.authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
-  const res = await fetch(`https://api.github.com${path}`, { headers, signal: AbortSignal.timeout(8_000) });
+  const res = await fetch(testRewrite(`https://api.github.com${path}`), { headers, signal: AbortSignal.timeout(8_000) });
   const limited = (res.status === 403 || res.status === 429) && res.headers.get("x-ratelimit-remaining") === "0";
   return { res, limited };
 }
@@ -368,7 +368,7 @@ async function collect(project) {
 const cache = new Map();
 const inflight = new Map();
 
-const evidenceKey = (project) => [project.codeUrl, project.demoUrl, ...project.hackatimeProjects].join("\n");
+const evidenceKey = (project) => [project.codeUrl, project.demoUrl, project.submittedAt ?? "", ...project.hackatimeProjects].join("\n");
 
 export function cachedEvidence(project) {
   const hit = cache.get(project.id);

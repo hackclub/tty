@@ -314,6 +314,8 @@ First-party and cookieless. `POST /api/t` (`server/traffic.mjs`) is called by `t
 | `UNIFIED_AIRTABLE_API_KEY` | Airtable token with data read/write on the tty ops base (schema read is only needed to check field names) |
 | `UNIFIED_AIRTABLE_BASE_ID`, `UNIFIED_SUBMISSIONS_TABLE_ID` | no defaults, set on purpose: `appCmuKUDaqyAARhi` and `tblZyVX6rKDuQZARA` (`YSWS Project Submission`) |
 | `AIRTABLE_API_URL` | optional, defaults to https://api.airtable.com; point it at a local stub to test the push |
+| `HCA_URL`, `CACHET_URL` | optional, default to https://auth.hackclub.com and https://cachet.dunkirk.sh; point them at local stubs for end-to-end tests only |
+| `REPO_HOST_TEST_URL` | optional, test only; sends GitHub, GitLab and Codeberg API calls to `<url>/github/...`, `<url>/gitlab/...`, `<url>/codeberg/...` |
 
 `npm run doctor` (`scripts/doctor.mjs`, logic in `server/env-check.mjs`) prints every variable grouped by feature as set, missing or invalid with what breaks, never the values, and tests `DATABASE_URL` with a 2 s connection. The dev server prints a short summary at startup; in production it refuses to start when a security-relevant variable (`securityConfigProblems()` in `server/keys.mjs`, `APP_URL`, `DEV_USER`, malformed keys or Slack ID lists) is missing or invalid. The admin System page shows the same table to admins.
 

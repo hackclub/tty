@@ -19,6 +19,8 @@ type Project = {
   makerNote?: string;
   challengeSlug?: string | null;
   challengeMultiplier?: number | null;
+  isUpdate?: boolean;
+  updates?: number;
   queue?: { stage: "t1" | "t2"; position: number; waitMinutes: number } | null;
   updatedAt: string;
 };
@@ -36,7 +38,8 @@ function queueLine(project: Project) {
 function challengeLine(project: Project, challenges: Challenge[]) {
   if (!project.challengeSlug) return "";
   const name = sanitize(challenges.find((c) => c.slug === project.challengeSlug)?.title ?? project.challengeSlug);
-  if (typeof project.challengeMultiplier === "number") return `challenge ${name}, ${multiplier(project.challengeMultiplier)} when approved`;
+  if (typeof project.challengeMultiplier === "number") return `challenge ${name}, ${multiplier(project.challengeMultiplier)} ${project.status === "approved" ? "credited" : "when approved"}`;
+  if (project.isUpdate || (project.updates ?? 0) > 0) return `challenge ${name}, the multiplier applies to the first approval only`;
   const open = challenges.some((c) => c.slug === project.challengeSlug);
   return project.status === "building" || project.status === "changes" ? `challenge ${name}${open ? ", counts if shipped before it ends" : ", ended, no multiplier"}` : `challenge ${name}, shipped too late, no multiplier`;
 }

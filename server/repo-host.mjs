@@ -5,7 +5,17 @@ const MAX_JSON_BYTES = 1024 * 1024;
 
 export const MIN_README_BYTES = 200;
 
-export const repoHost = { fetch: (url, init) => fetch(url, init) };
+const TEST_ORIGINS = { "https://api.github.com": "github", "https://gitlab.com": "gitlab", "https://codeberg.org": "codeberg" };
+
+export function testRewrite(url, base = process.env.REPO_HOST_TEST_URL) {
+  if (!base) return url;
+  for (const [origin, name] of Object.entries(TEST_ORIGINS)) {
+    if (url.startsWith(origin)) return `${base.replace(/\/+$/, "")}/${name}${url.slice(origin.length)}`;
+  }
+  return url;
+}
+
+export const repoHost = { fetch: (url, init) => fetch(testRewrite(url), init) };
 
 const DOMAINS = { "github.com": "github", "gitlab.com": "gitlab", "codeberg.org": "codeberg" };
 const WEB = { github: "https://github.com", gitlab: "https://gitlab.com", codeberg: "https://codeberg.org" };

@@ -54,7 +54,7 @@ async function fromSlackMarkup(raw) {
 }
 
 async function api(method, token, body) {
-  const res = await fetch(`https://slack.com/api/${method}`, {
+  const res = await fetch(`${(process.env.SLACK_API_URL || "https://slack.com/api").replace(/\/+$/, "")}/${method}`, {
     method: "POST",
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json; charset=utf-8" },
     body: JSON.stringify(body ?? {}),

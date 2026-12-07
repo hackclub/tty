@@ -1,8 +1,12 @@
+import { slackOutboundAllowed } from "./slack-outbound.mjs";
+
 export function slackConfig() {
   const token = process.env.SLACK_BOT_TOKEN;
   const channel = process.env.SLACK_CHANNEL_ID;
   return token && channel ? { token, channel } : null;
 }
+
+const apiBase = () => (process.env.SLACK_API_URL || "https://slack.com/api").replace(/\/+$/, "");
 
 const SLACK_ID = /^[UW][A-Z0-9]{2,}$/;
 
@@ -21,9 +25,10 @@ export async function inviteToChannel(slackId) {
   const config = slackConfig();
   if (!isSlackId(slackId)) return { ok: false, reason: REASONS.user_not_found };
   if (!config) return { ok: false, reason: "Slack isn't set up on this server" };
+  if (!slackOutboundAllowed()) return { ok: false, reason: "Slack is off in development" };
 
   try {
-    const res = await fetch("https://slack.com/api/conversations.invite", {
+    const res = await fetch(`${apiBase()}/conversations.invite`, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${config.token}`,

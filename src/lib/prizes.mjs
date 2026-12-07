@@ -1,3 +1,5 @@
+import { HOUR_VALUE_CENTS } from "./shells.mjs";
+
 export const PRIZES = [
   {
     name: "Steam gift card",

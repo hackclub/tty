@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { REVIEW_SCHEMA } from "./review-schema.mjs";
 import { formatShells } from "../src/lib/shells.mjs";
 import { openFulfilment } from "./sealed.mjs";
 import { rsvpStore } from "./rsvp-store.mjs";
@@ -260,7 +261,7 @@ class AppStore {
   async db() {
     const pool = await rsvpStore.db();
     this.ready ??= pool
-      .query(SCHEMA)
+      .query(`${SCHEMA}\n${REVIEW_SCHEMA}`)
       .then(() => {})
       .catch((err) => {
         this.ready = null;

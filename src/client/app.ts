@@ -17,6 +17,7 @@ type Project = {
   approvedHours: number;
   makerNote?: string;
   isUpdate?: boolean;
+  updates?: number;
   updateNote?: string;
   baselineHours?: number;
   usedAi?: boolean | null;
@@ -857,7 +858,9 @@ async function projectsPage() {
           ? active
             ? `Entered in ${name}. It only counts if you ship before ${date(active.endsAt)}.`
             : `Entered in ${name}, which has ended, so shipping it won't earn the multiplier.`
-          : `Entered in ${name}, but it shipped after the deadline, so no multiplier applies.`;
+          : project.isUpdate || (project.updates ?? 0) > 0
+            ? `Entered in ${name}. The multiplier applies to the first approval only.`
+            : `Entered in ${name}, but it shipped after the deadline, so no multiplier applies.`;
       info.append(h("p", { class: "challenge-line" }, text));
     }
     if (EDITABLE.includes(project.status) && typeof project.usedAi !== "boolean") info.append(h("p", { class: "review-line" }, "Edit it to say whether you used AI before you ship it."));

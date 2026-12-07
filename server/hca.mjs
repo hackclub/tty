@@ -1,4 +1,4 @@
-export const HCA = "https://auth.hackclub.com";
+export const HCA = (process.env.HCA_URL || "https://auth.hackclub.com").replace(/\/+$/, "");
 const DEFAULT_SCOPES = "openid profile email name slack_id verification_status basic_info birthdate address";
 const REQUIRED_SCOPES = ["openid", "slack_id"];
 
@@ -63,7 +63,7 @@ export async function hcaIdentity(accessToken) {
 
 export async function slackDisplayName(slackId) {
   try {
-    const res = await fetch(`https://cachet.dunkirk.sh/users/${encodeURIComponent(slackId)}`, {
+    const res = await fetch(`${(process.env.CACHET_URL || "https://cachet.dunkirk.sh").replace(/\/+$/, "")}/users/${encodeURIComponent(slackId)}`, {
       signal: AbortSignal.timeout(5_000),
     });
     if (!res.ok) return null;
