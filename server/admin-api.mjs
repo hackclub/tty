@@ -1,0 +1,400 @@
+import { sanitize } from "../src/lib/chat-shared.mjs";
+import { StoreError } from "./app-store.mjs";
+import { DASHBOARD_RANGES, RANGES, SIGNUP_FILTERS, SIGNUP_SORTS, analytics, dashboard, listSignups, referralOverview, referrerDetail, signupsCsv } from "./admin-insights.mjs";
+import { ORDER_STATUSES, PROJECT_STATUSES, QUEUE_TABS, adminStore } from "./admin-store.mjs";
+import { hackatimeStartDate } from "./hackatime.mjs";
+import { createRateLimiter, json, origin, send, sameOrigin } from "./http.mjs";
+import { IDENTITY_KEYS, identityFor, identityStatus } from "./identity-store.mjs";
+import { getRates, rateInfo, setRates } from "./rates.mjs";
+import { evidenceFlags, evidenceFor, fetchImage } from "./review-evidence.mjs";
+import { unifiedAdminRoutes } from "./unified.mjs";
+import { allows, grantRole, removeRole, roleFor, team } from "./roles.mjs";
+import { getSession } from "./session.mjs";
+import { isSlackId } from "./slack-invite.mjs";
+
+const MAX_BODY = 16 * 1024;
+const readLimit = createRateLimiter({ limit: 300, windowMs: 60_000 });
+const writeLimit = createRateLimiter({ limit: 60, windowMs: 60_000 });
+const evidenceLimit = createRateLimiter({ limit: 20, windowMs: 60_000 });
+const ASSET = /^\/admin\/assets\/[\w.-]+$/;
+const MIN_RATE = 1;
+const MAX_RATE = 50;
+const exportLimit = createRateLimiter({ limit: 10, windowMs: 60_000 });
+const imageLimit = createRateLimiter({ limit: 60, windowMs: 60_000 });
+
+async function gateRole(user, minRole) {
+  const role = await roleFor(user.slackId);
+  return allows(role, minRole) ? role : null;
+}
+
+class BadRequest extends StoreError {
+  constructor(message) {
+    super(400, message);
+  }
+}
+
+function readJson(req) {
+  return new Promise((resolve, reject) => {
+    if (!String(req.headers["content-type"] ?? "").startsWith("application/json")) return reject(new BadRequest("expected a JSON body"));
+    let size = 0;
+    const chunks = [];
+    req.on("data", (chunk) => {
+      size += chunk.length;
+      if (size > MAX_BODY) {
+        reject(new StoreError(413, "request body too large"));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      try {
+        const value = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+        if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error();
+        resolve(value);
+      } catch {
+        reject(new BadRequest("invalid JSON body"));
+      }
+    });
+    req.on("error", reject);
+  });
+}
+
+function note(value) {
+  if (typeof value !== "string") return "";
+  return value.slice(0, 4000).split(/\r?\n/).map(sanitize).join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+
+function idParam(url) {
+  const id = url.searchParams.get("id") ?? "";
+  if (!/^\d{1,18}$/.test(id)) throw new BadRequest("missing or invalid id");
+  return id;
+}
+
+function slackParam(url, name = "slackId") {
+  const id = url.searchParams.get(name) ?? "";
+  if (id.length > 32 || !isSlackId(id)) throw new BadRequest("missing or invalid slack id");
+  return id;
+}
+
+function oneOf(value, allowed) {
+  return allowed.includes(value) ? value : "";
+}
+
+function search(url) {
+  return sanitize(url.searchParams.get("q") ?? "").trim().slice(0, 100);
+}
+
+async function evidence(id, refresh) {
+  const project = await adminStore.projectForEvidence(id);
+  const found = await evidenceFor(project, { refresh });
+  return { evidence: found, flags: evidenceFlags(project, found, { eventStart: hackatimeStartDate() }) };
+}
+
+async function fulfilment(slackId) {
+  const [identity, status] = await Promise.all([identityFor(slackId), identityStatus(slackId)]);
+  if (!identity) return { identity: null, missing: status.missing };
+  const fields = Object.fromEntries(IDENTITY_KEYS.map((key) => [key, typeof identity[key] === "string" ? identity[key] : ""]));
+  return {
+    identity: { ...fields, verificationStatus: status.verificationStatus, yswsEligible: status.yswsEligible, updatedAt: identity.updatedAt ?? null },
+    complete: status.complete,
+    missing: status.missing,
+  };
+}
+
+function signupQuery(url) {
+  const filters = Object.fromEntries(Object.entries(SIGNUP_FILTERS).map(([name, options]) => [name, oneOf(url.searchParams.get(name) ?? "", Object.keys(options))]));
+  return {
+    q: search(url),
+    sort: oneOf(url.searchParams.get("sort") ?? "", Object.keys(SIGNUP_SORTS)) || "joined",
+    dir: url.searchParams.get("dir") === "asc" ? "asc" : "desc",
+    filters,
+    offset: offsetParam(url),
+  };
+}
+
+function offsetParam(url) {
+  const n = Number(url.searchParams.get("offset") ?? 0);
+  return Number.isInteger(n) && n >= 0 && n <= 1_000_000 ? n : 0;
+}
+
+function rateValue(value, label) {
+  const n = typeof value === "string" && value.trim() ? Number(value) : value;
+  if (typeof n !== "number" || !Number.isFinite(n) || n < MIN_RATE || n > MAX_RATE || Math.round(n * 100) / 100 !== n) {
+    throw new BadRequest(`${label} must be between ${MIN_RATE} and ${MAX_RATE}, with at most 2 decimals`);
+  }
+  return n;
+}
+
+function dateValue(value, label) {
+  const date = typeof value === "string" && value ? new Date(value) : null;
+  if (!date || Number.isNaN(date.getTime())) throw new BadRequest(`${label} must be a date and time`);
+  return date;
+}
+
+const ratesJson = (r) => ({
+  baseRate: r.baseRate,
+  promoRate: r.promoRate,
+  promoStartsAt: r.promoStartsAt ? new Date(r.promoStartsAt).toISOString() : null,
+  promoEndsAt: r.promoEndsAt ? new Date(r.promoEndsAt).toISOString() : null,
+  updatedAt: r.updatedAt ? new Date(r.updatedAt).toISOString() : null,
+});
+
+async function shopSettings() {
+  const [rates, info] = await Promise.all([getRates(), rateInfo()]);
+  return { rates: ratesJson(rates), current: info, limits: { min: MIN_RATE, max: MAX_RATE } };
+}
+
+async function saveShopSettings(admin, body) {
+  const baseRate = rateValue(body.baseRate, "the base rate");
+  const promo = body.promoRate === null || body.promoRate === "" || body.promoRate === undefined;
+  const changes = promo
+    ? { baseRate, promoRate: null, promoStartsAt: null, promoEndsAt: null }
+    : {
+        baseRate,
+        promoRate: rateValue(body.promoRate, "the promo rate"),
+        promoStartsAt: dateValue(body.promoStartsAt, "the promo start"),
+        promoEndsAt: dateValue(body.promoEndsAt, "the promo end"),
+      };
+  if (changes.promoEndsAt && changes.promoEndsAt <= changes.promoStartsAt) throw new BadRequest("the promo has to end after it starts");
+  const before = ratesJson(await getRates());
+  const after = ratesJson(await setRates(changes));
+  await adminStore.log(admin, "shop.rates", "shop:rates", null, { before, after });
+  return shopSettings();
+}
+
+function failure(res, err) {
+  if (err instanceof StoreError) return json(res, err.status, { error: err.message });
+  if (err?.name === "RateError" || (err?.status === 400 && err?.message)) return json(res, 400, { error: err.message });
+  if (/DATABASE_URL/.test(err?.message ?? "")) return json(res, 503, { error: "the database isn't set up on this server" });
+  console.error("admin api failed:", err);
+  return json(res, 500, { error: "something went wrong" });
+}
+
+function adminEndpoint(methods, minRole = "admin") {
+  return async (req, res, url) => {
+    const user = getSession(req);
+    if (!user) return json(res, 401, { error: "log in first" });
+    let role;
+    try {
+      role = await gateRole(user, minRole);
+    } catch (err) {
+      return failure(res, err);
+    }
+    if (!role) return json(res, 404, { error: "not found" });
+    const handler = methods[req.method];
+    if (!handler) return json(res, 405, { error: "method not allowed" });
+    if (req.method === "GET") {
+      if (!readLimit(user.slackId)) return json(res, 429, { error: "too many requests, slow down" }, { "retry-after": "60" });
+    } else {
+      if (!sameOrigin(req)) return json(res, 403, { error: "forbidden" });
+      if (!writeLimit(user.slackId)) return json(res, 429, { error: "too many changes, slow down" }, { "retry-after": "60" });
+    }
+    try {
+      return json(res, 200, await handler({ slackId: user.slackId, name: user.name, role }, req, url));
+    } catch (err) {
+      return failure(res, err);
+    }
+  };
+}
+
+function reviewerEndpoint(methods) {
+  return adminEndpoint(methods, "reviewer");
+}
+
+function adminGate(handler, limiter, minRole = "admin") {
+  return async (req, res, url) => {
+    const user = getSession(req);
+    if (!user) return json(res, 401, { error: "log in first" });
+    let role;
+    try {
+      role = await gateRole(user, minRole);
+    } catch (err) {
+      return failure(res, err);
+    }
+    if (!role) return json(res, 404, { error: "not found" });
+    if (!(limiter ?? (req.method === "GET" ? readLimit : writeLimit))(user.slackId)) return json(res, 429, { error: "too many requests, slow down" }, { "retry-after": "60" });
+    return handler(req, res, url, user);
+  };
+}
+
+const unifiedRoutes = Object.fromEntries(
+  Object.entries(unifiedAdminRoutes({ requireAdmin: async (req) => { const user = getSession(req); return user && (await gateRole(user, "admin")) ? user : null; } })).map(([path, handler]) => [path, adminGate(handler)]),
+);
+
+const screenshot = adminGate(async (req, res, url) => {
+  if (req.method !== "GET") return json(res, 405, { error: "method not allowed" });
+  try {
+    const project = await adminStore.projectForEvidence(idParam(url));
+    if (!project.screenshotUrl) return json(res, 404, { error: "no screenshot" });
+    const image = await fetchImage(project.screenshotUrl);
+    if (image.error) return json(res, 422, { error: image.error });
+    return send(res, 200, image.body, {
+      "content-type": image.type,
+      "content-disposition": "inline",
+      "cache-control": "private, max-age=300",
+      "content-security-policy": "default-src 'none'; sandbox",
+    });
+  } catch (err) {
+    return failure(res, err);
+  }
+}, imageLimit, "reviewer");
+
+function adminCsv(handler) {
+  return async (req, res, url) => {
+    const user = getSession(req);
+    if (!user) return json(res, 401, { error: "log in first" });
+    let role;
+    try {
+      role = await gateRole(user, "admin");
+    } catch (err) {
+      return failure(res, err);
+    }
+    if (!role) return json(res, 404, { error: "not found" });
+    if (req.method !== "GET") return json(res, 405, { error: "method not allowed" });
+    if (!exportLimit(user.slackId)) return json(res, 429, { error: "too many exports, wait a minute" }, { "retry-after": "60" });
+    try {
+      const { filename, body } = await handler({ slackId: user.slackId, name: user.name }, url);
+      return send(res, 200, body, {
+        "content-type": "text/csv; charset=utf-8",
+        "content-disposition": `attachment; filename="${filename}"`,
+        "cache-control": "no-store",
+      });
+    } catch (err) {
+      return failure(res, err);
+    }
+  };
+}
+
+export const adminRoutes = {
+  ...unifiedRoutes,
+  "/api/admin/review/screenshot": screenshot,
+  "/api/admin/me": adminEndpoint(
+    {
+      GET: async (admin) => {
+        const badges = await adminStore.badges();
+        return { admin, role: admin.role, badges: admin.role === "admin" ? badges : { ...badges, orders: 0 } };
+      },
+    },
+    "reviewer",
+  ),
+  "/api/admin/team": adminEndpoint({
+    GET: () => team(),
+    POST: async (admin, req) => grantRole(admin, await readJson(req)),
+  }),
+  "/api/admin/team/remove": adminEndpoint({
+    POST: async (admin, req) => removeRole(admin, await readJson(req)),
+  }),
+  "/api/admin/overview": adminEndpoint({
+    GET: (_admin, _req, url) => dashboard(oneOf(url.searchParams.get("range") ?? "", Object.keys(DASHBOARD_RANGES)) || "7d"),
+  }),
+  "/api/admin/analytics": adminEndpoint({
+    GET: (_admin, _req, url) => analytics(oneOf(url.searchParams.get("range") ?? "", Object.keys(RANGES)) || "30d"),
+  }),
+  "/api/admin/signups": adminEndpoint({
+    GET: (_admin, _req, url) => listSignups(signupQuery(url)),
+  }),
+  "/api/admin/signups.csv": adminCsv(async (admin, url) => ({
+    filename: `tty_signups_${new Date().toISOString().slice(0, 10)}.csv`,
+    body: await signupsCsv(admin, signupQuery(url)),
+  })),
+  "/api/admin/shop-settings": adminEndpoint({
+    GET: () => shopSettings(),
+    POST: async (admin, req) => saveShopSettings(admin, await readJson(req)),
+  }),
+  "/api/admin/projects": adminEndpoint({
+    GET: (_admin, _req, url) => adminStore.listProjects({ status: oneOf(url.searchParams.get("status"), PROJECT_STATUSES), q: search(url), offset: url.searchParams.get("offset") }),
+  }),
+  "/api/admin/reviews": reviewerEndpoint({
+    GET: (admin, _req, url) =>
+      adminStore.reviewQueue(admin.slackId, {
+        tab: QUEUE_TABS.includes(url.searchParams.get("tab") ?? "") ? url.searchParams.get("tab") : "t1",
+        q: search(url),
+        flagged: url.searchParams.get("flagged") === "1",
+        unclaimed: url.searchParams.get("unclaimed") === "1",
+        dm: url.searchParams.get("dm") === "failed" ? "failed" : "",
+        offset: offsetParam(url),
+      }),
+  }),
+  "/api/admin/review/claim-next": reviewerEndpoint({
+    POST: async (admin, req) => {
+      const body = await readJson(req);
+      return adminStore.claimNext(admin, body.stage);
+    },
+  }),
+  "/api/admin/review": reviewerEndpoint({
+    GET: (admin, _req, url) => adminStore.reviewDetail(admin.slackId, idParam(url)),
+  }),
+  "/api/admin/review/evidence": reviewerEndpoint({
+    GET: (_admin, _req, url) => evidence(idParam(url), false),
+    POST: (admin, _req, url) => {
+      if (!evidenceLimit(admin.slackId)) throw new StoreError(429, "too many refreshes, wait a minute");
+      return evidence(idParam(url), true);
+    },
+  }),
+  "/api/admin/review/claim": reviewerEndpoint({
+    POST: async (admin, req, url) => {
+      const body = await readJson(req);
+      return adminStore.claim(admin, idParam(url), { takeover: body.takeover === true, release: body.release === true });
+    },
+  }),
+  "/api/admin/review/decision": reviewerEndpoint({
+    POST: async (admin, req, url) => {
+      const body = await readJson(req);
+      for (const key of ["noteToMaker", "internalNote", "hackatimeRanges", "technicalNotes", "justification", "deflationReason", "duplicateJustification", "ageJustification", "additionalJustification"]) {
+        body[key] = note(body[key]);
+      }
+      return adminStore.decide(admin, idParam(url), body, { appUrl: process.env.APP_URL || origin(req) });
+    },
+  }),
+  "/api/admin/orders": adminEndpoint({
+    GET: (_admin, _req, url) =>
+      url.searchParams.has("id")
+        ? adminStore.orderDetail(idParam(url)).then(async (detail) => ({ ...detail, fulfilment: await fulfilment(detail.user.slackId) }))
+        : adminStore.listOrders({ status: oneOf(url.searchParams.get("status"), ORDER_STATUSES), q: search(url), offset: url.searchParams.get("offset") }),
+  }),
+  "/api/admin/orders/decide": adminEndpoint({
+    POST: async (admin, req, url) => {
+      const body = await readJson(req);
+      return adminStore.decideOrder(admin, idParam(url), String(body.action ?? ""), { note: note(body.note) });
+    },
+  }),
+  "/api/admin/users": adminEndpoint({
+    GET: (_admin, _req, url) =>
+      url.searchParams.has("slackId")
+        ? adminStore.userDetail(slackParam(url)).then(async (detail) => ({ ...detail, fulfilment: await fulfilment(detail.user.slackId) }))
+        : adminStore.listUsers({ q: search(url), sort: url.searchParams.get("sort") ?? "", offset: url.searchParams.get("offset") }),
+  }),
+  "/api/admin/referrals": adminEndpoint({
+    GET: (_admin, _req, url) =>
+      url.searchParams.has("referrer")
+        ? referrerDetail(slackParam(url, "referrer"))
+        : referralOverview({ flagged: url.searchParams.get("flagged") === "1", q: search(url), offset: offsetParam(url) }),
+  }),
+  "/api/admin/activity": adminEndpoint({
+    GET: (_admin, _req, url) => {
+      const target = url.searchParams.get("target") ?? "";
+      return adminStore.activity({ offset: url.searchParams.get("offset"), target: /^(project|order):\d{1,18}$/.test(target) ? target : "" });
+    },
+  }),
+};
+
+export function isAdminPage(pathname) {
+  return pathname === "/admin" || pathname.startsWith("/admin/");
+}
+
+export async function adminPage(req, res, url, serveStatic) {
+  const plain = { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" };
+  if (req.method !== "GET" && req.method !== "HEAD") return send(res, 405, "method not allowed\n", plain);
+  const asset = ASSET.test(url.pathname);
+  const user = getSession(req);
+  if (!user) {
+    if (asset) return send(res, 404, "not found\n", plain);
+    const next = /^\/admin(\/[\w-]+)*\/?$/.test(url.pathname) ? url.pathname.replace(/\/$/, "") : "/admin";
+    return send(res, 302, "", { location: `/api/auth/login?next=${next}`, "cache-control": "no-store" });
+  }
+  if (!(await gateRole(user, "reviewer"))) return send(res, 404, "not found\n", plain);
+  if (!readLimit(user.slackId)) return send(res, 429, "too many requests\n", { ...plain, "retry-after": "60" });
+  return serveStatic(req, res, asset ? url.pathname : "/admin/index.html");
+}

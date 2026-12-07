@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS unified_pushes (
   updated_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS unified_pushes_due ON unified_pushes (status, next_attempt_at);
+ALTER TABLE unified_pushes ADD COLUMN IF NOT EXISTS record_key text;
 `;
 
 const STALE_CLAIM = "10 minutes";
@@ -119,7 +120,26 @@ class UnifiedStore {
       [dryRun],
     );
     const row = rows[0];
-    return row ? { projectId: String(row.project_id), attempts: row.attempts, recordId: row.airtable_record_id, claimedAt: row.claimed_at } : null;
+    return row ? { projectId: String(row.project_id), attempts: row.attempts, recordId: row.airtable_record_id, recordKey: row.record_key, claimedAt: row.claimed_at } : null;
+  }
+
+  async setRecordKey(claim, recordKey) {
+    const { rows } = await (await this.db()).query(
+      `UPDATE unified_pushes SET record_key = coalesce(record_key, $3), updated_at = now()
+       WHERE project_id = $1 AND status = 'sending' AND claimed_at = $2
+       RETURNING record_key`,
+      [claim.projectId, claim.claimedAt, recordKey],
+    );
+    if (!rows[0]?.record_key) throw new Error("lost the claim before the record key was stored");
+    return rows[0].record_key;
+  }
+
+  async recordHeldElsewhere(projectId, recordId) {
+    const { rows } = await (await this.db()).query(
+      "SELECT 1 FROM unified_pushes WHERE airtable_record_id = $2 AND project_id <> $1 LIMIT 1",
+      [projectId, recordId],
+    );
+    return rows.length > 0;
   }
 
   async setRecordId(claim, recordId) {

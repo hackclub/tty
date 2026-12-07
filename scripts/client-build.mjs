@@ -17,6 +17,7 @@ import { buildTuiWat } from "./tui-build.mjs";
 import { createGuideRenderer, renderShop } from "./guide-pages.mjs";
 import { renderLanding } from "./landing-page.mjs";
 import { renderAppPages } from "./app-pages.mjs";
+import { buildAdmin } from "./admin-build.mjs";
 import { llmsTxt, robotsTxt, shopCatalogJson, sitemapXml } from "./agent-files.mjs";
 import { PRIZES, prizeCatalog } from "../src/lib/prizes.mjs";
 import { assertNoSymlinks, assertRegularFile, readRegularFile } from "./safe-fs.mjs";
@@ -427,6 +428,7 @@ export async function buildClient() {
     html(art, cols, ghosttyChunk, iconVersion, appVersion),
   );
   await writeSitePages({ origin, iconVersion, guides, shopScript, appPagesScript });
+  await buildAdmin({ distDir, iconVersion });
 
   for (const rel of await walk(distDir)) {
     if (/\.(br|gz)$/.test(rel) || !/\.(html|js|css|wasm|svg|txt|json|xml)$/.test(rel))

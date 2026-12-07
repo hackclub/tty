@@ -49,3 +49,17 @@ next-env.d.ts
 
 # local agent planning state
 /.planning/
+
+# local agent and editor config
+/.claude/
+/.mcp.json
+/.cursor/
+/.vscode/
+/.idea/
+*.swp
+
+# local design sources and data exports
+/design/
+*.dump
+*.sql.gz
+*.csv

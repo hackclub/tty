@@ -10,24 +10,28 @@ import { buildClient } from "./scripts/client-build.mjs";
 import { authPage, authPageHeaders } from "./server/auth-page.mjs";
 import { baseUrl, clientIp, createRateLimiter, html, json, origin, parseCookies, sameOrigin, send, serializeCookie, withSecurityHeaders } from "./server/http.mjs";
 import { HCA, SCOPES, STATE_COOKIE, exchangeCode, hcaConfig, redirectUri, slackDisplayName, userInfo } from "./server/hca.mjs";
-import { clearSession, getSession, isBanned, setSession } from "./server/session.mjs";
+import { clearSession, getSession, isBanned, isLocalRequest, setSession } from "./server/session.mjs";
 import { inviteToChannel, isSlackId, slackConfig } from "./server/slack-invite.mjs";
 import { rsvpStore } from "./server/rsvp-store.mjs";
 import { appStore, REFERRAL_CODE } from "./server/app-store.mjs";
 import { MOVED_PAGES, appRoutes, isAccountPage } from "./server/app-api.mjs";
+import { adminPage, adminRoutes, isAdminPage } from "./server/admin-api.mjs";
 import { refreshIdentity } from "./server/identity-store.mjs";
 import { startUnifiedWorker } from "./server/unified.mjs";
+import { checkHackatimeStartDate } from "./server/hackatime.mjs";
 import { sanitize } from "./src/lib/chat-shared.mjs";
 
 const dist = fileURLToPath(new URL("./dist/", import.meta.url));
 const port = Number(process.env.PORT ?? 3000);
 const dev = process.env.NODE_ENV !== "production";
+const host = process.env.HOST || (dev ? "127.0.0.1" : undefined);
 const secure = process.env.NODE_ENV === "production";
 const MAX_NAME = 32;
 const authLimit = createRateLimiter({ limit: 20, windowMs: 60_000 });
 const LEGACY_SUBMIT = "/submit";
 
 if (!dev && !process.env.APP_URL) throw new Error("APP_URL must be set in production");
+checkHackatimeStartDate();
 
 if (dev || !existsSync(path.join(dist, "terminal.html"))) await buildClient();
 
@@ -114,7 +118,8 @@ async function serveStatic(req, res, pathname) {
   if (!filePath) return send(res, 404, "not found\n", { "content-type": "text/plain" });
   const stat = statSync(filePath);
   if (dev && filePath.endsWith(".html")) {
-    const body = readFileSync(filePath, "utf8").replace("</body>", `${RELOAD_TAG}\n</body>`);
+    const markup = readFileSync(filePath, "utf8");
+    const body = isLocalRequest(req) ? markup.replace("</body>", `${RELOAD_TAG}\n</body>`) : markup;
     return send(res, 200, req.method === "HEAD" ? "" : body, { "content-type": TYPES[".html"], "cache-control": "no-store" });
   }
 
@@ -326,11 +331,13 @@ const routes = {
   "/api/auth/me": (req, res) => (req.method === "GET" ? me(req, res) : json(res, 405, { error: "method not allowed" })),
   "/api/auth/logout": (req, res) => (req.method === "POST" ? logout(req, res) : json(res, 405, { error: "method not allowed" })),
   ...appRoutes,
+  ...adminRoutes,
 };
 
 if (dev) {
-  routes["/__reload"] = reloadStream;
-  routes["/__reload.js"] = (req, res) => send(res, 200, RELOAD_CLIENT, { "content-type": TYPES[".js"], "cache-control": "no-store" });
+  const localOnly = (handler) => (req, res, url) => (isLocalRequest(req) ? handler(req, res, url) : json(res, 404, { error: "not found" }));
+  routes["/__reload"] = localOnly(reloadStream);
+  routes["/__reload.js"] = localOnly((req, res) => send(res, 200, RELOAD_CLIENT, { "content-type": TYPES[".js"], "cache-control": "no-store" }));
 }
 
 const server = createServer((req, res) => {
@@ -350,6 +357,13 @@ const server = createServer((req, res) => {
       else res.destroy();
     });
     if (url.pathname.startsWith("/api/")) return json(res, 404, { error: "not found" });
+    if (isAdminPage(url.pathname)) {
+      return void Promise.resolve(adminPage(req, res, url, serveStatic)).catch((err) => {
+        console.error("admin page failed:", err);
+        if (!res.headersSent) send(res, 500, "internal server error\n", { "content-type": "text/plain" });
+        else res.destroy();
+      });
+    }
     if (req.method === "GET" && url.pathname === "/" && url.searchParams.has("ref")) return void captureReferral(res, url);
     const pagePathname = pagePath(url.pathname);
     const moved = MOVED_PAGES.get(pagePathname);
@@ -417,4 +431,4 @@ if (dev) {
 }
 
 startUnifiedWorker();
-server.listen(port, () => console.log(`> ready on http://localhost:${port} (${dev ? "dev" : "production"})`));
+server.listen(port, host, () => console.log(`> ready on http://localhost:${port} (${dev ? "dev" : "production"}, listening on ${host ?? "all interfaces"})`));

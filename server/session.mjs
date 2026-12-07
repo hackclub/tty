@@ -19,18 +19,42 @@ export function isBanned(slackId) {
     .includes(slackId);
 }
 
+const LOOPBACK = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
+const LOCAL_HOST = /^(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?$/i;
+
+export const isLoopbackAddress = (address) => LOOPBACK.has(String(address ?? ""));
+
+export const devMode = () => (process.env.NODE_ENV ?? "") === "" || process.env.NODE_ENV === "development";
+
+export function isLocalRequest(req) {
+  const socket = req.socket;
+  if (!socket || !isLoopbackAddress(socket.remoteAddress) || !isLoopbackAddress(socket.localAddress)) return false;
+  if (!isLoopbackAddress(socket.server?.address?.()?.address)) return false;
+  if (!LOCAL_HOST.test(String(req.headers.host ?? ""))) return false;
+  if (req.headers["x-forwarded-for"] !== undefined || req.headers.forwarded !== undefined || req.headers["x-real-ip"] !== undefined) return false;
+  const origin = req.headers.origin;
+  if (origin !== undefined) {
+    try {
+      if (!LOCAL_HOST.test(new URL(origin).host)) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
 function devUserFromEnv() {
   const raw = (process.env.DEV_USER ?? "").trim();
   if (!raw) return null;
-  if (process.env.NODE_ENV === "production") {
-    console.warn("DEV_USER is set but ignored because NODE_ENV is production");
+  if (!devMode()) {
+    console.warn(`DEV_USER is set but ignored because NODE_ENV is ${process.env.NODE_ENV}`);
     return null;
   }
   const split = raw.indexOf(":");
   const prefix = split > 0 ? raw.slice(0, split) : "";
   const [slackId, rawName] = isSlackId(prefix) ? [prefix, raw.slice(split + 1)] : ["UDEVUSER", raw];
   const name = sanitize(rawName).slice(0, 32) || slackId;
-  console.log(`DEV_USER is active: requests without a session act as ${name} (${slackId}). never set it in production`);
+  console.log(`DEV_USER is active for loopback requests to localhost only: they act as ${name} (${slackId}). never set it in production`);
   return { sub: `dev:${slackId}`, slackId, name };
 }
 
@@ -45,13 +69,13 @@ export function sessionFromToken(token) {
   return user && !isBanned(user.slackId) ? user : null;
 }
 
-function devSession() {
-  if (!devUser || isBanned(devUser.slackId)) return null;
+function devSession(req) {
+  if (!devUser || isBanned(devUser.slackId) || !devMode() || !isLocalRequest(req)) return null;
   return { ...devUser, exp: Math.floor(Date.now() / 1000) + SESSION_MAX_AGE_S, dev: true };
 }
 
 export function getSession(req) {
-  return sessionFromToken(parseCookies(req.headers.cookie).get(SESSION_COOKIE)) ?? devSession();
+  return sessionFromToken(parseCookies(req.headers.cookie).get(SESSION_COOKIE)) ?? devSession(req);
 }
 
 export function setSession(headers, user) {

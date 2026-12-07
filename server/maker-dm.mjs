@@ -1,0 +1,60 @@
+import { isSlackId } from "./slack-invite.mjs";
+
+const TIMEOUT_MS = 5000;
+const MAX_DETAIL = 200;
+
+const apiBase = () => (process.env.SLACK_API_URL || "https://slack.com/api").replace(/\/+$/, "");
+const escape = (value) => String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const quote = (value) =>
+  escape(value)
+    .split("\n")
+    .map((line) => `> ${line}`)
+    .join("\n");
+const clip = (value) => String(value).replace(/[^\w .:,()/-]/g, "").slice(0, MAX_DETAIL);
+
+async function call(method, token, body) {
+  const res = await fetch(`${apiBase()}/${method}`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json; charset=utf-8" },
+    body: JSON.stringify(body),
+    redirect: "error",
+    signal: AbortSignal.timeout(TIMEOUT_MS),
+  });
+  const data = await res.json().catch(() => null);
+  return data && typeof data === "object" ? data : { ok: false, error: `http_${res.status}` };
+}
+
+const slackError = (method, data) => clip(`${method}: ${data.error ?? "error"}${data.needed ? ` (needs ${data.needed})` : ""}`);
+
+export async function sendMakerDm(slackId, text) {
+  const token = process.env.SLACK_BOT_TOKEN;
+  if (!token) return { status: "skipped", detail: "SLACK_BOT_TOKEN is not set" };
+  if (!isSlackId(slackId)) return { status: "skipped", detail: "not a Slack user ID" };
+  if (slackId.startsWith("UFAKE")) return { status: "skipped", detail: "seeded test account" };
+  try {
+    const opened = await call("conversations.open", token, { users: slackId });
+    const channel = opened.ok ? opened.channel?.id : null;
+    if (typeof channel !== "string") return { status: "failed", detail: slackError("conversations.open", opened) };
+    const posted = await call("chat.postMessage", token, { channel, text, unfurl_links: false, unfurl_media: false });
+    if (!posted.ok) return { status: "failed", detail: slackError("chat.postMessage", posted) };
+    return { status: "sent", detail: "" };
+  } catch (err) {
+    return { status: "failed", detail: err?.name === "TimeoutError" ? "Slack took too long to answer" : "couldn't reach Slack" };
+  }
+}
+
+export const NOTIFY = new Set(["t1:changes", "t1:rejected", "t2:approved", "t2:changes", "t2:rejected"]);
+
+export function reviewMessage({ decision, project, approvedHours, note, appUrl }) {
+  const name = `"${escape(project)}"`;
+  const link = `${appUrl.replace(/\/+$/, "")}/me/projects`;
+  const lines =
+    decision === "approved"
+      ? [`Your tty project ${name} was approved for ${approvedHours} hours. They're added to your balance.`]
+      : decision === "changes"
+        ? [`A reviewer asked for changes to your tty project ${name} before it can be approved.`]
+        : [`Your tty project ${name} was rejected. Rejected projects can't be shipped again.`];
+  if (note) lines.push("", "Note from the reviewer:", quote(note));
+  lines.push("", decision === "changes" ? `Update it and ship it again: ${link}` : `Your projects: ${link}`);
+  return lines.join("\n");
+}

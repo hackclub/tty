@@ -33,7 +33,29 @@ export const hackatimeConfigured = () => Boolean(clientId() && clientSecret());
 
 export function hackatimeStartDate() {
   const date = (process.env.EVENT_START_DATE || process.env.FERRY_EVENT_START_DATE || "").trim();
-  return /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : null;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
+  const parsed = new Date(`${date}T00:00:00Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === date ? date : null;
+}
+
+const START_DATE_MISSING = "EVENT_START_DATE is unset or not a valid YYYY-MM-DD date";
+let warnedStartDate = false;
+
+export function checkHackatimeStartDate() {
+  const since = hackatimeStartDate();
+  if (since || !hackatimeConfigured()) return since;
+  if (process.env.NODE_ENV === "production") throw new Error(`${START_DATE_MISSING}; set it before starting with Hackatime configured`);
+  if (!warnedStartDate) console.warn(`${START_DATE_MISSING}, so Hackatime hours count from the start of time (development only)`);
+  warnedStartDate = true;
+  return null;
+}
+
+function eventStart() {
+  try {
+    return checkHackatimeStartDate();
+  } catch {
+    throw new HackatimeError(503, "not_configured", "EVENT_START_DATE isn't set on this server, so Hackatime hours can't be counted");
+  }
 }
 
 const unavailable = (message) => new HackatimeError(502, "unavailable", message);
@@ -206,7 +228,7 @@ export async function hackatimeConnected(slackId) {
 
 export async function hackatimeProjects(slackId) {
   if (!hackatimeConfigured()) throw notConfigured();
-  const since = hackatimeStartDate();
+  const since = eventStart();
   const projects = await cached(`${slackId}|list|${since}`, () => withToken(slackId, (token) => fetchProjects(token, since)));
   if (!projects) throw notConnected();
   return { projects: projects.filter((project) => !since || project.seconds > 0).slice(0, MAX_PROJECTS), since };
@@ -214,7 +236,7 @@ export async function hackatimeProjects(slackId) {
 
 export async function hackatimeHours(slackId, names) {
   if (!hackatimeConfigured()) throw notConfigured();
-  const since = hackatimeStartDate();
+  const since = eventStart();
   const wanted = [...new Set((Array.isArray(names) ? names : []).filter((name) => typeof name === "string" && name && !name.includes(",")))].slice(0, MAX_LOOKUP_NAMES);
   const found = await cached(`${slackId}|hours|${since}|${wanted.join(",")}`, () =>
     withToken(slackId, async (token) => (wanted.length ? fetchProjects(token, since, wanted) : [])),
@@ -227,7 +249,7 @@ export async function hackatimeHours(slackId, names) {
 
 export async function hackatimeProjectRanges(slackId, names) {
   if (!hackatimeConfigured()) throw notConfigured();
-  const since = hackatimeStartDate();
+  const since = eventStart();
   const wanted = [...new Set((Array.isArray(names) ? names : []).filter((name) => typeof name === "string" && name && !name.includes(",")))].slice(0, MAX_LOOKUP_NAMES);
   const body = await withToken(slackId, (token) => call("/api/v1/users/my/projects/details", { token, params: { start_date: since, projects: wanted.join(",") } }));
   if (!body) throw notConnected();

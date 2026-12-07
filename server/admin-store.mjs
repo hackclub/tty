@@ -1,0 +1,943 @@
+import { ACTIVE_REFERRAL_HOURS, appStore, StoreError } from "./app-store.mjs";
+import { hackatimeStartDate } from "./hackatime.mjs";
+import { hackatimeStore } from "./hackatime-store.mjs";
+import { identityStore } from "./identity-store.mjs";
+import { NOTIFY, reviewMessage, sendMakerDm } from "./maker-dm.mjs";
+import { formatShells } from "../src/lib/shells.mjs";
+import { REVIEW_SCHEMA } from "./review-schema.mjs";
+import { cachedEvidence, evidenceFlags, normaliseRepoUrl } from "./review-evidence.mjs";
+import { cancelUnifiedPush, enqueueUnifiedPush, kickUnifiedWorker, screenshotUrlProblem, unifiedPushFor } from "./unified.mjs";
+
+const SCHEMA = `${REVIEW_SCHEMA}
+CREATE TABLE IF NOT EXISTS admin_log (
+  id bigserial PRIMARY KEY,
+  actor_slack_id text NOT NULL,
+  actor_name text NOT NULL,
+  action text NOT NULL,
+  target text NOT NULL,
+  user_slack_id text,
+  details jsonb NOT NULL DEFAULT '{}',
+  at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS admin_log_at ON admin_log (at DESC);
+CREATE INDEX IF NOT EXISTS admin_log_user ON admin_log (user_slack_id, at DESC);
+CREATE INDEX IF NOT EXISTS admin_log_target ON admin_log (target, at DESC);
+CREATE INDEX IF NOT EXISTS rsvps_at ON rsvps (at);
+CREATE INDEX IF NOT EXISTS orders_status_created ON orders (status, created_at);
+CREATE INDEX IF NOT EXISTS projects_submitted ON projects (submitted_at);
+CREATE INDEX IF NOT EXISTS project_reviews_created ON project_reviews (created_at);
+CREATE INDEX IF NOT EXISTS project_reviews_dm_failed ON project_reviews (created_at) WHERE dm_status = 'failed';
+`;
+
+export const PAGE_SIZE = 50;
+export const PROJECT_STATUSES = ["building", "submitted", "changes", "approved", "rejected"];
+export const ORDER_STATUSES = ["pending", "fulfilled", "cancelled", "rejected"];
+export const CHECKLIST_SIZE = 14;
+export const CLAIM_MINUTES = 30;
+export const MAX_HOURS = 1000;
+const QUEUE_SCAN = 2000;
+
+const ORDER_ACTIONS = {
+  fulfil: { from: ["pending"], to: "fulfilled" },
+  reject: { from: ["pending", "fulfilled"], to: "rejected" },
+  reopen: { from: ["fulfilled", "rejected", "cancelled"], to: "pending" },
+};
+
+const SPENDING = new Set(["pending", "fulfilled"]);
+export const SAME_REVIEWER_BOTH_STAGES = true;
+export const QUEUE_TABS = ["t1", "t2", "changes", "approved", "rejected", "all"];
+
+const QUEUE_FILTERS = {
+  t1: "p.status = 'submitted' AND coalesce(p.review_stage, 't1') = 't1'",
+  t2: "p.status = 'submitted' AND p.review_stage = 't2'",
+  changes: "p.status = 'changes'",
+  approved: "p.status = 'approved'",
+  rejected: "p.status = 'rejected'",
+  all: "p.status <> 'building'",
+};
+
+const STAGE_DECISIONS = {
+  t1: ["approved", "changes", "rejected"],
+  t2: ["approved", "returned", "changes", "rejected"],
+  approved: ["reverted"],
+};
+
+const TRANSITIONS = {
+  "t1:approved": { status: "submitted", stage: "t2" },
+  "t1:changes": { status: "changes", stage: null },
+  "t1:rejected": { status: "rejected", stage: null },
+  "t2:approved": { status: "approved", stage: null },
+  "t2:returned": { status: "submitted", stage: "t1" },
+  "t2:changes": { status: "changes", stage: null },
+  "t2:rejected": { status: "rejected", stage: null },
+  "approved:reverted": { status: "submitted", stage: "t2" },
+};
+const CLAIM_MS = CLAIM_MINUTES * 60_000;
+
+const hours = (value) => Math.round(Number(value) * 100) / 100;
+const iso = (value) => (value ? value.toISOString() : null);
+const like = (q) => `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+const isSeeded = (slackId) => /^UFAKE/.test(slackId ?? "");
+const toUser = (slackId, name) => ({ slackId, name: name ?? null });
+
+const PROJECT_SELECT = `SELECT p.*, s.name AS user_name, rv.name AS reviewer_name, cl.name AS claimer_name
+  FROM projects p
+  LEFT JOIN rsvps s ON s.slack_id = p.slack_id
+  LEFT JOIN rsvps rv ON rv.slack_id = p.reviewer_slack_id
+  LEFT JOIN rsvps cl ON cl.slack_id = p.review_claimed_by`;
+
+function claimOf(r) {
+  if (!r.review_claimed_by) return null;
+  const at = r.review_claimed_at;
+  return { ...toUser(r.review_claimed_by, r.claimer_name), at: iso(at), active: Boolean(at) && Date.now() - at.getTime() < CLAIM_MS };
+}
+
+const toProject = (r) => ({
+  id: String(r.id),
+  name: r.name,
+  description: r.description,
+  codeUrl: r.code_url,
+  demoUrl: r.demo_url,
+  hackatimeProjects: r.hackatime_projects,
+  status: r.status,
+  reviewStage: r.status === "submitted" ? r.review_stage ?? "t1" : null,
+  approvedHours: hours(r.approved_hours),
+  trackedHours: r.tracked_hours === null || r.tracked_hours === undefined ? null : hours(r.tracked_hours),
+  usedAi: typeof r.used_ai === "boolean" ? r.used_ai : null,
+  screenshotUrl: r.screenshot_url ?? "",
+  aiUsage: r.ai_usage ?? "",
+  makerNote: r.maker_note ?? "",
+  submittedAt: iso(r.submitted_at),
+  reviewedAt: iso(r.reviewed_at),
+  reviewer: r.reviewer_slack_id ? toUser(r.reviewer_slack_id, r.reviewer_name) : null,
+  claim: claimOf(r),
+  createdAt: iso(r.created_at),
+  updatedAt: iso(r.updated_at),
+  user: toUser(r.slack_id, r.user_name),
+});
+
+const toOrder = (r) => ({
+  id: String(r.id),
+  prize: r.prize,
+  prizeName: r.prize_name,
+  quantity: r.quantity,
+  shells: hours(r.hours),
+  rate: r.rate === null || r.rate === undefined ? null : Number(r.rate),
+  valueCents: r.value_cents ?? null,
+  status: r.status,
+  createdAt: iso(r.created_at),
+  user: toUser(r.slack_id, r.user_name),
+});
+
+const toLog = (r) => ({
+  id: String(r.id),
+  actor: toUser(r.actor_slack_id, r.actor_name),
+  action: r.action,
+  target: r.target,
+  user: r.user_slack_id ? toUser(r.user_slack_id, r.user_name) : null,
+  details: r.details ?? {},
+  at: iso(r.at),
+});
+
+const toReview = (r) => ({
+  id: String(r.id),
+  stage: r.stage,
+  decision: r.decision,
+  reviewer: toUser(r.reviewer_slack_id, r.reviewer_name),
+  trackedHours: r.tracked_hours === null ? null : hours(r.tracked_hours),
+  approvedHours: r.approved_hours === null ? null : hours(r.approved_hours),
+  checklist: r.checklist ?? {},
+  hackatimeRanges: r.hackatime_ranges,
+  hackatimeUserId: r.hackatime_user_id,
+  queuedSince: iso(r.queued_since),
+  technicalNotes: r.technical_notes,
+  justification: r.justification,
+  deflationReason: r.deflation_reason,
+  duplicateJustification: r.duplicate_justification,
+  ageJustification: r.age_justification,
+  additionalJustification: r.additional_justification,
+  noteToMaker: r.note_to_maker,
+  internalNote: r.internal_note,
+  snapshot: r.snapshot ?? {},
+  dm: r.dm_status ? { status: r.dm_status, detail: r.dm_detail } : null,
+  createdAt: iso(r.created_at),
+});
+
+async function balanceWith(client, slackId) {
+  const { rows } = await client.query(
+    `SELECT
+      (SELECT coalesce(sum(approved_hours), 0) FROM projects WHERE slack_id = $1 AND status = 'approved') AS approved,
+      (SELECT coalesce(sum(hours), 0) FROM orders WHERE slack_id = $1 AND status IN ('pending', 'fulfilled')) AS spent`,
+    [slackId],
+  );
+  const approved = hours(rows[0].approved);
+  const spent = hours(rows[0].spent);
+  return { approved, spent, available: hours(approved - spent) };
+}
+
+async function unifiedStep(client, step) {
+  await client.query("SAVEPOINT unified_step");
+  const done = await step();
+  await client.query(done ? "RELEASE SAVEPOINT unified_step" : "ROLLBACK TO SAVEPOINT unified_step");
+}
+
+const withoutPayload = (push) => {
+  if (!push) return null;
+  const { payload, ...rest } = push;
+  return rest;
+};
+
+async function notifyMaker(db, review, message) {
+  let dm;
+  try {
+    dm = await sendMakerDm(review.slackId, message);
+  } catch {
+    dm = { status: "failed", detail: "couldn't send the DM" };
+  }
+  if (dm.status === "failed") console.warn(`review DM for project ${review.projectId} failed: ${dm.detail}`);
+  try {
+    await db.query("UPDATE project_reviews SET dm_status = $2, dm_detail = $3 WHERE id = $1", [review.reviewId, dm.status, dm.detail]);
+  } catch (err) {
+    console.error("couldn't record the review DM result:", err?.message ?? err);
+  }
+  return dm;
+}
+
+async function lockBalance(client, slackId) {
+  await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`tty-orders:${slackId}`]);
+}
+
+async function writeLog(client, actor, action, target, userSlackId, details) {
+  await client.query(
+    "INSERT INTO admin_log (actor_slack_id, actor_name, action, target, user_slack_id, details) VALUES ($1, $2, $3, $4, $5, $6)",
+    [actor.slackId, actor.name, action, target, userSlackId, JSON.stringify(details)],
+  );
+}
+
+function page(offset) {
+  const n = Number(offset);
+  return Number.isInteger(n) && n >= 0 && n <= 1_000_000 ? n : 0;
+}
+
+const REFERRED_HOURS = "WITH approved AS (SELECT slack_id, sum(approved_hours) AS hours FROM projects WHERE status = 'approved' GROUP BY slack_id)";
+
+const flag = (code, level, title, meaning, action, extra = {}) => ({ code, level, title, meaning, action, ...extra });
+
+function relatedProjects(project, all) {
+  const code = normaliseRepoUrl(project.codeUrl);
+  const names = new Set(project.hackatimeProjects.map((n) => n.toLowerCase()));
+  const sameRepo = [];
+  const sharedHackatime = [];
+  for (const other of all) {
+    if (other.id === project.id) continue;
+    const ref = { id: other.id, name: other.name, status: other.status, approvedHours: other.approvedHours, sameMaker: other.slackId === project.user.slackId };
+    if (code && normaliseRepoUrl(other.codeUrl) === code) sameRepo.push(ref);
+    if (other.slackId === project.user.slackId && other.hackatimeProjects.some((n) => names.has(n.toLowerCase()))) sharedHackatime.push(ref);
+  }
+  return { sameRepo, sharedHackatime };
+}
+
+export function databaseFlags(project, related, viewer) {
+  const flags = [];
+  if (viewer && viewer === project.user.slackId) flags.push(flag("SELF_REVIEW", "blocking", "This is your own project", "Admins can't review their own work.", "Leave it for another reviewer."));
+  if (!project.codeUrl) flags.push(flag("NO_CODE_URL", "blocking", "No code URL", "The project has no repository link.", "Request changes: the maker needs to add a public repo."));
+  if (!project.demoUrl) flags.push(flag("NO_DEMO_URL", "blocking", "No playable URL", "There's nothing for anyone to try.", "Request changes: ask for a package, a release build or a hosted demo."));
+  const screenshot = screenshotUrlProblem(project.screenshotUrl);
+  if (screenshot) flags.push(flag("SCREENSHOT", "blocking", "Screenshot isn't usable", `The ${screenshot}.`, "Request changes: Unified needs a still png, jpg or webp image at a public https URL."));
+  if (!project.description) flags.push(flag("NO_DESCRIPTION", "warning", "No description", "The project doesn't say what it does.", "Request changes if you can't tell what to test."));
+  if (!project.hackatimeProjects.length) flags.push(flag("NO_HACKATIME", "warning", "No Hackatime projects", "Hours can't be matched to tracked time.", "Ask which Hackatime project tracked this work."));
+  if (project.usedAi === true) {
+    flags.push(flag("AI_DECLARED", "warning", "Maker declared AI use", project.aiUsage || "They didn't say how.", "Time Hackatime marks as AI coding counts at a third at most. Check the commits for one-prompt output."));
+  } else if (project.usedAi === null) {
+    flags.push(flag("AI_UNDECLARED", "warning", "AI use not declared", "The maker hasn't answered the AI question for this project.", "Ask before T2 sets the hours."));
+  }
+  const others = related.sameRepo.filter((r) => !r.sameMaker);
+  const mine = related.sameRepo.filter((r) => r.sameMaker);
+  if (others.length) {
+    flags.push(
+      flag("DUPLICATE_CODE_URL", "blocking", `Another maker submitted this repo (#${others.map((r) => r.id).join(", #")})`, "Two makers point at the same code. It's either a team project or a copy.", "Confirm it's a team project and approve only this maker's part with a duplicate justification, otherwise reject.", { duplicate: true, related: others }),
+    );
+  }
+  if (mine.length) {
+    const approved = mine.find((r) => r.status === "approved");
+    flags.push(
+      flag(
+        "DUPLICATE_CODE_URL_SELF",
+        approved ? "warning" : "blocking",
+        approved ? `Update of #${approved.id}` : `Same repo as #${mine.map((r) => r.id).join(", #")}`,
+        approved ? `#${approved.id} was already approved for ${approved.approvedHours}h with this repo.` : "The maker has another project with the same repo.",
+        approved ? "Approve only the new work and write a duplicate justification with the hours approved before." : "Make sure the hours aren't counted twice.",
+        { duplicate: true, related: mine },
+      ),
+    );
+  }
+  if (related.sharedHackatime.length) {
+    flags.push(
+      flag("SHARED_HACKATIME", "warning", `Hackatime project shared with #${related.sharedHackatime.map((r) => r.id).join(", #")}`, "The same tracked time may be claimed twice.", "Check the date ranges don't overlap, or justify the split.", { duplicate: true, related: related.sharedHackatime }),
+    );
+  }
+  return flags;
+}
+
+function updateOf(related) {
+  return related.sameRepo.find((r) => r.sameMaker && r.status === "approved") ?? related.sharedHackatime.find((r) => r.status === "approved") ?? null;
+}
+
+function text(value, max, label, { required = false, min = 0 } = {}) {
+  const clean = typeof value === "string" ? value.trim() : "";
+  if (required && !clean) throw new StoreError(400, `${label} is required`);
+  if (clean && clean.length < min) throw new StoreError(400, `${label} must be at least ${min} characters`);
+  if (clean.length > max) throw new StoreError(400, `${label} must be at most ${max} characters`);
+  return clean;
+}
+
+function hoursInput(value, label) {
+  const n = typeof value === "string" && value.trim() ? Number(value) : value;
+  if (typeof n !== "number" || !Number.isFinite(n) || n < 0 || n > MAX_HOURS) throw new StoreError(400, `${label} must be a number from 0 to ${MAX_HOURS}`);
+  return hours(n);
+}
+
+function checklistInput(value) {
+  const out = {};
+  for (let i = 1; i <= CHECKLIST_SIZE; i++) out[i] = Boolean(value && typeof value === "object" && value[i] === true);
+  return out;
+}
+
+class AdminStore {
+  ready = null;
+
+  async db() {
+    const pool = await appStore.db();
+    this.ready ??= Promise.all([identityStore.db(), hackatimeStore.db()])
+      .then(() => pool.query(SCHEMA))
+      .then(() => {})
+      .catch((err) => {
+        this.ready = null;
+        throw err;
+      });
+    await this.ready;
+    return pool;
+  }
+
+  async log(actor, action, target, userSlackId, details) {
+    await writeLog(await this.db(), actor, action, target, userSlackId, details);
+  }
+
+  async transaction(fn) {
+    const client = await (await this.db()).connect();
+    try {
+      await client.query("BEGIN");
+      const out = await fn(client);
+      await client.query("COMMIT");
+      return out;
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async allProjects(db) {
+    const { rows } = await db.query("SELECT id, slack_id, name, code_url, hackatime_projects, status, approved_hours FROM projects");
+    return rows.map((r) => ({
+      id: String(r.id),
+      slackId: r.slack_id,
+      name: r.name,
+      codeUrl: r.code_url,
+      hackatimeProjects: r.hackatime_projects,
+      status: r.status,
+      approvedHours: hours(r.approved_hours),
+    }));
+  }
+
+  async badges() {
+    const { rows } = await (await this.db()).query(
+      `SELECT (SELECT count(*)::int FROM projects WHERE status = 'submitted') AS review,
+        (SELECT count(*)::int FROM orders WHERE status = 'pending') AS orders`,
+    );
+    return rows[0];
+  }
+
+  async listProjects({ status, q, offset }) {
+    const where = [];
+    const params = [];
+    if (status) {
+      params.push(status);
+      where.push(`p.status = $${params.length}`);
+    }
+    if (q) {
+      params.push(like(q));
+      const n = params.length;
+      where.push(`(p.name ILIKE $${n} OR p.description ILIKE $${n} OR p.slack_id ILIKE $${n} OR s.name ILIKE $${n} OR p.code_url ILIKE $${n} OR p.id::text = $${n + 1})`);
+      params.push(q);
+    }
+    const filter = where.length ? `WHERE ${where.join(" AND ")}` : "";
+    const order = status === "submitted" ? "coalesce(p.submitted_at, p.updated_at) ASC, p.id ASC" : "p.updated_at DESC, p.id DESC";
+    const db = await this.db();
+    const [rows, total] = await Promise.all([
+      db.query(`${PROJECT_SELECT} ${filter} ORDER BY ${order} LIMIT ${PAGE_SIZE} OFFSET ${page(offset)}`, params),
+      db.query(`SELECT count(*)::int AS n FROM projects p LEFT JOIN rsvps s ON s.slack_id = p.slack_id ${filter}`, params),
+    ]);
+    return { projects: rows.rows.map(toProject), total: total.rows[0].n, pageSize: PAGE_SIZE };
+  }
+
+  async reviewQueue(viewer, { tab, q, flagged, unclaimed, dm, offset }) {
+    const db = await this.db();
+    const params = [];
+    const where = [QUEUE_FILTERS[tab] ?? QUEUE_FILTERS.t1];
+    if (q) {
+      params.push(like(q));
+      const n = params.length;
+      where.push(`(p.name ILIKE $${n} OR p.slack_id ILIKE $${n} OR s.name ILIKE $${n} OR p.code_url ILIKE $${n} OR p.id::text = $${n + 1})`);
+      params.push(q);
+    }
+    if (dm === "failed") where.push("EXISTS (SELECT 1 FROM project_reviews pr WHERE pr.project_id = p.id AND pr.dm_status = 'failed' AND pr.created_at > now() - interval '30 days')");
+    const order = tab === "t1" || tab === "t2" ? "coalesce(p.submitted_at, p.updated_at) ASC, p.id ASC" : "coalesce(p.reviewed_at, p.updated_at) DESC, p.id DESC";
+    const start = page(offset);
+    const needsAll = flagged || unclaimed;
+    const [rows, total, counts, all] = await Promise.all([
+      db.query(`${PROJECT_SELECT} WHERE ${where.join(" AND ")} ORDER BY ${order} ${needsAll ? `LIMIT ${QUEUE_SCAN}` : `LIMIT ${PAGE_SIZE} OFFSET ${start}`}`, params),
+      needsAll ? null : db.query(`SELECT count(*)::int AS n FROM projects p LEFT JOIN rsvps s ON s.slack_id = p.slack_id WHERE ${where.join(" AND ")}`, params),
+      db.query(
+        `SELECT CASE WHEN status = 'submitted' THEN coalesce(review_stage, 't1') ELSE status END AS tab, count(*)::int AS n
+         FROM projects WHERE status <> 'building' GROUP BY 1`,
+      ),
+      this.allProjects(db),
+    ]);
+    const projects = rows.rows.map((r) => {
+      const project = toProject(r);
+      const related = relatedProjects(project, all);
+      const evidence = cachedEvidence(project);
+      const flags = [...databaseFlags(project, related, viewer), ...evidenceFlags(project, evidence, { eventStart: hackatimeStartDate() })];
+      const update = updateOf(related);
+      return { ...project, flags: flags.map(({ code, level, title }) => ({ code, level, title })), evidenceChecked: Boolean(evidence), updateOf: update ? update.id : null };
+    });
+    const filtered = needsAll ? projects.filter((p) => (!flagged || p.flags.length) && (!unclaimed || !p.claim?.active || p.claim.slackId === viewer)) : projects;
+    const tally = Object.fromEntries(counts.rows.map((r) => [r.tab, r.n]));
+    const tabs = Object.fromEntries(QUEUE_TABS.filter((key) => key !== "all").map((key) => [key, tally[key] ?? 0]));
+    tabs.all = Object.values(tally).reduce((sum, n) => sum + n, 0);
+    return {
+      projects: needsAll ? filtered.slice(start, start + PAGE_SIZE) : filtered,
+      total: needsAll ? filtered.length : total.rows[0].n,
+      pageSize: PAGE_SIZE,
+      counts: tabs,
+    };
+  }
+
+  async claimNext(actor, stage) {
+    if (stage !== "t1" && stage !== "t2") throw new StoreError(400, "pick T1 or T2");
+    const blockT1Approver = stage === "t2" && !SAME_REVIEWER_BOTH_STAGES;
+    const { rows } = await (await this.db()).query(
+      `UPDATE projects SET review_claimed_by = $1, review_claimed_at = now()
+       WHERE id = (
+         SELECT p.id FROM projects p
+         WHERE ${QUEUE_FILTERS[stage]} AND p.slack_id <> $1
+           AND (p.review_claimed_by IS NULL OR p.review_claimed_by = $1 OR p.review_claimed_at < now() - make_interval(mins => $2))
+           AND (NOT $3 OR NOT EXISTS (SELECT 1 FROM project_reviews r WHERE r.project_id = p.id AND r.stage = 't1' AND r.decision = 'approved' AND r.reviewer_slack_id = $1))
+         ORDER BY coalesce(p.submitted_at, p.updated_at) ASC, p.id ASC
+         LIMIT 1
+         FOR UPDATE SKIP LOCKED
+       )
+       RETURNING id`,
+      [actor.slackId, CLAIM_MINUTES, blockT1Approver],
+    );
+    return { id: rows[0] ? String(rows[0].id) : null };
+  }
+
+  async reviewDetail(viewer, id) {
+    const db = await this.db();
+    const [found, history, all] = await Promise.all([
+      db.query(`${PROJECT_SELECT} WHERE p.id = $1`, [id]),
+      db.query(
+        `SELECT r.*, s.name AS reviewer_name FROM project_reviews r LEFT JOIN rsvps s ON s.slack_id = r.reviewer_slack_id
+         WHERE r.project_id = $1 ORDER BY r.created_at DESC, r.id DESC`,
+        [id],
+      ),
+      this.allProjects(db),
+    ]);
+    if (!found.rows[0]) throw new StoreError(404, "project not found");
+    const project = toProject(found.rows[0]);
+    const related = relatedProjects(project, all);
+    const stage = project.status === "submitted" ? project.reviewStage : null;
+    const [maker, makerProjects, queue, total, unified] = await Promise.all([
+      db.query("SELECT at FROM rsvps WHERE slack_id = $1", [project.user.slackId]),
+      db.query("SELECT id, name, status, approved_hours, reviewed_at FROM projects WHERE slack_id = $1 AND id <> $2 ORDER BY created_at DESC LIMIT 50", [project.user.slackId, id]),
+      stage
+        ? db.query(
+            `SELECT position::int, prev, next FROM (
+               SELECT p.id, row_number() OVER w AS position, lag(p.id) OVER w AS prev, lead(p.id) OVER w AS next
+               FROM projects p WHERE ${QUEUE_FILTERS[stage]}
+               WINDOW w AS (ORDER BY coalesce(p.submitted_at, p.updated_at) ASC, p.id ASC)
+             ) q WHERE q.id = $1`,
+            [id],
+          )
+        : null,
+      db.query(`SELECT count(*)::int AS n FROM projects p WHERE ${QUEUE_FILTERS[stage ?? "t1"]}`),
+      unifiedPushFor(id).catch(() => null),
+    ]);
+    const balance = await balanceWith(db, project.user.slackId);
+    const spot = queue?.rows[0];
+    const update = updateOf(related);
+    const reviews = history.rows.map(toReview);
+    const promotion = reviews.find((r) => r.stage === "t1" && r.decision === "approved") ?? null;
+    return {
+      project,
+      history: reviews,
+      promotion,
+      flags: databaseFlags(project, related, viewer),
+      related,
+      updateOf: update,
+      maker: {
+        ...project.user,
+        joinedAt: iso(maker.rows[0]?.at),
+        balance,
+        projects: makerProjects.rows.map((r) => ({ id: String(r.id), name: r.name, status: r.status, approvedHours: hours(r.approved_hours), reviewedAt: iso(r.reviewed_at) })),
+      },
+      queue: { stage, position: spot?.position ?? null, total: total.rows[0].n, prev: spot?.prev ? String(spot.prev) : null, next: spot?.next ? String(spot.next) : null },
+      unified: withoutPayload(unified),
+      config: {
+        eventStart: hackatimeStartDate(),
+        claimMinutes: CLAIM_MINUTES,
+        viewer,
+        sameReviewerBothStages: SAME_REVIEWER_BOTH_STAGES,
+      },
+    };
+  }
+
+  async projectForEvidence(id) {
+    const { rows } = await (await this.db()).query(`${PROJECT_SELECT} WHERE p.id = $1`, [id]);
+    if (!rows[0]) throw new StoreError(404, "project not found");
+    return toProject(rows[0]);
+  }
+
+  async t1Approver(db, id) {
+    const { rows } = await db.query(
+      "SELECT reviewer_slack_id FROM project_reviews WHERE project_id = $1 AND stage = 't1' AND decision = 'approved' ORDER BY created_at DESC, id DESC LIMIT 1",
+      [id],
+    );
+    return rows[0]?.reviewer_slack_id ?? null;
+  }
+
+  async claim(actor, id, { takeover = false, release = false } = {}) {
+    const db = await this.db();
+    if (release) {
+      await db.query("UPDATE projects SET review_claimed_by = NULL, review_claimed_at = NULL WHERE id = $1 AND review_claimed_by = $2", [id, actor.slackId]);
+      return { claim: null };
+    }
+    const before = await db.query(`${PROJECT_SELECT} WHERE p.id = $1`, [id]);
+    if (!before.rows[0]) throw new StoreError(404, "project not found");
+    const current = toProject(before.rows[0]);
+    if (current.status !== "submitted") return { claim: current.claim };
+    if (current.user.slackId === actor.slackId) throw new StoreError(409, "you can't review your own project");
+    if (current.reviewStage === "t2" && !SAME_REVIEWER_BOTH_STAGES && (await this.t1Approver(db, id)) === actor.slackId) {
+      throw new StoreError(409, "you approved this in T1, so someone else has to do T2");
+    }
+    const { rows } = await db.query(
+      `UPDATE projects SET review_claimed_by = $2, review_claimed_at = now()
+       WHERE id = $1 AND status = 'submitted'
+         AND (review_claimed_by IS NULL OR review_claimed_by = $2 OR review_claimed_at < now() - make_interval(mins => $3) OR $4)
+       RETURNING review_claimed_by, review_claimed_at`,
+      [id, actor.slackId, CLAIM_MINUTES, takeover],
+    );
+    if (!rows[0]) {
+      const holder = current.claim;
+      throw new StoreError(409, `${holder?.name ?? holder?.slackId ?? "another admin"} is reviewing this`);
+    }
+    if (takeover && current.claim?.active && current.claim.slackId !== actor.slackId) {
+      await writeLog(db, actor, "review.takeover", `project:${id}`, current.user.slackId, { project: current.name, stage: current.reviewStage, from: current.claim.slackId });
+    }
+    return { claim: { slackId: actor.slackId, name: actor.name, at: iso(rows[0].review_claimed_at), active: true } };
+  }
+
+  async nextForReview(db, viewer, skip, stage) {
+    const { rows } = await db.query(
+      `SELECT p.id FROM projects p
+       WHERE ${QUEUE_FILTERS[stage]} AND p.id <> $2 AND p.slack_id <> $1
+         AND (p.review_claimed_by IS NULL OR p.review_claimed_by = $1 OR p.review_claimed_at < now() - make_interval(mins => $3))
+       ORDER BY coalesce(p.submitted_at, p.updated_at) ASC, p.id ASC LIMIT 1`,
+      [viewer, skip, CLAIM_MINUTES],
+    );
+    return rows[0] ? String(rows[0].id) : null;
+  }
+
+  async decide(actor, id, body, { appUrl }) {
+    const decision = String(body.decision ?? "");
+    const all = await this.allProjects(await this.db());
+    let stage = null;
+    const result = await this.transaction(async (client) => {
+      const found = await client.query("SELECT slack_id FROM projects WHERE id = $1", [id]);
+      if (!found.rows[0]) throw new StoreError(404, "project not found");
+      const slackId = found.rows[0].slack_id;
+      if (slackId === actor.slackId) throw new StoreError(409, "you can't review your own project");
+      await lockBalance(client, slackId);
+      const locked = await client.query(`${PROJECT_SELECT} WHERE p.id = $1 FOR UPDATE OF p`, [id]);
+      const project = toProject(locked.rows[0]);
+      const where = project.status === "submitted" ? project.reviewStage : project.status === "approved" ? "approved" : null;
+      if (!where) throw new StoreError(409, `a project that is ${project.status} isn't in review`);
+      if (body.stage && body.stage !== where) throw new StoreError(409, `this project moved to ${where === "approved" ? "approved" : where.toUpperCase()} since you opened it, reload the page`);
+      if (!STAGE_DECISIONS[where].includes(decision)) throw new StoreError(400, `${decision || "that decision"} isn't possible here`);
+      stage = where === "approved" ? "t2" : where;
+      if (project.claim?.active && project.claim.slackId !== actor.slackId) {
+        throw new StoreError(409, `${project.claim.name ?? project.claim.slackId} is reviewing this. Take it over first.`);
+      }
+      if (where === "t2" && !SAME_REVIEWER_BOTH_STAGES && (await this.t1Approver(client, id)) === actor.slackId) {
+        throw new StoreError(409, "you approved this in T1, so someone else has to do T2");
+      }
+
+      const related = relatedProjects(project, all);
+      const dismissed = new Set(Array.isArray(body.dismissedFlags) ? body.dismissedFlags.filter((c) => typeof c === "string").slice(0, 50) : []);
+      const evidence = cachedEvidence(project);
+      const flags = [...databaseFlags(project, related, actor.slackId), ...evidenceFlags(project, evidence, { eventStart: hackatimeStartDate() })];
+      const checklist = where === "t1" ? checklistInput(body.checklist) : {};
+      const noteToMaker = text(body.noteToMaker, 1800, "the note to the maker", { required: decision === "changes" || decision === "rejected" });
+      const internalNote = text(body.internalNote, 2000, decision === "reverted" || decision === "returned" ? "a reason" : "the internal note", {
+        required: decision === "reverted" || decision === "returned",
+      });
+      const fields = {
+        trackedHours: null,
+        approvedHours: null,
+        hackatimeRanges: "",
+        hackatimeUserId: "",
+        technicalNotes: "",
+        justification: "",
+        deflationReason: "",
+        duplicateJustification: "",
+        ageJustification: "",
+        additionalJustification: "",
+      };
+
+      if (where === "t1" && decision === "approved") {
+        const missing = Object.entries(checklist).filter(([, v]) => !v).map(([k]) => k);
+        if (missing.length) throw new StoreError(400, `tick every checklist item before approving (missing ${missing.join(", ")})`);
+      }
+
+      if (where === "t2" && decision === "approved") {
+        fields.trackedHours = hoursInput(body.trackedHours, "tracked hours");
+        fields.approvedHours = hoursInput(body.approvedHours, "approved hours");
+        if (fields.approvedHours > fields.trackedHours) throw new StoreError(400, "approved hours can't be more than the tracked hours");
+        fields.hackatimeRanges = text(body.hackatimeRanges, 2000, "the Hackatime ranges", { required: true });
+        fields.technicalNotes = text(body.technicalNotes, 2000, "the technical notes", { required: true, min: 40 });
+        if (fields.technicalNotes.toLowerCase() === project.description.trim().toLowerCase()) throw new StoreError(400, "the technical notes can't just repeat the description");
+        fields.justification = text(body.justification, 2000, "the hours justification", { required: true });
+        fields.deflationReason = text(body.deflationReason, 2000, "a deflation reason", { required: fields.trackedHours - fields.approvedHours >= 0.05 });
+        const openDuplicate = flags.some((f) => f.duplicate && !dismissed.has(f.code));
+        fields.duplicateJustification = text(body.duplicateJustification, 2000, "a duplicate justification", { required: openDuplicate });
+        fields.ageJustification = text(body.ageJustification, 2000, "the age justification");
+        fields.additionalJustification = text(body.additionalJustification, 2000, "the additional justification");
+        fields.hackatimeUserId = text(body.hackatimeUserId, 40, "the Hackatime user ID") || String(evidence?.hackatime?.hackatimeUserId ?? "");
+      }
+
+      if (decision === "reverted") {
+        const balance = await balanceWith(client, slackId);
+        if (hours(balance.available - project.approvedHours) < 0) {
+          throw new StoreError(409, `reverting takes back ${formatShells(project.approvedHours)} but the maker only has ${formatShells(balance.available)} unspent`);
+        }
+      }
+
+      const snapshot = {
+        name: project.name,
+        codeUrl: project.codeUrl,
+        demoUrl: project.demoUrl,
+        description: project.description,
+        hackatimeProjects: project.hackatimeProjects,
+        usedAi: project.usedAi,
+        aiUsage: project.aiUsage,
+        trackedSeconds: evidence?.hackatime?.status === "ok" ? evidence.hackatime.totalSeconds : null,
+        statusBefore: project.status,
+        stageBefore: project.reviewStage,
+        approvedHoursBefore: project.approvedHours,
+        evidenceFetchedAt: evidence?.fetchedAt ?? null,
+        commitCount: evidence?.repo?.commitCount ?? null,
+        firstCommit: evidence?.repo?.firstCommit ?? null,
+        lastCommit: evidence?.repo?.lastCommit ?? null,
+        readme: evidence?.repo?.readme ? evidence.repo.readme.status === "ok" : null,
+        demoStatus: evidence?.demo ? { ok: evidence.demo.ok, status: evidence.demo.status ?? null, error: evidence.demo.error ?? null } : null,
+        flags: flags.map((f) => f.code),
+        dismissedFlags: [...dismissed],
+      };
+
+      const queued = await client.query(
+        `SELECT CASE
+           WHEN $2 = 't1' THEN greatest(p.submitted_at, (SELECT max(created_at) FROM project_reviews WHERE project_id = $1 AND decision = 'returned'))
+           WHEN $2 = 't2' THEN (SELECT max(created_at) FROM project_reviews WHERE project_id = $1 AND ((stage = 't1' AND decision = 'approved') OR decision = 'reverted'))
+         END AS since FROM projects p WHERE p.id = $1`,
+        [id, where],
+      );
+      const inserted = await client.query(
+        `INSERT INTO project_reviews (project_id, stage, reviewer_slack_id, decision, tracked_hours, approved_hours, checklist, hackatime_ranges,
+           technical_notes, justification, deflation_reason, duplicate_justification, age_justification, additional_justification,
+           note_to_maker, internal_note, snapshot, hackatime_user_id, queued_since)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19) RETURNING id`,
+        [
+          id,
+          stage,
+          actor.slackId,
+          decision,
+          fields.trackedHours,
+          fields.approvedHours,
+          JSON.stringify(checklist),
+          fields.hackatimeRanges,
+          fields.technicalNotes,
+          fields.justification,
+          fields.deflationReason,
+          fields.duplicateJustification,
+          fields.ageJustification,
+          fields.additionalJustification,
+          noteToMaker,
+          internalNote,
+          JSON.stringify(snapshot),
+          fields.hackatimeUserId,
+          queued.rows[0]?.since ?? null,
+        ],
+      );
+
+      const next = TRANSITIONS[`${where}:${decision}`];
+      const { rows } = await client.query(
+        `UPDATE projects SET status = $2,
+           review_stage = $3,
+           approved_hours = CASE WHEN $2 = 'approved' THEN $4::numeric WHEN $2 = 'submitted' AND status = 'approved' THEN 0 ELSE approved_hours END,
+           tracked_hours = coalesce($5, tracked_hours),
+           maker_note = CASE WHEN $6 THEN $7 ELSE maker_note END,
+           reviewed_at = now(),
+           reviewer_slack_id = $8,
+           review_claimed_by = $9,
+           review_claimed_at = CASE WHEN $9::text IS NULL THEN NULL ELSE now() END,
+           updated_at = now()
+         WHERE id = $1 RETURNING id`,
+        [
+          id,
+          next.status,
+          next.stage,
+          fields.approvedHours ?? 0,
+          fields.trackedHours,
+          next.status !== "submitted" || decision === "reverted",
+          noteToMaker,
+          actor.slackId,
+          decision === "reverted" ? actor.slackId : null,
+        ],
+      );
+      await writeLog(client, actor, `review.${stage}.${decision}`, `project:${id}`, slackId, {
+        project: project.name,
+        review: String(inserted.rows[0].id),
+        from: where,
+        to: next.status === "submitted" ? next.stage : next.status,
+        ...(fields.approvedHours !== null && { trackedHours: fields.trackedHours, approvedHours: fields.approvedHours }),
+        ...(decision === "reverted" && { approvedHoursBefore: project.approvedHours }),
+        ...(noteToMaker && { noteToMaker }),
+        ...(internalNote && { note: internalNote }),
+      });
+      if (stage === "t2" && decision === "approved" && !isSeeded(slackId)) await unifiedStep(client, () => enqueueUnifiedPush(id, { client }));
+      if (decision === "reverted") await unifiedStep(client, () => cancelUnifiedPush(id, { client, reason: "the approval was reverted in review" }));
+      return {
+        id: String(rows[0].id),
+        reviewId: String(inserted.rows[0].id),
+        projectId: id,
+        slackId,
+        name: project.name,
+        noteToMaker,
+        approvedHours: fields.approvedHours,
+        balance: await balanceWith(client, slackId),
+      };
+    });
+    const db = await this.db();
+    if (stage === "t2" && decision === "approved") kickUnifiedWorker();
+    const dm = NOTIFY.has(`${stage}:${decision}`)
+      ? await notifyMaker(db, result, reviewMessage({ decision, project: result.name, approvedHours: result.approvedHours, note: result.noteToMaker, appUrl }))
+      : null;
+    const updated = await db.query(`${PROJECT_SELECT} WHERE p.id = $1`, [id]);
+    return {
+      project: toProject(updated.rows[0]),
+      balance: result.balance,
+      dm,
+      next: decision === "reverted" ? null : await this.nextForReview(db, actor.slackId, id, stage),
+    };
+  }
+
+  async listOrders({ status, q, offset }) {
+    const where = [];
+    const params = [];
+    if (status) {
+      params.push(status);
+      where.push(`o.status = $${params.length}`);
+    }
+    if (q) {
+      params.push(like(q));
+      const n = params.length;
+      where.push(`(o.prize_name ILIKE $${n} OR o.prize ILIKE $${n} OR o.slack_id ILIKE $${n} OR s.name ILIKE $${n} OR o.id::text = $${n + 1})`);
+      params.push(q);
+    }
+    const filter = where.length ? `WHERE ${where.join(" AND ")}` : "";
+    const order = status === "pending" ? "o.created_at ASC, o.id ASC" : "o.created_at DESC, o.id DESC";
+    const db = await this.db();
+    const [rows, total] = await Promise.all([
+      db.query(
+        `SELECT o.*, s.name AS user_name FROM orders o LEFT JOIN rsvps s ON s.slack_id = o.slack_id
+         ${filter} ORDER BY ${order} LIMIT ${PAGE_SIZE} OFFSET ${page(offset)}`,
+        params,
+      ),
+      db.query(`SELECT count(*)::int AS n FROM orders o LEFT JOIN rsvps s ON s.slack_id = o.slack_id ${filter}`, params),
+    ]);
+    return { orders: rows.rows.map(toOrder), total: total.rows[0].n, pageSize: PAGE_SIZE };
+  }
+
+  async orderDetail(id) {
+    const db = await this.db();
+    const found = await db.query("SELECT o.*, s.name AS user_name, s.at AS joined_at FROM orders o LEFT JOIN rsvps s ON s.slack_id = o.slack_id WHERE o.id = $1", [id]);
+    const row = found.rows[0];
+    if (!row) throw new StoreError(404, "order not found");
+    const [balance, others, activity] = await Promise.all([
+      balanceWith(db, row.slack_id),
+      db.query("SELECT o.*, s.name AS user_name FROM orders o LEFT JOIN rsvps s ON s.slack_id = o.slack_id WHERE o.slack_id = $1 AND o.id <> $2 ORDER BY o.created_at DESC LIMIT 20", [row.slack_id, id]),
+      db.query(
+        `SELECT l.*, s.name AS user_name FROM admin_log l LEFT JOIN rsvps s ON s.slack_id = l.user_slack_id
+         WHERE l.target = $1 ORDER BY l.at DESC, l.id DESC LIMIT 50`,
+        [`order:${id}`],
+      ),
+    ]);
+    return {
+      order: toOrder(row),
+      user: { ...toUser(row.slack_id, row.user_name), joinedAt: iso(row.joined_at) },
+      balance,
+      otherOrders: others.rows.map(toOrder),
+      activity: activity.rows.map(toLog),
+    };
+  }
+
+  async decideOrder(actor, id, action, { note = "" } = {}) {
+    const rule = ORDER_ACTIONS[action];
+    if (!rule) throw new StoreError(400, "unknown action");
+    return this.transaction(async (client) => {
+      const found = await client.query("SELECT slack_id FROM orders WHERE id = $1", [id]);
+      if (!found.rows[0]) throw new StoreError(404, "order not found");
+      const slackId = found.rows[0].slack_id;
+      await lockBalance(client, slackId);
+      const current = (await client.query("SELECT * FROM orders WHERE id = $1 FOR UPDATE", [id])).rows[0];
+      if (!rule.from.includes(current.status)) throw new StoreError(409, `a ${current.status} order can't be changed that way`);
+      if (!SPENDING.has(current.status) && SPENDING.has(rule.to)) {
+        const balance = await balanceWith(client, slackId);
+        const cost = hours(current.hours);
+        if (balance.available < cost) throw new StoreError(409, `this order costs ${formatShells(cost)} but the user only has ${formatShells(balance.available)} unspent`);
+      }
+      const { rows } = await client.query("UPDATE orders SET status = $2 WHERE id = $1 RETURNING *", [id, rule.to]);
+      const name = await client.query("SELECT name FROM rsvps WHERE slack_id = $1", [slackId]);
+      await writeLog(client, actor, `order.${action}`, `order:${id}`, slackId, {
+        prize: current.prize_name,
+        quantity: current.quantity,
+        shells: hours(current.hours),
+        from: current.status,
+        to: rule.to,
+        ...(note && { note }),
+      });
+      return { order: toOrder({ ...rows[0], user_name: name.rows[0]?.name }), balance: await balanceWith(client, slackId) };
+    });
+  }
+
+  async listUsers({ q, sort, offset }) {
+    const params = [];
+    let filter = "";
+    if (q) {
+      params.push(like(q));
+      filter = "WHERE u.slack_id ILIKE $1 OR s.name ILIKE $1";
+    }
+    const orders = {
+      joined: "s.at DESC NULLS LAST, u.slack_id",
+      available: "available DESC, u.slack_id",
+      approved: "approved DESC, u.slack_id",
+      projects: "projects DESC, u.slack_id",
+      referrals: "referrals DESC, u.slack_id",
+    };
+    const base = `WITH u AS (SELECT slack_id FROM rsvps UNION SELECT slack_id FROM projects UNION SELECT slack_id FROM orders),
+      p AS (SELECT slack_id, count(*)::int AS projects, coalesce(sum(approved_hours) FILTER (WHERE status = 'approved'), 0) AS approved FROM projects GROUP BY slack_id),
+      o AS (SELECT slack_id, coalesce(sum(hours) FILTER (WHERE status IN ('pending', 'fulfilled')), 0) AS spent FROM orders GROUP BY slack_id),
+      r AS (SELECT referrer_slack_id AS slack_id, count(*)::int AS referrals FROM referrals GROUP BY referrer_slack_id)`;
+    const db = await this.db();
+    const [rows, total] = await Promise.all([
+      db.query(
+        `${base}
+         SELECT u.slack_id, s.name, s.at, coalesce(p.projects, 0) AS projects, coalesce(p.approved, 0) AS approved,
+           coalesce(o.spent, 0) AS spent, coalesce(p.approved, 0) - coalesce(o.spent, 0) AS available, coalesce(r.referrals, 0) AS referrals
+         FROM u LEFT JOIN rsvps s ON s.slack_id = u.slack_id LEFT JOIN p ON p.slack_id = u.slack_id
+           LEFT JOIN o ON o.slack_id = u.slack_id LEFT JOIN r ON r.slack_id = u.slack_id
+         ${filter} ORDER BY ${orders[sort] ?? orders.joined} LIMIT ${PAGE_SIZE} OFFSET ${page(offset)}`,
+        params,
+      ),
+      db.query(`${base} SELECT count(*)::int AS n FROM u LEFT JOIN rsvps s ON s.slack_id = u.slack_id ${filter}`, params),
+    ]);
+    return {
+      users: rows.rows.map((r) => ({
+        slackId: r.slack_id,
+        name: r.name ?? null,
+        joinedAt: iso(r.at),
+        projects: r.projects,
+        referrals: r.referrals,
+        balance: { approved: hours(r.approved), spent: hours(r.spent), available: hours(r.available) },
+      })),
+      total: total.rows[0].n,
+      pageSize: PAGE_SIZE,
+    };
+  }
+
+  async userDetail(slackId) {
+    const db = await this.db();
+    const [signup, projects, orders, referred, referrer, code, activity, balance] = await Promise.all([
+      db.query("SELECT * FROM rsvps WHERE slack_id = $1", [slackId]),
+      db.query(`${PROJECT_SELECT} WHERE p.slack_id = $1 ORDER BY p.created_at DESC`, [slackId]),
+      db.query("SELECT o.*, s.name AS user_name FROM orders o LEFT JOIN rsvps s ON s.slack_id = o.slack_id WHERE o.slack_id = $1 ORDER BY o.created_at DESC", [slackId]),
+      db.query(
+        `SELECT r.referred_slack_id, r.at, s.name,
+           (SELECT coalesce(sum(approved_hours), 0) FROM projects p WHERE p.slack_id = r.referred_slack_id AND p.status = 'approved') AS approved
+         FROM referrals r LEFT JOIN rsvps s ON s.slack_id = r.referred_slack_id
+         WHERE r.referrer_slack_id = $1 ORDER BY r.at DESC`,
+        [slackId],
+      ),
+      db.query(
+        `SELECT r.referrer_slack_id, r.at, s.name FROM referrals r LEFT JOIN rsvps s ON s.slack_id = r.referrer_slack_id
+         WHERE r.referred_slack_id = $1`,
+        [slackId],
+      ),
+      db.query("SELECT code FROM referral_codes WHERE slack_id = $1", [slackId]),
+      db.query(
+        `SELECT l.*, s.name AS user_name FROM admin_log l LEFT JOIN rsvps s ON s.slack_id = l.user_slack_id
+         WHERE l.user_slack_id = $1 ORDER BY l.at DESC, l.id DESC LIMIT 50`,
+        [slackId],
+      ),
+      balanceWith(db, slackId),
+    ]);
+    const s = signup.rows[0];
+    if (!s && !projects.rows.length && !orders.rows.length) throw new StoreError(404, "user not found");
+    const by = referrer.rows[0];
+    return {
+      user: { slackId, name: s?.name ?? null, joinedAt: iso(s?.at) },
+      balance,
+      referralCode: code.rows[0]?.code ?? null,
+      referredBy: by ? { ...toUser(by.referrer_slack_id, by.name), at: iso(by.at) } : null,
+      referrals: referred.rows.map((r) => ({ ...toUser(r.referred_slack_id, r.name), at: iso(r.at), approvedHours: hours(r.approved), active: hours(r.approved) >= ACTIVE_REFERRAL_HOURS })),
+      projects: projects.rows.map(toProject),
+      orders: orders.rows.map(toOrder),
+      activity: activity.rows.map(toLog),
+    };
+  }
+
+  async activity({ offset, target }) {
+    const params = [];
+    let filter = "";
+    if (target) {
+      params.push(target);
+      filter = "WHERE l.target = $1";
+    }
+    const db = await this.db();
+    const [rows, total] = await Promise.all([
+      db.query(
+        `SELECT l.*, s.name AS user_name FROM admin_log l LEFT JOIN rsvps s ON s.slack_id = l.user_slack_id
+         ${filter} ORDER BY l.at DESC, l.id DESC LIMIT ${PAGE_SIZE} OFFSET ${page(offset)}`,
+        params,
+      ),
+      db.query(`SELECT count(*)::int AS n FROM admin_log l ${filter}`, params),
+    ]);
+    return { entries: rows.rows.map(toLog), total: total.rows[0].n, pageSize: PAGE_SIZE };
+  }
+}
+
+const g = globalThis;
+export const adminStore = (g.__ttyAdminStorePg ??= new AdminStore());

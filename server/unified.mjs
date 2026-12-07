@@ -1,10 +1,10 @@
-import { lookup } from "node:dns/promises";
-import { BlockList, isIP } from "node:net";
-import { AirtableError, airtableRequest } from "./airtable.mjs";
+import { randomBytes } from "node:crypto";
+import { AirtableError, airtableRequest, formulaString } from "./airtable.mjs";
 import { appStore } from "./app-store.mjs";
 import { HackatimeError, hackatimeProjectRanges } from "./hackatime.mjs";
 import { json, sameOrigin } from "./http.mjs";
-import { identityFor } from "./identity-store.mjs";
+import { identityFor, identityStale } from "./identity-store.mjs";
+import { hostIsPublic, resolvesPublic, safeGet } from "./safe-fetch.mjs";
 import { unifiedStore } from "./unified-store.mjs";
 
 export const IDENTITY_FIELDS = {
@@ -99,31 +99,6 @@ export function waitingReason(config = unifiedConfig()) {
   return "";
 }
 
-const blockList = new BlockList();
-for (const [net, prefix] of [
-  ["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8], ["169.254.0.0", 16], ["172.16.0.0", 12],
-  ["192.0.0.0", 24], ["192.0.2.0", 24], ["192.168.0.0", 16], ["198.18.0.0", 15], ["198.51.100.0", 24], ["203.0.113.0", 24],
-  ["224.0.0.0", 4], ["240.0.0.0", 4],
-]) blockList.addSubnet(net, prefix, "ipv4");
-for (const [net, prefix] of [["::", 128], ["::1", 128], ["fc00::", 7], ["fe80::", 10], ["ff00::", 8], ["2001:db8::", 32], ["64:ff9b::", 96]]) {
-  blockList.addSubnet(net, prefix, "ipv6");
-}
-
-function isPublicAddress(address) {
-  const family = isIP(address);
-  if (!family) return false;
-  const mapped = family === 6 && /^::ffff:/i.test(address) ? address.slice(7) : null;
-  if (mapped && isIP(mapped) === 4) return !blockList.check(mapped, "ipv4");
-  return !blockList.check(address, family === 4 ? "ipv4" : "ipv6");
-}
-
-function hostIsPublic(hostname) {
-  const host = hostname.replace(/^\[|\]$/g, "").toLowerCase();
-  if (isIP(host)) return isPublicAddress(host);
-  if (!host.includes(".") || host === "localhost" || /\.(localhost|local|internal|lan|home|test|invalid|example)$/.test(host)) return false;
-  return true;
-}
-
 export function publicUrlProblem(raw, label) {
   const value = clean(raw);
   if (!value) return `${label} is missing`;
@@ -163,14 +138,7 @@ export function screenshotUrlProblem(raw) {
   return null;
 }
 
-async function resolvesPublic(hostname) {
-  const host = hostname.replace(/^\[|\]$/g, "");
-  if (isIP(host)) return isPublicAddress(host);
-  const addresses = await lookup(host, { all: true });
-  return addresses.length > 0 && addresses.every((entry) => isPublicAddress(entry.address));
-}
-
-export async function probeScreenshot(raw, { fetchImpl = fetch, resolve = resolvesPublic } = {}) {
+export async function probeScreenshot(raw, { resolve } = {}) {
   const problem = screenshotUrlProblem(raw);
   if (problem) return problem;
   let url = new URL(clean(raw));
@@ -178,25 +146,26 @@ export async function probeScreenshot(raw, { fetchImpl = fetch, resolve = resolv
   for (let hop = 0; hop < 4; hop++) {
     let ok;
     try {
-      ok = await resolve(url.hostname);
+      ok = await resolvesPublic(url.hostname, resolve);
     } catch {
       return `screenshot host ${url.hostname} doesn't resolve`;
     }
     if (!ok) return `screenshot must be on a public host, ${url.hostname} isn't`;
     let res;
     try {
-      res = await fetchImpl(url, { method: "GET", redirect: "manual", headers: { "user-agent": "tty-unified-check", range: "bytes=0-0" }, signal: AbortSignal.timeout(5000) });
-    } catch {
-      return "screenshot URL couldn't be fetched";
+      res = await safeGet(url, { headers: { "user-agent": "tty-unified-check", range: "bytes=0-0" }, timeoutMs: 5000, maxBytes: 1024, resolve });
+    } catch (err) {
+      return err?.code === "EPRIVATE" ? `screenshot must be on a public host, ${url.hostname} isn't` : "screenshot URL couldn't be fetched";
     }
-    await res.body?.cancel().catch(() => {});
-    if (res.status >= 300 && res.status < 400 && res.headers.get("location")) {
-      url = new URL(res.headers.get("location"), url);
+    const location = res.headers.location;
+    if (res.status >= 300 && res.status < 400 && location) {
+      url = new URL(location, url);
       if (url.protocol !== "https:") return "screenshot redirects to a non-https URL";
+      if (!hostIsPublic(url.hostname) || url.username || url.password) return `screenshot must be on a public host, ${url.hostname} isn't`;
       continue;
     }
-    if (!res.ok) return `screenshot URL answered ${res.status}`;
-    const type = (res.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
+    if (res.status < 200 || res.status >= 300) return `screenshot URL answered ${res.status}`;
+    const type = String(res.headers["content-type"] ?? "").split(";")[0].trim().toLowerCase();
     if (type === "image/gif") return "screenshot can't be a GIF, use a still image";
     if (!type.startsWith("image/") || type === "image/svg+xml") return `screenshot must be an image, the URL serves ${type || "an unknown type"}`;
     return null;
@@ -295,11 +264,15 @@ export async function loadFinalReview(db, projectId) {
   };
 }
 
-const marker = (projectId) => `(tty project #${projectId})`;
+const marker = (recordKey) => `[tty push ${recordKey}]`;
+const MARKER_LIKE = /[[(]\s*tty\s*(?:project|push)\b[^\])]*[\])]?/gi;
+export const unmark = (value) => String(value ?? "").replace(MARKER_LIKE, "").replace(/[ \t]{2,}/g, " ").trim();
+export const newRecordKey = () => randomBytes(16).toString("hex");
+const RECORD_KEY = /^[0-9a-f]{32}$/;
 
 export function aiDeclaration(project) {
   if (!Object.hasOwn(project, "used_ai") && !Object.hasOwn(project, "ai_usage")) return "";
-  const details = clean(project.ai_usage).replace(/\s+/g, " ").slice(0, 500);
+  const details = unmark(clean(project.ai_usage).replace(/\s+/g, " ")).slice(0, 500);
   if (project.used_ai === false && !details) return "The maker declared that they did not use AI.";
   if (project.used_ai === true && !details) return "The maker declared AI use without details.";
   return details;
@@ -311,14 +284,16 @@ export function additionalJustification(input) {
   if (input.aiDeclaration) sections.push(`AI usage (declared by the maker): ${input.aiDeclaration}`);
   if (input.justification) sections.push(`Hours reasoning: ${input.justification}`);
   if (input.additionalJustification) sections.push(input.additionalJustification);
-  sections.push(
-    `Reviewed in two stages (triage, then a final review that set the hours) in tty's own review panel ${marker(input.projectId)}, approved on ${input.reviewedAt.toISOString().slice(0, 10)}. AI-assisted time counts at one third per the YSWS guidelines.`,
+  const body = sections.map(unmark).filter(Boolean);
+  body.push(
+    `Reviewed in two stages (triage, then a final review that set the hours) in tty's own review panel (tty project ${input.projectId}) ${marker(input.recordKey)}, approved on ${input.reviewedAt.toISOString().slice(0, 10)}. AI-assisted time counts at one third per the YSWS guidelines.`,
   );
-  return sections.join("\n\n");
+  return body.join("\n\n");
 }
 
-export function buildUnifiedFields({ project, review, identity, hackatimeRanges: ranges, hackatimeUserId: fetchedHackatimeId = "", duplicateOf = [], now = new Date() }) {
+export function buildUnifiedFields({ project, review, identity, hackatimeRanges: ranges, hackatimeUserId: fetchedHackatimeId = "", duplicateOf = [], recordKey, now = new Date() }) {
   const errors = [];
+  if (!RECORD_KEY.test(String(recordKey ?? ""))) errors.push("the push has no record key; retry it");
   for (const problem of [publicUrlProblem(project.code_url, "code URL"), publicUrlProblem(project.demo_url, "playable URL"), screenshotUrlProblem(project.screenshot_url)]) {
     if (problem) errors.push(problem);
   }
@@ -331,6 +306,7 @@ export function buildUnifiedFields({ project, review, identity, hackatimeRanges:
     .filter(([key]) => key !== "addressLine2" && blank(person[key]))
     .map(([, name]) => name);
   if (missingIdentity.length) errors.push(`the maker's Hack Club identity is missing ${missingIdentity.join(", ")}`);
+  if (identityStale(person.updatedAt, now.getTime())) errors.push(`the maker's Hack Club identity was last checked on ${String(person.updatedAt ?? "an unknown date").slice(0, 10)}, over 30 days ago; they need to log in to tty again`);
   if (person.yswsEligible === false) errors.push("Hack Club Auth says the maker is not YSWS eligible");
   else if (person.verificationStatus !== "verified") errors.push(`the maker's Hack Club identity is not verified (${person.verificationStatus || "unknown"}); they verify at auth.hackclub.com, then log in to tty again`);
   const age = calculateAge(person.birthday, now);
@@ -385,6 +361,7 @@ export function buildUnifiedFields({ project, review, identity, hackatimeRanges:
     [UNIFIED_FIELDS.hours]: approvedHours,
     [UNIFIED_FIELDS.additional]: additionalJustification({
       projectId: String(project.id),
+      recordKey,
       approvedHours,
       trackedHours,
       aiDeclaration: aiDeclaration(project),
@@ -396,6 +373,9 @@ export function buildUnifiedFields({ project, review, identity, hackatimeRanges:
     ...(duplicateJustification && { [UNIFIED_FIELDS.duplicateJustification]: duplicateJustification }),
   };
   for (const name of Object.keys(fields)) if (name.startsWith("Automation - ")) delete fields[name];
+  for (const [name, value] of Object.entries(fields)) {
+    if (typeof value === "string" && name !== UNIFIED_FIELDS.additional && name !== UNIFIED_FIELDS.codeUrl && name !== UNIFIED_FIELDS.playableUrl) fields[name] = unmark(value);
+  }
   return { fields, errors };
 }
 
@@ -426,7 +406,7 @@ async function earlierApprovals(db, project) {
   return rows.filter((row) => normalizeRepoUrl(row.code_url) === target).map((row) => String(row.id));
 }
 
-export async function preparePush(projectId, { now = new Date() } = {}) {
+export async function preparePush(projectId, { recordKey, now = new Date() } = {}) {
   const db = await appStore.db();
   const project = await loadProject(db, projectId);
   if (!project) throw new PushError("the project no longer exists", { cancel: true });
@@ -445,30 +425,38 @@ export async function preparePush(projectId, { now = new Date() } = {}) {
     }
   }
   const duplicateOf = await earlierApprovals(db, project);
-  const built = buildUnifiedFields({ project, review, identity, hackatimeRanges: ranges, hackatimeUserId, duplicateOf, now });
+  const built = buildUnifiedFields({ project, review, identity, hackatimeRanges: ranges, hackatimeUserId, duplicateOf, recordKey, now });
   if (built.errors.length) throw new PushError(scrub(`not ready for Unified: ${built.errors.join("; ")}`, identity));
   const screenshot = await probeScreenshot(project.screenshot_url);
   if (screenshot) throw new PushError(`not ready for Unified: ${screenshot}`);
   return { project, identity, fields: built.fields };
 }
 
-async function findOwnRecord(config, projectId) {
+async function findOwnRecord(config, claim, fields) {
+  if (!RECORD_KEY.test(String(claim.recordKey ?? ""))) throw new PushError("the push has no record key; retry it");
   const data = await airtableRequest({
     apiKey: config.apiKey,
     baseId: config.baseId,
     table: config.tableId,
     query: {
-      filterByFormula: `FIND('${marker(projectId)}', {${UNIFIED_FIELDS.additional}})`,
+      filterByFormula: `FIND(${formulaString(marker(claim.recordKey))}, {${UNIFIED_FIELDS.additional}})`,
       maxRecords: 2,
-      "fields[]": UNIFIED_FIELDS.hours,
+      "fields[]": [UNIFIED_FIELDS.codeUrl, UNIFIED_FIELDS.additional],
     },
   });
   const records = Array.isArray(data?.records) ? data.records : [];
-  if (records.length > 1) throw new PushError(`the Unified table has more than one record marked ${marker(projectId)}; delete the extra one, then retry`);
-  return records[0]?.id ?? null;
+  if (records.length > 1) throw new PushError(`the Unified table has more than one record marked for project ${claim.projectId}; delete the extra one, then retry`);
+  const record = records[0];
+  if (!record?.id) return null;
+  const sameCode = normalizeRepoUrl(record.fields?.[UNIFIED_FIELDS.codeUrl]) === normalizeRepoUrl(fields[UNIFIED_FIELDS.codeUrl]);
+  const ownMarker = String(record.fields?.[UNIFIED_FIELDS.additional] ?? "").includes(marker(claim.recordKey));
+  if (!sameCode || !ownMarker || (await unifiedStore.recordHeldElsewhere(claim.projectId, record.id))) {
+    throw new PushError(`Airtable record ${record.id} carries this push's marker but doesn't match project ${claim.projectId}; check it in Airtable by hand`);
+  }
+  return record.id;
 }
 
-async function writeRecord(config, claim, fields) {
+export async function writeRecord(config, claim, fields) {
   const request = { apiKey: config.apiKey, baseId: config.baseId, table: config.tableId };
   let recordId = claim.recordId;
   if (recordId) {
@@ -480,7 +468,7 @@ async function writeRecord(config, claim, fields) {
       recordId = null;
     }
   }
-  recordId = await findOwnRecord(config, claim.projectId);
+  recordId = await findOwnRecord(config, claim, fields);
   if (recordId) {
     await airtableRequest({ ...request, method: "PATCH", body: { records: [{ id: recordId, fields }], typecast: true } });
   } else {
@@ -501,7 +489,8 @@ function classify(err, identity) {
 export async function processClaim(claim, config = unifiedConfig()) {
   let identity = null;
   try {
-    const prepared = await preparePush(claim.projectId);
+    if (!claim.recordKey) claim.recordKey = await unifiedStore.setRecordKey(claim, newRecordKey());
+    const prepared = await preparePush(claim.projectId, { recordKey: claim.recordKey });
     identity = prepared.identity;
     const payload = redactFields(prepared.fields);
     if (config.dryRun) {

@@ -44,6 +44,9 @@ const REQUIRED = {
   country: "country",
 };
 
+export const IDENTITY_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+export const identityStale = (checkedAt, now = Date.now()) => !checkedAt || now - new Date(checkedAt).getTime() > IDENTITY_MAX_AGE_MS;
+
 const text = (value) => (typeof value === "string" ? value.trim().slice(0, 300) : "");
 
 export function identityFromHca(identity = {}, claims = {}) {
@@ -136,8 +139,8 @@ class IdentityStore {
     const merged = { ...previous };
     for (const key of IDENTITY_KEYS) if (fresh[key]) merged[key] = fresh[key];
     if (fresh.addressLine1) for (const key of ADDRESS_KEYS) merged[key] = fresh[key];
-    merged.verificationStatus = fresh.verificationStatus || previous.verificationStatus || "";
-    merged.yswsEligible = fresh.yswsEligible ?? previous.yswsEligible ?? null;
+    merged.verificationStatus = fresh.verificationStatus || "";
+    merged.yswsEligible = fresh.yswsEligible ?? null;
     const sealed = seal(slackId, merged);
     if (!sealed) return { stored: false, reason: "neither IDENTITY_ENCRYPTION_KEY nor SESSION_SECRET is set" };
     const missing = missingOf(merged);
@@ -188,6 +191,7 @@ export async function identityStatus(slackId) {
     missing: readable ? row.missing : Object.values(REQUIRED),
     verificationStatus: readable ? row.verification_status : "",
     yswsEligible: readable ? row.ysws_eligible : null,
+    checkedAt: readable ? row.updated_at.toISOString() : null,
   };
 }
 
@@ -196,6 +200,7 @@ const RELOGIN = "log out and log in again with Hack Club Auth";
 export async function identityProblem(slackId, { requireVerified = false } = {}) {
   const status = await identityStatus(slackId);
   if (!status.stored) return `tty doesn't have your shipping details from Hack Club Auth yet. ${RELOGIN} to share them`;
+  if (identityStale(status.checkedAt)) return `tty last checked your Hack Club details more than 30 days ago. ${RELOGIN} to refresh them`;
   if (status.yswsEligible === false || status.verificationStatus === "ineligible") return "your Hack Club account isn't eligible for YSWS programs";
   if (!status.complete) return `your Hack Club account is missing your ${status.missing.join(", ")}. add them at auth.hackclub.com, then ${RELOGIN}`;
   if (requireVerified && status.verificationStatus !== "verified") {
