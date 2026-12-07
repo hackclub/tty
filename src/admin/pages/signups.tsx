@@ -119,20 +119,20 @@ export function SignupsPage() {
             <Table className={cn(loading && "opacity-60")}>
               <TableHeader>
                 <TableRow className="hover:bg-transparent">
-                  <SortHead name="name" label="Person" sort={sort} dir={dir} onSort={onSort} className="pl-4" />
+                  <SortHead name="name" label="Person" sort={sort} dir={dir} onSort={onSort} />
                   <SortHead name="joined" label="Joined" sort={sort} dir={dir} onSort={onSort} className="hidden md:table-cell" />
                   <TableHead className="hidden lg:table-cell">Came from</TableHead>
                   <SortHead name="projects" label="Projects" sort={sort} dir={dir} onSort={onSort} className="text-right" />
                   <SortHead name="furthest" label="Furthest" sort={sort} dir={dir} onSort={onSort} className="hidden sm:table-cell" />
                   <SortHead name="approved" label="Approved" sort={sort} dir={dir} onSort={onSort} className="text-right" />
                   <TableHead className="hidden xl:table-cell">Hackatime</TableHead>
-                  <TableHead className="hidden xl:table-cell pr-4">Identity</TableHead>
+                  <TableHead className="hidden xl:table-cell">Identity</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {data.signups.map((s) => (
                   <TableRow key={s.slackId}>
-                    <TableCell className="max-w-[14rem] pl-4">
+                    <TableCell className="max-w-[14rem]">
                       <Link to={`/users/${encodeURIComponent(s.slackId)}`} className="block truncate font-medium underline-offset-4 hover:underline">
                         {displayName(s)}
                       </Link>
@@ -159,7 +159,7 @@ export function SignupsPage() {
                     <TableCell className="hidden xl:table-cell">
                       <Yes value={s.hackatime} yes="Connected" no="No" />
                     </TableCell>
-                    <TableCell className={cn("hidden pr-4 xl:table-cell", IDENTITY_TEXT[s.identity][1])}>{IDENTITY_TEXT[s.identity][0]}</TableCell>
+                    <TableCell className={cn("hidden xl:table-cell", IDENTITY_TEXT[s.identity][1])}>{IDENTITY_TEXT[s.identity][0]}</TableCell>
                   </TableRow>
                 ))}
               </TableBody>

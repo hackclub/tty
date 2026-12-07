@@ -119,10 +119,10 @@ export function TeamPage() {
           <Table>
             <TableHeader>
               <TableRow className="hover:bg-transparent">
-                <TableHead className="pl-4">Person</TableHead>
+                <TableHead >Person</TableHead>
                 <TableHead>Role</TableHead>
                 <TableHead className="hidden md:table-cell">Added</TableHead>
-                <TableHead className="pr-4 text-right">
+                <TableHead className="text-right">
                   <span className="sr-only">Actions</span>
                 </TableHead>
               </TableRow>
@@ -132,7 +132,7 @@ export function TeamPage() {
                 const locked = m.owner || m.slackId === self
                 return (
                   <TableRow key={m.slackId}>
-                    <TableCell className="pl-4 whitespace-normal">
+                    <TableCell className="whitespace-normal">
                       <span className="block font-medium">{m.name ?? <span className="text-muted-foreground">has not signed in yet</span>}</span>
                       <Mono className="text-[11.5px] text-faint">{m.slackId}</Mono>
                       {m.banned ? <span className="ml-2 text-xs text-bad">banned, no access</span> : null}
@@ -162,7 +162,7 @@ export function TeamPage() {
                       )}
                     </TableCell>
                     <TableCell className="hidden text-muted-foreground md:table-cell">{m.grantedAt ? `${date(m.grantedAt)} by ${m.grantedBy ?? "?"}` : "ADMIN_SLACK_IDS"}</TableCell>
-                    <TableCell className="pr-4 text-right">
+                    <TableCell className="text-right">
                       {locked ? null : (
                         <Button variant="ghost" size="sm" onClick={() => setPending({ kind: "remove", member: m })}>
                           Remove

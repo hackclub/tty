@@ -57,12 +57,12 @@ export function ProjectsPage() {
             <Table className={cn(loading && "opacity-60")}>
               <TableHeader>
                 <TableRow className="hover:bg-transparent">
-                  <TableHead className="pl-4">Project</TableHead>
+                  <TableHead >Project</TableHead>
                   <TableHead className="hidden md:table-cell">Maker</TableHead>
                   <TableHead>Status</TableHead>
                   <TableHead className="text-right">Hours</TableHead>
                   <TableHead className="hidden lg:table-cell">Updated</TableHead>
-                  <TableHead className="pr-4 text-right">
+                  <TableHead className="text-right">
                     <span className="sr-only">Review</span>
                   </TableHead>
                 </TableRow>
@@ -70,7 +70,7 @@ export function ProjectsPage() {
               <TableBody>
                 {data.projects.map((project) => (
                   <TableRow key={project.id}>
-                    <TableCell className="max-w-[20rem] pl-4">
+                    <TableCell className="max-w-[20rem]">
                       <Link to={`/review/${project.id}`} className="block truncate font-medium underline-offset-4 hover:underline">
                         {project.name}
                       </Link>
@@ -92,7 +92,7 @@ export function ProjectsPage() {
                     <TableCell className="hidden text-muted-foreground lg:table-cell" title={dateTime(project.updatedAt)}>
                       {ago(project.updatedAt)}
                     </TableCell>
-                    <TableCell className="pr-4 text-right">
+                    <TableCell className="text-right">
                       <Button variant={project.status === "submitted" ? "default" : "ghost"} size="sm" asChild>
                         <Link to={`/review/${project.id}`}>{project.status === "submitted" ? "Review" : "Open"}</Link>
                       </Button>

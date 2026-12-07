@@ -92,11 +92,11 @@ export function UnifiedPage() {
           <Table>
             <TableHeader>
               <TableRow className="hover:bg-transparent">
-                <TableHead className="pl-4">Project</TableHead>
+                <TableHead >Project</TableHead>
                 <TableHead>Status</TableHead>
                 <TableHead className="hidden text-right sm:table-cell">Attempts</TableHead>
                 <TableHead className="hidden md:table-cell">Updated</TableHead>
-                <TableHead className="pr-4 text-right">
+                <TableHead className="text-right">
                   <span className="sr-only">Actions</span>
                 </TableHead>
               </TableRow>
@@ -104,7 +104,7 @@ export function UnifiedPage() {
             <TableBody>
               {shown.map((p) => (
                 <TableRow key={p.projectId} className="align-top">
-                  <TableCell className="max-w-[26rem] pl-4 whitespace-normal">
+                  <TableCell className="max-w-[26rem] whitespace-normal">
                     <Link to={`/review/${p.projectId}`} className="font-medium underline-offset-4 hover:underline">
                       {p.projectName ?? `Project #${p.projectId}`}
                     </Link>
@@ -126,7 +126,7 @@ export function UnifiedPage() {
                   <TableCell className="hidden text-muted-foreground md:table-cell" title={dateTime(p.updatedAt)}>
                     {ago(p.updatedAt)}
                   </TableCell>
-                  <TableCell className="pr-4 text-right">
+                  <TableCell className="text-right">
                     <RetryPush push={p} onDone={(next) => setChanged((c) => ({ ...c, [p.projectId]: { ...p, ...next } }))} />
                   </TableCell>
                 </TableRow>

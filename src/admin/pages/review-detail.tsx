@@ -308,7 +308,7 @@ function ReadmePanel({ repo }: { repo: RepoEvidence | null | undefined }) {
           {raw ? "Rendered" : "Raw markdown"}
         </Button>
       </div>
-      {raw ? <pre className="max-h-[32rem] overflow-auto rounded-lg border border-border bg-background p-3 font-mono text-[12.5px] whitespace-pre-wrap">{readme.text}</pre> : <Readme text={readme.text} base={base} />}
+      {raw ? <pre className="max-h-[32rem] overflow-auto rounded-lg border border-border bg-field p-3 font-mono text-[12.5px] whitespace-pre-wrap">{readme.text}</pre> : <Readme text={readme.text} base={base} />}
     </div>
   )
 }
@@ -428,7 +428,7 @@ function History({ history }: { history: ReviewRecord[] }) {
             <span
               className={cn(
                 "font-medium",
-                r.decision === "approved" ? "text-ok" : r.decision === "rejected" ? "text-bad" : r.decision === "changes" ? "text-info" : "text-warn",
+                r.decision === "approved" ? "text-ok" : r.decision === "rejected" ? "text-bad" : r.decision === "changes" ? "text-warn" : "text-warn",
               )}
             >
               {decisionLabel(r)}
@@ -857,7 +857,7 @@ export function ReviewDetailPage({ id }: { id: string }) {
           <h1 className="text-2xl font-semibold tracking-tight text-balance sm:text-[28px]">{project.name}</h1>
           <StatusBadge status={project.status} stage={project.reviewStage} />
           {data.updateOf ? (
-            <Badge variant="outline" className="h-6 border-info/40 bg-info/10 text-info">
+            <Badge variant="outline" className="h-6 border-info/40 bg-info/10 text-warn">
               update of #{data.updateOf.id}
             </Badge>
           ) : null}
@@ -907,7 +907,7 @@ export function ReviewDetailPage({ id }: { id: string }) {
         ) : null}
       </header>
 
-      <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+      <div className="grid items-start gap-8 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
         <div className="grid min-w-0 gap-4">
           <FlagsBar flags={flags} dismissed={dismissed} loadingEvidence={evidence.loading} onToggle={(code) => setDismissed((d) => {
             const next = new Set(d)
@@ -1054,7 +1054,7 @@ export function ReviewDetailPage({ id }: { id: string }) {
 
         <aside ref={panelRef} className="grid grid-cols-[minmax(0,1fr)] gap-4 min-w-0 lg:sticky lg:top-4 lg:max-h-[calc(100svh-2rem)] lg:overflow-y-auto lg:pr-1">
           {project.status === "submitted" ? (
-            <Panel className="p-4">
+            <Panel className="pt-4">
               <div className="mb-3">
                 <h2 className="text-base font-semibold">{stage === "t2" ? "T2 review" : "T1 review"}</h2>
                 <p className="mt-0.5 text-xs text-muted-foreground text-pretty">
@@ -1127,7 +1127,7 @@ export function ReviewDetailPage({ id }: { id: string }) {
                   <ToggleGroupItem value="approved" className="flex-1 px-1.5 data-[state=on]:bg-ok/15 data-[state=on]:text-ok">
                     Approve <Kbd className="ml-0.5 hidden 2xl:inline-flex">a</Kbd>
                   </ToggleGroupItem>
-                  <ToggleGroupItem value="changes" className="flex-1 px-1.5 data-[state=on]:bg-info/15 data-[state=on]:text-info">
+                  <ToggleGroupItem value="changes" className="flex-1 px-1.5 data-[state=on]:bg-warn/15 data-[state=on]:text-warn">
                     Changes <Kbd className="ml-0.5 hidden 2xl:inline-flex">c</Kbd>
                   </ToggleGroupItem>
                   <ToggleGroupItem value="rejected" className="flex-1 px-1.5 data-[state=on]:bg-bad/15 data-[state=on]:text-bad">
@@ -1167,7 +1167,7 @@ export function ReviewDetailPage({ id }: { id: string }) {
                         <p>Tracked is what Hackatime counted since the event start. Approved can't be higher.</p>
                         {liveHackatime?.status === "not_connected" ? <p className="text-warn">The maker hasn't connected Hackatime, so nothing was prefilled.</p> : null}
                         {project.usedAi ? (
-                          <p className="text-info">
+                          <p className="text-warn">
                             The maker declared AI use. AI-assisted work counts at one third at most
                             {Number.isFinite(claimed) && form.trackedHours ? `, so up to ${hours(round(claimed / 3))} of ${hours(round(claimed))} if it was all AI` : ""}.
                           </p>
@@ -1229,7 +1229,7 @@ export function ReviewDetailPage({ id }: { id: string }) {
                 )}
 
                 {verdict === "approved" && stage === "t2" ? (
-                  <details className="rounded-lg border border-border bg-background/50 text-xs">
+                  <details className="rounded-lg border border-border bg-field text-xs">
                     <summary className="cursor-pointer px-3 py-2 text-muted-foreground hover:text-foreground">Justification preview</summary>
                     <div className="grid gap-2 border-t border-border px-3 py-2">
                       <p className="text-faint">This is the text that would go to the Airtable submission once the Unified sync is connected. Nothing is sent now.</p>
@@ -1278,12 +1278,12 @@ export function ReviewDetailPage({ id }: { id: string }) {
                           : verdict === "returned"
                             ? "Send back to T1"
                             : "Decide"}
-                  <Kbd className="ml-auto hidden bg-background/20 text-current sm:inline-flex">Ctrl Enter</Kbd>
+                  <Kbd className="ml-auto hidden bg-black/10 text-current sm:inline-flex">Ctrl Enter</Kbd>
                 </Button>
               </fieldset>
             </Panel>
           ) : project.status === "approved" ? (
-            <Panel className="p-4">
+            <Panel className="pt-4">
               <h2 className="text-base font-semibold">Approved for {hours(project.approvedHours)}</h2>
               <p className="mt-1 text-sm text-muted-foreground text-pretty">
                 {project.reviewer ? `By ${displayName(project.reviewer)} ${ago(project.reviewedAt)}. ` : ""}
@@ -1297,7 +1297,7 @@ export function ReviewDetailPage({ id }: { id: string }) {
               {own ? <p className="mt-2 text-xs text-faint">You can't revert your own project.</p> : null}
             </Panel>
           ) : (
-            <Panel className="p-4">
+            <Panel className="pt-4">
               <h2 className="text-base font-semibold">
                 {project.status === "changes" ? "Waiting for changes" : project.status === "rejected" ? "Rejected" : "Not submitted"}
               </h2>

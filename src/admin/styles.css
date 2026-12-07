@@ -86,6 +86,7 @@
   --font-sans: "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-heading: var(--font-sans);
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  --color-gutter: var(--gutter);
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
@@ -101,6 +102,9 @@
   --color-faint: var(--faint);
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
+  --color-hover: var(--hover);
+  --color-edge: var(--edge);
+  --color-field: var(--field);
   --color-destructive: var(--destructive);
   --color-border: var(--border);
   --color-input: var(--input);
@@ -115,78 +119,77 @@
   --color-chart-4: var(--chart-4);
   --color-chart-5: var(--chart-5);
   --color-chart-6: var(--chart-6);
-  --color-sidebar: var(--sidebar);
-  --color-sidebar-foreground: var(--sidebar-foreground);
-  --color-sidebar-primary: var(--sidebar-primary);
-  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
-  --color-sidebar-accent: var(--sidebar-accent);
-  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
-  --color-sidebar-border: var(--sidebar-border);
-  --color-sidebar-ring: var(--sidebar-ring);
-  --radius-sm: calc(var(--radius) * 0.6);
-  --radius-md: calc(var(--radius) * 0.8);
-  --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) * 1.4);
-  --radius-2xl: calc(var(--radius) * 1.8);
-  --radius-3xl: calc(var(--radius) * 2.2);
-  --radius-4xl: calc(var(--radius) * 2.6);
+  --radius-sm: 6px;
+  --radius-md: 9px;
+  --radius-lg: 10px;
+  --radius-xl: 14px;
+  --radius-2xl: 16px;
+  --radius-3xl: 18px;
+  --radius-4xl: 999px;
 }
 
 :root {
   color-scheme: dark;
-  --radius: 0.75rem;
+  --radius: 10px;
+  --gutter: #000000;
   --background: #161617;
   --foreground: #eeedf2;
-  --card: #1b1b1e;
+  --card: #161617;
   --card-foreground: #eeedf2;
-  --popover: #1d1d20;
+  --popover: #202024;
   --popover-foreground: #eeedf2;
   --primary: #eeedf2;
   --primary-foreground: #141416;
   --secondary: #2c2c31;
   --secondary-foreground: #eeedf2;
-  --muted: #232326;
+  --muted: #1d1d20;
   --muted-foreground: #a3a2ab;
   --faint: #6f6e76;
   --accent: #2a2c31;
   --accent-foreground: #ffffff;
+  --hover: #1b1b1e;
+  --edge: #3b3e45;
+  --field: #141416;
   --destructive: #f5a191;
   --border: #2c2c31;
-  --input: #34343a;
+  --input: #2c2c31;
   --ring: #5f5f69;
   --ok: #90b99f;
   --warn: #e6b99d;
   --bad: #f5a191;
-  --info: #a9b8ea;
-  --chart-1: #a9b8ea;
+  --info: #a3a2ab;
+  --chart-1: #eeedf2;
   --chart-2: #90b99f;
   --chart-3: #e6b99d;
-  --chart-4: #c9a9e6;
+  --chart-4: #a3a2ab;
   --chart-5: #f5a191;
   --chart-6: #6f6e76;
-  --sidebar: #000000;
-  --sidebar-foreground: #a3a2ab;
-  --sidebar-primary: #eeedf2;
-  --sidebar-primary-foreground: #141416;
-  --sidebar-accent: #1f1f22;
-  --sidebar-accent-foreground: #ffffff;
-  --sidebar-border: #2c2c31;
-  --sidebar-ring: #5f5f69;
 }
 
 @layer base {
   * {
-    @apply border-border outline-ring/50;
+    @apply border-border;
   }
   html {
-    @apply bg-sidebar font-sans antialiased;
+    @apply bg-gutter font-sans antialiased;
     -webkit-text-size-adjust: 100%;
   }
   body {
-    @apply bg-sidebar text-foreground;
+    @apply bg-gutter text-base leading-[1.55] text-foreground;
+  }
+  :focus-visible {
+    outline: 2px solid var(--foreground);
+    outline-offset: 3px;
   }
   ::selection {
     background: #3b3e45;
+  }
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]),
+  [role="tab"],
+  [role="checkbox"],
+  [role="radio"] {
+    cursor: pointer;
   }
 }
 
@@ -216,7 +219,7 @@
     @apply text-base;
   }
   .readme a {
-    @apply text-info underline underline-offset-4;
+    @apply text-foreground underline underline-offset-4;
   }
   .readme ul {
     @apply list-disc pl-5;
@@ -231,7 +234,7 @@
     @apply rounded bg-muted px-1 py-0.5 font-mono text-[12.5px];
   }
   .readme pre {
-    @apply overflow-x-auto rounded-lg border border-border bg-background p-3;
+    @apply overflow-x-auto rounded-[10px] border border-border bg-field p-3;
   }
   .readme pre code {
     @apply bg-transparent p-0;

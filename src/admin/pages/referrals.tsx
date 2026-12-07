@@ -139,19 +139,19 @@ export function ReferralsPage() {
             <Table className={cn(loading && "opacity-60")}>
               <TableHeader>
                 <TableRow className="hover:bg-transparent">
-                  <TableHead className="w-12 pl-4">#</TableHead>
+                  <TableHead className="w-12">#</TableHead>
                   <TableHead>Referrer</TableHead>
                   <TableHead className="text-right">Active</TableHead>
                   <TableHead className="text-right">Passive</TableHead>
                   <TableHead className="hidden text-right md:table-cell">Total</TableHead>
                   <TableHead className="hidden text-right lg:table-cell">Their hours</TableHead>
-                  <TableHead className="hidden pr-4 md:table-cell">Latest</TableHead>
+                  <TableHead className="hidden md:table-cell">Latest</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {data.leaders.map((r) => (
                   <TableRow key={r.slackId} className="cursor-pointer" onClick={() => setReferrer(r.slackId)}>
-                    <TableCell className="pl-4 text-muted-foreground tabular-nums">{r.rank}</TableCell>
+                    <TableCell className="text-muted-foreground tabular-nums">{r.rank}</TableCell>
                     <TableCell className="max-w-[20rem]">
                       <button type="button" className="block max-w-full truncate text-left font-medium underline-offset-4 hover:underline" onClick={() => setReferrer(r.slackId)}>
                         {displayName(r)}
@@ -165,7 +165,7 @@ export function ReferralsPage() {
                     <TableCell className="text-right text-muted-foreground tabular-nums">{r.passive}</TableCell>
                     <TableCell className="hidden text-right tabular-nums md:table-cell">{r.referrals}</TableCell>
                     <TableCell className="hidden text-right tabular-nums lg:table-cell">{hours(r.hours)}</TableCell>
-                    <TableCell className="hidden pr-4 text-muted-foreground md:table-cell">{ago(r.latest)}</TableCell>
+                    <TableCell className="hidden text-muted-foreground md:table-cell">{ago(r.latest)}</TableCell>
                   </TableRow>
                 ))}
               </TableBody>

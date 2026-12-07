@@ -3,7 +3,6 @@ import { cn } from "cn"
 import { AlertCircleIcon, ChevronLeftIcon, ChevronRightIcon, InboxIcon, RotateCwIcon, SearchIcon } from "lucide-react"
 import { Badge } from "@/admin/components/ui/badge"
 import { Button } from "@/admin/components/ui/button"
-import { Card, CardContent } from "@/admin/components/ui/card"
 import { Input } from "@/admin/components/ui/input"
 import { Skeleton } from "@/admin/components/ui/skeleton"
 import { Link } from "@/admin/lib/router"
@@ -13,7 +12,7 @@ import { displayName, safeHref } from "@/admin/lib/format"
 const STATUS_TONE: Record<string, string> = {
   submitted: "bg-warn",
   pending: "bg-warn",
-  changes: "bg-info",
+  changes: "bg-warn",
   approved: "bg-ok",
   fulfilled: "bg-ok",
   rejected: "bg-bad",
@@ -22,7 +21,7 @@ const STATUS_TONE: Record<string, string> = {
   failed: "bg-bad",
   sent: "bg-ok",
   sending: "bg-warn",
-  dry_run: "bg-info",
+  dry_run: "bg-faint",
 }
 
 const STATUS_LABEL: Record<string, string> = {
@@ -44,7 +43,7 @@ export function StatusBadge({ status, stage, className }: { status: string; stag
   return (
     <Badge
       variant="outline"
-      className={cn("h-6 gap-1.5 rounded-full border-border bg-muted px-2.5 font-medium text-muted-foreground", status === "cancelled" && "text-faint", className)}
+      className={cn(status === "cancelled" && "text-faint", className)}
     >
       <span className={cn("size-1.5 rounded-full", STATUS_TONE[status] ?? "bg-faint")} aria-hidden="true" />
       {STATUS_LABEL[status] ?? status}
@@ -55,10 +54,10 @@ export function StatusBadge({ status, stage, className }: { status: string; stag
 
 export function PageHeader({ title, description, actions }: { title: string; description?: React.ReactNode; actions?: React.ReactNode }) {
   return (
-    <div className="mb-6 flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
+    <div className="mb-8 flex flex-wrap items-end justify-between gap-x-6 gap-y-4">
       <div className="min-w-0">
-        <h1 className="text-2xl font-semibold tracking-tight text-balance sm:text-[28px]">{title}</h1>
-        {description ? <p className="mt-1.5 max-w-prose text-sm text-muted-foreground text-pretty">{description}</p> : null}
+        <h1 className="text-[clamp(30px,4.4vw,44px)] leading-[1.04] font-semibold tracking-[-0.04em] text-balance">{title}</h1>
+        {description ? <p className="mt-3 max-w-[60ch] text-[15px] text-muted-foreground text-pretty">{description}</p> : null}
       </div>
       {actions ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}
     </div>
@@ -74,15 +73,15 @@ export function SearchBox({ value, onChange, placeholder }: { value: string; onC
     return () => window.clearTimeout(timer)
   }, [draft, value, onChange])
   return (
-    <div className="relative w-full sm:w-72">
-      <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-faint" aria-hidden="true" />
+    <div className="relative w-full sm:w-80">
+      <SearchIcon className="pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2 text-faint" aria-hidden="true" />
       <Input
         type="search"
         value={draft}
         onChange={(event) => setDraft(event.target.value)}
         placeholder={placeholder}
         aria-label={placeholder}
-        className="h-9 pl-8"
+        className="rounded-full pl-9"
       />
     </div>
   )
@@ -93,7 +92,7 @@ export function Toolbar({ children }: { children: React.ReactNode }) {
 }
 
 export function Panel({ className, children }: { className?: string; children: React.ReactNode }) {
-  return <div className={cn("overflow-hidden rounded-xl border border-border bg-card", className)}>{children}</div>
+  return <div className={cn("border-t border-border", className)}>{children}</div>
 }
 
 export function Mono({ children, className }: { children: React.ReactNode; className?: string }) {
@@ -113,16 +112,14 @@ export function UserLink({ user, showId = false }: { user: UserRef; showId?: boo
 
 export function Stat({ label, value, hint, to }: { label: string; value: React.ReactNode; hint?: React.ReactNode; to?: string }) {
   const body = (
-    <Card size="sm" className={cn("h-full gap-1 ring-border", to && "transition-colors hover:bg-muted/60")}>
-      <CardContent className="flex h-full flex-col gap-1">
-        <span className="text-[13px] text-muted-foreground">{label}</span>
-        <span className="text-[28px] leading-none font-semibold tracking-tight tabular-nums">{value}</span>
-        {hint ? <span className="mt-auto pt-1 text-xs text-faint">{hint}</span> : null}
-      </CardContent>
-    </Card>
+    <div className={cn("flex h-full flex-col gap-1.5 border-t border-border py-4 transition-colors", to && "hover:bg-hover")}>
+      <span className="text-[13.5px] text-muted-foreground">{label}</span>
+      <span className="text-[30px] leading-none font-semibold tracking-[-0.04em] tabular-nums">{value}</span>
+      {hint ? <span className="mt-auto pt-1 text-[13px] text-faint">{hint}</span> : null}
+    </div>
   )
   return to ? (
-    <Link to={to} className="block rounded-xl focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
+    <Link to={to} className="block">
       {body}
     </Link>
   ) : (
@@ -134,7 +131,7 @@ export function Pager({ offset, total, pageSize, onChange }: { offset: number; t
   if (total <= pageSize && offset === 0) return null
   const end = Math.min(offset + pageSize, total)
   return (
-    <div className="flex items-center justify-between gap-3 border-t border-border px-3 py-2.5 text-sm text-muted-foreground">
+    <div className="flex items-center justify-between gap-3 py-3 text-sm text-muted-foreground">
       <span className="tabular-nums">
         {total ? offset + 1 : 0}-{end} of {total}
       </span>
@@ -154,11 +151,9 @@ export function Pager({ offset, total, pageSize, onChange }: { offset: number; t
 
 export function Empty({ title, children, icon: Icon = InboxIcon }: { title: string; children?: React.ReactNode; icon?: React.ComponentType<{ className?: string }> }) {
   return (
-    <div className="flex flex-col items-center justify-center gap-2 px-6 py-14 text-center">
-      <span className="grid size-10 place-items-center rounded-full bg-muted text-faint">
-        <Icon className="size-5" />
-      </span>
-      <p className="font-medium">{title}</p>
+    <div className="flex flex-col items-center justify-center gap-2 px-6 py-14 text-center text-muted-foreground">
+      <Icon className="size-5 text-faint" />
+      <p className="font-medium text-foreground">{title}</p>
       {children ? <p className="max-w-sm text-sm text-muted-foreground text-pretty">{children}</p> : null}
     </div>
   )
@@ -167,9 +162,7 @@ export function Empty({ title, children, icon: Icon = InboxIcon }: { title: stri
 export function Failure({ error, onRetry }: { error: ApiError; onRetry?: () => void }) {
   return (
     <div className="flex flex-col items-center justify-center gap-3 px-6 py-14 text-center" role="alert">
-      <span className="grid size-10 place-items-center rounded-full bg-destructive/15 text-destructive">
-        <AlertCircleIcon className="size-5" />
-      </span>
+      <AlertCircleIcon className="size-5 text-bad" />
       <p className="font-medium">Couldn't load this</p>
       <p className="max-w-sm text-sm text-muted-foreground">{error.message}</p>
       {onRetry ? (
@@ -186,9 +179,9 @@ export function RowsSkeleton({ rows = 6, columns = 5 }: { rows?: number; columns
   return (
     <div className="divide-y divide-border" aria-busy="true" aria-label="Loading">
       {Array.from({ length: rows }, (_, i) => (
-        <div key={i} className="flex items-center gap-4 px-3 py-3.5">
+        <div key={i} className="flex items-center gap-4 py-4">
           {Array.from({ length: columns }, (_, j) => (
-            <Skeleton key={j} className={cn("h-4 bg-muted", j === 0 ? "w-40 flex-none" : "flex-1")} />
+            <Skeleton key={j} className={cn("h-4 rounded-full bg-[#232326]", j === 0 ? "w-40 flex-none" : "flex-1")} />
           ))}
         </div>
       ))}
@@ -212,22 +205,22 @@ export function Section({
   bodyClassName?: string
 }) {
   return (
-    <Panel className={cn("flex flex-col", className)}>
-      <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2 border-b border-border px-4 py-3">
+    <section className={cn("flex flex-col", className)}>
+      <div className="mb-3 flex flex-wrap items-end justify-between gap-x-4 gap-y-2">
         <div className="min-w-0">
-          <h2 className="text-sm font-medium">{title}</h2>
-          {description ? <p className="mt-0.5 text-xs text-muted-foreground text-pretty">{description}</p> : null}
+          <h2 className="text-xl leading-tight font-semibold tracking-[-0.02em]">{title}</h2>
+          {description ? <p className="mt-1 text-[13.5px] text-faint text-pretty">{description}</p> : null}
         </div>
         {actions ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}
       </div>
-      <div className={cn("flex-1 p-4", bodyClassName)}>{children}</div>
-    </Panel>
+      <div className={cn("flex-1 border-t border-border pt-4", bodyClassName)}>{children}</div>
+    </section>
   )
 }
 
 export function Segmented<T extends string>({ value, options, onChange, label }: { value: T; options: readonly (readonly [T, string])[]; onChange: (value: T) => void; label: string }) {
   return (
-    <div role="radiogroup" aria-label={label} className="inline-flex h-8 items-center rounded-lg bg-muted p-0.5">
+    <div role="radiogroup" aria-label={label} className="inline-flex items-center gap-1">
       {options.map(([key, text]) => (
         <button
           key={key}
@@ -236,8 +229,8 @@ export function Segmented<T extends string>({ value, options, onChange, label }:
           aria-checked={value === key}
           onClick={() => onChange(key)}
           className={cn(
-            "h-7 rounded-md px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring",
-            value === key && "bg-background text-foreground shadow-sm",
+            "h-8 rounded-[9px] border border-transparent px-3 text-[13px] font-medium text-muted-foreground transition-colors hover:bg-[#1f1f22] hover:text-foreground",
+            value === key && "border-edge bg-accent text-white hover:bg-accent",
           )}
         >
           {text}

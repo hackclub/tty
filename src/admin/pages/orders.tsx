@@ -22,13 +22,13 @@ export function OrderTable({ orders, onChange, showUser = true, dim = false }: {
     <Table className={cn(dim && "opacity-60")}>
       <TableHeader>
         <TableRow className="hover:bg-transparent">
-          <TableHead className="pl-4">Order</TableHead>
+          <TableHead >Order</TableHead>
           {showUser ? <TableHead className="hidden md:table-cell">User</TableHead> : null}
           <TableHead className="text-right">Shells</TableHead>
           <TableHead className="hidden text-right sm:table-cell">Value</TableHead>
           <TableHead>Status</TableHead>
           <TableHead className="hidden lg:table-cell">Placed</TableHead>
-          <TableHead className="pr-4 text-right">
+          <TableHead className="text-right">
             <span className="sr-only">Actions</span>
           </TableHead>
         </TableRow>
@@ -36,7 +36,7 @@ export function OrderTable({ orders, onChange, showUser = true, dim = false }: {
       <TableBody>
         {orders.map((order) => (
           <TableRow key={order.id}>
-            <TableCell className="max-w-[16rem] pl-4">
+            <TableCell className="max-w-[16rem]">
               <Link to={`/orders/${order.id}`} className="block truncate font-medium underline-offset-4 hover:underline">
                 {order.quantity > 1 ? `${order.quantity} x ` : ""}
                 {order.prizeName}
@@ -62,7 +62,7 @@ export function OrderTable({ orders, onChange, showUser = true, dim = false }: {
             <TableCell className="hidden text-muted-foreground lg:table-cell" title={dateTime(order.createdAt)}>
               {ago(order.createdAt)}
             </TableCell>
-            <TableCell className="pr-4">
+            <TableCell >
               <OrderActions order={order} onDone={(result) => onChange(result.order)} />
             </TableCell>
           </TableRow>

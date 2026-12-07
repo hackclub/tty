@@ -34,13 +34,13 @@ function row(format: (value: number) => string, config: ChartConfig) {
 export function DayChart({ data, series, kind, height = 240, format = (v) => v.toLocaleString("en"), axisFormat = (v) => compact.format(v), legend = series.length > 1, decimals = false }: DayChartProps) {
   const config = React.useMemo(() => Object.fromEntries(series.map((s) => [s.key, { label: s.label, color: s.color }])) as ChartConfig, [series])
   const parts = [
-    <CartesianGrid key="grid" vertical={false} strokeDasharray="3 3" />,
+    <CartesianGrid key="grid" vertical={false} />,
     <XAxis key="x" dataKey="day" tickLine={false} axisLine={false} tickMargin={8} minTickGap={28} tickFormatter={dayLabel} />,
     <YAxis key="y" tickLine={false} axisLine={false} width={40} tickMargin={4} allowDecimals={decimals} tickFormatter={axisFormat} />,
     <ChartTooltip
       key="tip"
-      cursor={kind === "bar" || kind === "stacked" ? { fill: "var(--muted)", opacity: 0.6 } : { stroke: "var(--border)" }}
-      content={<ChartTooltipContent className="min-w-40 bg-popover" labelFormatter={(_, payload) => dayLabel(String(payload?.[0]?.payload?.day ?? ""))} formatter={row(format, config)} />}
+      cursor={kind === "bar" || kind === "stacked" ? { fill: "var(--hover)" } : { stroke: "var(--border)" }}
+      content={<ChartTooltipContent className="min-w-40" labelFormatter={(_, payload) => dayLabel(String(payload?.[0]?.payload?.day ?? ""))} formatter={row(format, config)} />}
     />,
     legend ? <ChartLegend key="legend" content={<ChartLegendContent className="flex-wrap" />} /> : null,
   ]
@@ -79,7 +79,7 @@ export function DayChart({ data, series, kind, height = 240, format = (v) => v.t
             dataKey={s.key}
             stackId={kind === "stacked" ? "stack" : undefined}
             fill={`var(--color-${s.key})`}
-            radius={kind === "stacked" ? (i === series.length - 1 ? [3, 3, 0, 0] : 0) : [3, 3, 0, 0]}
+            radius={kind === "stacked" ? (i === series.length - 1 ? [2, 2, 0, 0] : 0) : [2, 2, 0, 0]}
             isAnimationActive={false}
           />
         ))}

@@ -1,36 +1,8 @@
 import * as React from "react"
-import {
-  ActivityIcon,
-  ArrowUpRightIcon,
-  BarChart3Icon,
-  ClipboardCheckIcon,
-  CogIcon,
-  FolderGit2Icon,
-  GiftIcon,
-  LayoutDashboardIcon,
-  SendIcon,
-  ServerCogIcon,
-  ShieldIcon,
-  ShoppingBagIcon,
-  UsersIcon,
-} from "lucide-react"
-import {
-  Sidebar,
-  SidebarContent,
-  SidebarFooter,
-  SidebarGroup,
-  SidebarGroupContent,
-  SidebarGroupLabel,
-  SidebarHeader,
-  SidebarInset,
-  SidebarMenu,
-  SidebarMenuBadge,
-  SidebarMenuButton,
-  SidebarMenuItem,
-  SidebarProvider,
-  SidebarTrigger,
-  useSidebar,
-} from "@/admin/components/ui/sidebar"
+import { ChevronDownIcon } from "lucide-react"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/admin/components/ui/dropdown-menu"
+import { cn } from "cn"
+import { Button } from "@/admin/components/ui/button"
 import { Toaster } from "@/admin/components/ui/sonner"
 import { TooltipProvider } from "@/admin/components/ui/tooltip"
 import { Empty } from "@/admin/components/common"
@@ -57,34 +29,34 @@ type Role = "admin" | "reviewer"
 
 type Me = { admin: { slackId: string; name: string }; role: Role; badges: { review: number; orders: number } }
 
-type NavItem = { to: string; label: string; icon: React.ComponentType; badge: "review" | "orders" | null; also?: string[]; reviewer?: boolean }
+type NavItem = { to: string; label: string; badge: "review" | "orders" | null; also?: string[]; reviewer?: boolean }
 
 const NAV: { label: string | null; items: NavItem[] }[] = [
   {
     label: null,
     items: [
-      { to: "/", label: "Overview", icon: LayoutDashboardIcon, badge: null },
-      { to: "/review", label: "Review", icon: ClipboardCheckIcon, badge: "review", reviewer: true },
-      { to: "/orders", label: "Orders", icon: ShoppingBagIcon, badge: "orders" },
+      { to: "/", label: "Overview", badge: null },
+      { to: "/review", label: "Review", badge: "review", reviewer: true },
+      { to: "/orders", label: "Orders", badge: "orders" },
     ],
   },
   {
     label: "People and projects",
     items: [
-      { to: "/signups", label: "Signups", icon: UsersIcon, badge: null, also: ["/users"] },
-      { to: "/projects", label: "Projects", icon: FolderGit2Icon, badge: null },
-      { to: "/referrals", label: "Referrals", icon: GiftIcon, badge: null },
-      { to: "/analytics", label: "Analytics", icon: BarChart3Icon, badge: null },
+      { to: "/signups", label: "Signups", badge: null, also: ["/users"] },
+      { to: "/projects", label: "Projects", badge: null },
+      { to: "/referrals", label: "Referrals", badge: null },
+      { to: "/analytics", label: "Analytics", badge: null },
     ],
   },
   {
     label: "Operations",
     items: [
-      { to: "/unified", label: "Unified", icon: SendIcon, badge: null },
-      { to: "/shop-settings", label: "Shop settings", icon: CogIcon, badge: null },
-      { to: "/team", label: "Team", icon: ShieldIcon, badge: null },
-      { to: "/activity", label: "Activity", icon: ActivityIcon, badge: null },
-      { to: "/system", label: "System", icon: ServerCogIcon, badge: null },
+      { to: "/unified", label: "Unified", badge: null },
+      { to: "/shop-settings", label: "Shop settings", badge: null },
+      { to: "/team", label: "Team", badge: null },
+      { to: "/activity", label: "Activity", badge: null },
+      { to: "/system", label: "System", badge: null },
     ],
   },
 ]
@@ -120,29 +92,124 @@ function route(path: string, role: Role | null): { title: string; page: React.Re
   return { title: "Not found", page: <Empty title="There's no admin page here" /> }
 }
 
-function Nav({ me, items }: { me: Me | null; items: NavItem[] }) {
-  const { path } = useLocation()
-  const { setOpenMobile } = useSidebar()
-  const current = section(path) === "/" && me?.role === "reviewer" ? "/review" : section(path)
+const SITE_TABS = [
+  ["/", "tty"],
+  ["/terminal", "Terminal"],
+  ["/me/projects", "Projects"],
+  ["/me/shop", "Shop"],
+  ["/me/refer", "Refer"],
+  ["/guides/", "Guides"],
+]
+
+function TabBar({ me }: { me: Me | null }) {
+  const name = me?.admin.name ?? ""
+  const current = React.useRef<HTMLAnchorElement>(null)
+  React.useEffect(() => {
+    const el = current.current
+    if (el) el.parentElement!.scrollLeft = el.offsetLeft + el.offsetWidth - el.parentElement!.clientWidth + 72
+  }, [])
   return (
-    <SidebarMenu>
-      {items.map((item) => {
-        const count = item.badge && me ? me.badges[item.badge] : 0
-        return (
-          <SidebarMenuItem key={item.to}>
-            <SidebarMenuButton asChild isActive={current === item.to || Boolean(item.also?.includes(current))} tooltip={item.label}>
-              <Link to={item.to} onClick={() => setOpenMobile(false)}>
-                <item.icon />
-                <span>{item.label}</span>
-              </Link>
-            </SidebarMenuButton>
-            {count ? <SidebarMenuBadge className="tabular-nums">{count}</SidebarMenuBadge> : null}
-          </SidebarMenuItem>
-        )
-      })}
-    </SidebarMenu>
+    <div className="flex min-w-0 flex-none items-center gap-2">
+      <nav aria-label="site" className="no-scrollbar relative flex min-w-0 flex-1 items-center gap-1 overflow-x-auto pr-7 max-sm:[mask-image:linear-gradient(to_right,#000_calc(100%-32px),transparent)] sm:pr-0">
+        {SITE_TABS.map(([href, label]) => (
+          <a key={href} href={href} className="inline-flex h-[34px] flex-none items-center rounded-[9px] border border-transparent px-3.5 text-[13.5px] font-medium whitespace-nowrap text-muted-foreground transition-colors hover:bg-[#1f1f22] hover:text-foreground">
+            {label}
+          </a>
+        ))}
+        <Link ref={current} to="/" aria-current="page" className="inline-flex h-[34px] flex-none items-center rounded-[9px] border border-[#3b3e45] bg-[#2a2c31] px-3.5 text-[13.5px] font-medium whitespace-nowrap text-white">
+          Admin
+        </Link>
+      </nav>
+      {me ? (
+        <a href="/me" className="inline-flex h-[34px] flex-none items-center gap-2 rounded-full py-0 pr-3 pl-1 text-[13.5px] font-medium text-muted-foreground transition-colors hover:bg-[#1f1f22] hover:text-foreground max-sm:pr-1">
+          <span className="grid size-[26px] place-items-center rounded-full bg-gradient-to-br from-[#3b3e45] to-[#26272b] text-xs font-semibold text-foreground" aria-hidden="true">
+            {initials(name)}
+          </span>
+          <span className="max-w-[16ch] truncate max-sm:hidden">{name}</span>
+        </a>
+      ) : null}
+    </div>
   )
 }
+
+function isCurrent(item: NavItem, current: string) {
+  return current === item.to || Boolean(item.also?.includes(current))
+}
+
+function SideNav({ me, groups, current }: { me: Me | null; groups: NavGroup[]; current: string }) {
+  return (
+    <nav aria-label="admin" className="hidden w-[208px] flex-none md:block">
+      <div className="sticky top-6 grid gap-7">
+        {groups.map((group) => (
+          <div key={group.label ?? "main"}>
+            {group.label ? <p className="mb-1 text-[12.5px] text-faint">{group.label}</p> : null}
+            <ul className="border-t border-border">
+              {group.items.map((item) => {
+                const count = item.badge && me ? me.badges[item.badge] : 0
+                const on = isCurrent(item, current)
+                return (
+                  <li key={item.to}>
+                    <Link
+                      to={item.to}
+                      aria-current={on ? "page" : undefined}
+                      className={cn("flex items-center gap-2 border-b border-border px-1.5 py-2.5 text-[14.5px] transition-colors hover:bg-hover hover:text-foreground", on ? "font-medium text-foreground" : "text-muted-foreground")}
+                    >
+                      <span className={cn("size-1.5 flex-none rounded-full", on ? "bg-foreground" : "bg-transparent")} aria-hidden="true" />
+                      <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                      {count ? <span className="text-[13px] text-muted-foreground tabular-nums">{count}</span> : null}
+                    </Link>
+                  </li>
+                )
+              })}
+            </ul>
+          </div>
+        ))}
+        <a href="/" className="px-1.5 text-[14px] text-faint underline-offset-4 hover:text-foreground hover:underline">
+          Back to tty
+        </a>
+      </div>
+    </nav>
+  )
+}
+
+function MenuNav({ me, groups, current }: { me: Me | null; groups: NavGroup[]; current: string }) {
+  const active = groups.flatMap((g) => g.items).find((item) => isCurrent(item, current))
+  return (
+    <div className="mb-6 md:hidden">
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button variant="outline" className="w-full justify-between" aria-label="Admin sections">
+            <span>{active?.label ?? "Menu"}</span>
+            <ChevronDownIcon />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="start" className="w-(--radix-dropdown-menu-trigger-width)">
+          {groups.map((group) => (
+            <DropdownMenuGroup key={group.label ?? "main"}>
+              {group.label ? <DropdownMenuLabel className="text-faint">{group.label}</DropdownMenuLabel> : null}
+              {group.items.map((item) => {
+                const count = item.badge && me ? me.badges[item.badge] : 0
+                return (
+                  <DropdownMenuItem key={item.to} asChild>
+                    <Link to={item.to} className="justify-between">
+                      <span>{item.label}</span>
+                      {count ? <span className="text-muted-foreground tabular-nums">{count}</span> : null}
+                    </Link>
+                  </DropdownMenuItem>
+                )
+              })}
+            </DropdownMenuGroup>
+          ))}
+          <DropdownMenuItem asChild>
+            <a href="/">Back to tty</a>
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
+  )
+}
+
+type NavGroup = { label: string | null; items: NavItem[] }
 
 function Shell() {
   const { path } = useLocation()
@@ -156,64 +223,26 @@ function Shell() {
   }, [path, reloadMe])
   const role = me.data?.role ?? null
   const { title, page } = route(path, role)
-  const nav = NAV.map((group) => ({ ...group, items: group.items.filter((item) => role === "admin" || (role === "reviewer" && item.reviewer)) })).filter((group) => group.items.length)
+  const groups: NavGroup[] = NAV.map((group) => ({ ...group, items: group.items.filter((item) => role === "admin" || (role === "reviewer" && item.reviewer)) })).filter((group) => group.items.length)
+  const current = section(path) === "/" && role === "reviewer" ? "/review" : section(path)
 
   React.useEffect(() => {
     document.title = `${title} - tty admin`
   }, [title])
 
   return (
-    <SidebarProvider>
-      <Sidebar variant="inset" collapsible="offcanvas">
-        <SidebarHeader>
-          <Link to="/" className="flex items-center gap-2.5 rounded-lg px-2 py-1.5">
-            <img src="/ico.png" alt="" width={24} height={24} className="size-6 rounded-md" />
-            <span className="text-[15px] font-semibold tracking-tight text-foreground">tty admin</span>
-          </Link>
-        </SidebarHeader>
-        <SidebarContent>
-          {nav.map((group) => (
-            <SidebarGroup key={group.label ?? "main"}>
-              {group.label ? <SidebarGroupLabel>{group.label}</SidebarGroupLabel> : null}
-              <SidebarGroupContent>
-                <Nav me={me.data} items={group.items} />
-              </SidebarGroupContent>
-            </SidebarGroup>
-          ))}
-        </SidebarContent>
-        <SidebarFooter>
-          <SidebarMenu>
-            <SidebarMenuItem>
-              <SidebarMenuButton asChild>
-                <a href="/">
-                  <ArrowUpRightIcon />
-                  <span>Back to tty</span>
-                </a>
-              </SidebarMenuButton>
-            </SidebarMenuItem>
-          </SidebarMenu>
-          {me.data ? (
-            <div className="flex items-center gap-2.5 px-2 py-1.5">
-              <span className="grid size-7 flex-none place-items-center rounded-full bg-gradient-to-br from-[#3b3e45] to-[#26272b] text-xs font-semibold text-foreground">
-                {initials(me.data.admin.name)}
-              </span>
-              <span className="min-w-0 leading-tight">
-                <span className="block truncate text-sm text-foreground">{me.data.admin.name}</span>
-                <span className="block truncate font-mono text-[11px] text-faint">{me.data.admin.slackId}</span>
-              </span>
-            </div>
-          ) : null}
-        </SidebarFooter>
-      </Sidebar>
-      <SidebarInset className="min-w-0">
-        <header className="sticky top-0 z-20 flex h-12 items-center gap-2 border-b border-border bg-background/90 px-3 backdrop-blur md:rounded-t-xl md:px-4">
-          <SidebarTrigger className="-ml-1" />
-          <span className="h-4 w-px bg-border" aria-hidden="true" />
-          <span className="truncate text-sm font-medium">{title}</span>
-        </header>
-        <div className="mx-auto w-full max-w-6xl min-w-0 px-4 pt-6 pb-16 md:px-8 md:pt-8">{page}</div>
-      </SidebarInset>
-    </SidebarProvider>
+    <div className="grid min-h-dvh grid-cols-[minmax(0,1fr)] p-2">
+      <main className="flex min-w-0 flex-col rounded-[18px] bg-background p-3">
+        <TabBar me={me.data} />
+        <div className="mx-auto flex w-full max-w-[1400px] min-w-0 flex-1 gap-10 px-[clamp(8px,3vw,32px)] pt-[clamp(28px,6vh,56px)] pb-14">
+          <SideNav me={me.data} groups={groups} current={current} />
+          <div className="min-w-0 flex-1">
+            <MenuNav me={me.data} groups={groups} current={current} />
+            {page}
+          </div>
+        </div>
+      </main>
+    </div>
   )
 }
 
@@ -222,7 +251,7 @@ export function App() {
     <RouterProvider>
       <TooltipProvider delayDuration={300}>
         <Shell />
-        <Toaster position="bottom-right" richColors={false} closeButton />
+        <Toaster position="bottom-center" richColors={false} closeButton />
       </TooltipProvider>
     </RouterProvider>
   )

@@ -176,7 +176,7 @@ export function ReviewQueuePage() {
           <Table className={cn(loading && "opacity-60")}>
             <TableHeader>
               <TableRow className="hover:bg-transparent">
-                <TableHead className="pl-4">Project</TableHead>
+                <TableHead >Project</TableHead>
                 <TableHead className="hidden md:table-cell">Maker</TableHead>
                 <TableHead className="text-right">Tracked</TableHead>
                 <TableHead>{inQueue ? "Waiting" : "Updated"}</TableHead>
@@ -199,7 +199,7 @@ export function ReviewQueuePage() {
                     navigate(`/review/${row.id}`)
                   }}
                 >
-                  <TableCell className="max-w-[18rem] pl-4">
+                  <TableCell className="max-w-[18rem]">
                     <Link to={`/review/${row.id}`} className="block truncate font-medium underline-offset-4 hover:underline">
                       {row.name}
                     </Link>
