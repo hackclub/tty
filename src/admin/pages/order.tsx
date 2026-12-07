@@ -8,7 +8,7 @@ import { FulfilmentNote } from "@/admin/components/fulfilment-note"
 import { FulfilmentPanel } from "@/admin/components/fulfilment"
 import { OrderActions } from "@/admin/components/order-actions"
 import { OrderTable } from "@/admin/pages/orders"
-import { useResource, type Identity, type Order, type OrderDetail } from "@/admin/lib/api"
+import { useResource, type Order, type OrderDetail } from "@/admin/lib/api"
 import { ago, date, dateTime, dollars, shells } from "@/admin/lib/format"
 import { Link } from "@/admin/lib/router"
 
@@ -22,7 +22,7 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
 }
 
 export function OrderPage({ id }: { id: string }) {
-  const { data, error, reload } = useResource<OrderDetail & { fulfilment: Identity }>(`/api/admin/orders?id=${encodeURIComponent(id)}`)
+  const { data, error, reload } = useResource<OrderDetail>(`/api/admin/orders?id=${encodeURIComponent(id)}`)
   const [order, setOrder] = React.useState<Order | null>(null)
   React.useEffect(() => setOrder(data?.order ?? null), [data])
 
@@ -84,6 +84,10 @@ export function OrderPage({ id }: { id: string }) {
               <Row label="Rate">{order.rate !== null ? `$${order.rate} per shell` : "-"}</Row>
               <Row label="Value">{order.valueCents !== null ? dollars(order.valueCents) : "-"}</Row>
               <Row label="Quantity">{order.quantity}</Row>
+              <Row label="Ship country">
+                {order.shipCountry ?? "-"}
+                {order.countryMismatch ? <span className="ml-2 text-bad">differs from the maker's current country</span> : null}
+              </Row>
               <Row label="Placed">{dateTime(order.createdAt)}</Row>
             </dl>
           </Section>
@@ -105,7 +109,7 @@ export function OrderPage({ id }: { id: string }) {
             </dl>
           </Section>
         </div>
-        <FulfilmentPanel data={data.fulfilment} />
+        <FulfilmentPanel order={order.id} />
       </div>
 
       {data.otherOrders.length ? (

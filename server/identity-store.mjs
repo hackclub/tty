@@ -1,5 +1,6 @@
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { hcaIdentity } from "./hca.mjs";
+import { regionForCountry } from "../src/lib/regions.mjs";
 import { identityKeys } from "./keys.mjs";
 import { rsvpStore } from "./rsvp-store.mjs";
 
@@ -13,6 +14,8 @@ CREATE TABLE IF NOT EXISTS identities (
   ysws_eligible boolean,
   updated_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE identities ADD COLUMN IF NOT EXISTS region text;
+ALTER TABLE identities ADD COLUMN IF NOT EXISTS region_changed_at timestamptz;
 `;
 
 export const IDENTITY_KEYS = [
@@ -46,6 +49,7 @@ const REQUIRED = {
 };
 
 export const IDENTITY_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+export const REGION_LOCK_MS = 30 * 24 * 60 * 60 * 1000;
 export const identityStale = (checkedAt, now = Date.now()) => !checkedAt || now - new Date(checkedAt).getTime() > IDENTITY_MAX_AGE_MS;
 
 const text = (value) => (typeof value === "string" ? value.trim().slice(0, 300) : "");
@@ -145,12 +149,16 @@ class IdentityStore {
     const sealed = seal(slackId, merged);
     if (!sealed) return { stored: false, reason: "neither IDENTITY_ENCRYPTION_KEY nor SESSION_SECRET is set" };
     const missing = missingOf(merged);
+    const previousRegion = row ? (row.region ?? regionForCountry(previous.country)) : null;
+    const region = regionForCountry(merged.country) ?? previousRegion;
+    const regionChanged = previousRegion !== null && previousRegion !== region;
     await (await this.db()).query(
-      `INSERT INTO identities (slack_id, sealed, complete, missing, verification_status, ysws_eligible, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6, now())
+      `INSERT INTO identities (slack_id, sealed, complete, missing, verification_status, ysws_eligible, region, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, now())
        ON CONFLICT (slack_id) DO UPDATE SET sealed = EXCLUDED.sealed, complete = EXCLUDED.complete, missing = EXCLUDED.missing,
-         verification_status = EXCLUDED.verification_status, ysws_eligible = EXCLUDED.ysws_eligible, updated_at = now()`,
-      [slackId, sealed, missing.length === 0, missing, merged.verificationStatus, merged.yswsEligible],
+         verification_status = EXCLUDED.verification_status, ysws_eligible = EXCLUDED.ysws_eligible, region = EXCLUDED.region,
+         region_changed_at = CASE WHEN $8 THEN now() ELSE identities.region_changed_at END, updated_at = now()`,
+      [slackId, sealed, missing.length === 0, missing, merged.verificationStatus, merged.yswsEligible, region, regionChanged],
     );
     return { stored: true, complete: missing.length === 0 };
   }
@@ -180,7 +188,7 @@ export async function identityFor(slackId) {
   const row = await identityStore.row(slackId);
   if (!row) return null;
   const identity = await identityStore.open(slackId, row);
-  return identity ? { ...identity, updatedAt: row.updated_at.toISOString() } : null;
+  return identity ? { ...identity, updatedAt: row.updated_at.toISOString(), regionChangedAt: row.region_changed_at ? row.region_changed_at.toISOString() : null } : null;
 }
 
 export async function identityStatus(slackId) {
@@ -210,4 +218,13 @@ export async function identityProblem(slackId, { requireVerified = false } = {})
       : `verify your identity at auth.hackclub.com first, then ${RELOGIN}`;
   }
   return null;
+}
+
+export async function regionChangeProblem(slackId, now = Date.now()) {
+  const row = await identityStore.row(slackId);
+  if (!row?.region_changed_at) return null;
+  const opens = row.region_changed_at.getTime() + REGION_LOCK_MS;
+  if (opens <= now) return null;
+  const date = new Date(opens).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
+  return `your address region changed recently, orders open again on ${date}`;
 }

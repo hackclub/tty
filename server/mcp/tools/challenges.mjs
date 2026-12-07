@@ -21,6 +21,7 @@ export function challengeTools() {
   return [
     readTool({
       name: "list_challenges",
+      makerText: true,
       title: "List challenges",
       description: "Every challenge with its multiplier, window, whether it is running right now, and how many projects entered it and shipped before the deadline. Read only.",
       minRole: "admin",

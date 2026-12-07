@@ -1,12 +1,14 @@
 import { origin } from "../http.mjs";
 
-export const SCOPES = ["tty:read", "tty:write"];
+export const SCOPES = ["tty:read", "tty:write", "tty:sensitive"];
+export const DEFAULT_SCOPES = ["tty:read", "tty:write"];
 export const ACCESS_TTL_S = 60 * 60;
 export const REFRESH_TTL_DAYS = 30;
 export const REFRESH_FAMILY_DAYS = 90;
 export const PERSONAL_MAX_DAYS = 365;
 export const PERSONAL_DEFAULT_DAYS = 30;
 export const PERSONAL_MAX_PER_USER = 20;
+export const SENSITIVE_MAX_DAYS = 7;
 
 export function issuer(req) {
   const configured = (process.env.APP_URL ?? "").trim();
@@ -26,8 +28,8 @@ export function parseScopes(value) {
     .split(/\s+/)
     .filter((scope) => SCOPES.includes(scope));
   const unique = [...new Set(asked)];
-  if (!unique.length) return [...SCOPES];
-  if (unique.includes("tty:write") && !unique.includes("tty:read")) unique.unshift("tty:read");
+  if (!unique.length) return [...DEFAULT_SCOPES];
+  if ((unique.includes("tty:write") || unique.includes("tty:sensitive")) && !unique.includes("tty:read")) unique.unshift("tty:read");
   return unique;
 }
 

@@ -6,9 +6,9 @@ import { isBanned } from "./session.mjs";
 import { isSlackId } from "./slack-invite.mjs";
 import { hackatimeStartDate } from "./hackatime.mjs";
 import { hackatimeStore } from "./hackatime-store.mjs";
-import { identityStore } from "./identity-store.mjs";
+import { identityFor, identityStore } from "./identity-store.mjs";
 import { announceShip } from "./announce.mjs";
-import { NOTIFY, orderMessage, reviewMessage, sendMakerDm } from "./maker-dm.mjs";
+import { NOTIFY, orderMessage, referralMessage, reviewMessage, sendMakerDm } from "./maker-dm.mjs";
 import { formatShells } from "../src/lib/shells.mjs";
 import { REVIEW_SCHEMA } from "./review-schema.mjs";
 import { cachedEvidence, evidenceFlags, normaliseRepoUrl } from "./review-evidence.mjs";
@@ -89,6 +89,8 @@ const CLAIM_MS = CLAIM_MINUTES * 60_000;
 const hours = (value) => Math.round(Number(value) * 100) / 100;
 const iso = (value) => (value ? value.toISOString() : null);
 const like = (q) => `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+const own = (table, key, fallback) => (typeof key === "string" && Object.hasOwn(table, key) ? table[key] : fallback);
+const NON_OWNER_DAILY_GRANT = 200;
 const ownerIds = () =>
   new Set(
     (process.env.ADMIN_SLACK_IDS ?? "")
@@ -99,7 +101,7 @@ const ownerIds = () =>
 const isSeeded = (slackId) => /^UFAKE/.test(slackId ?? "");
 const toUser = (slackId, name) => ({ slackId, name: name ?? null });
 
-const PROJECT_SELECT = `SELECT p.*, s.name AS user_name, rv.name AS reviewer_name, cl.name AS claimer_name, ch.title AS challenge_title, ${bannedOf("p.slack_id")} AS user_banned
+const PROJECT_SELECT = `SELECT p.*, s.name AS user_name, rv.name AS reviewer_name, cl.name AS claimer_name, ch.title AS challenge_title, ch.starts_at AS challenge_starts_at, ch.ends_at AS challenge_ends_at, ${bannedOf("p.slack_id")} AS user_banned
   FROM projects p
   LEFT JOIN challenges ch ON ch.slug = p.challenge_slug
   LEFT JOIN rsvps s ON s.slack_id = p.slack_id
@@ -140,7 +142,7 @@ const toProject = (r) => ({
   claimedHours: r.claimed_hours === null || r.claimed_hours === undefined ? null : hours(r.claimed_hours),
   fastPass: isFastPass(r.claimed_hours),
   challengeMultiplier: r.challenge_multiplier === null || r.challenge_multiplier === undefined ? null : Number(r.challenge_multiplier),
-  challenge: r.challenge_slug ? { slug: r.challenge_slug, title: r.challenge_title ?? r.challenge_slug, multiplier: r.challenge_multiplier === null || r.challenge_multiplier === undefined ? null : Number(r.challenge_multiplier) } : null,
+  challenge: r.challenge_slug ? { slug: r.challenge_slug, title: r.challenge_title ?? r.challenge_slug, startsAt: iso(r.challenge_starts_at), endsAt: iso(r.challenge_ends_at), multiplier: r.challenge_multiplier === null || r.challenge_multiplier === undefined ? null : Number(r.challenge_multiplier) } : null,
   userBanned: r.user_banned === true,
   submittedAt: iso(r.submitted_at),
   reviewedAt: iso(r.reviewed_at),
@@ -233,6 +235,12 @@ async function notifyMaker(db, review, message) {
   return dm;
 }
 
+async function countryMismatch(order) {
+  if (!order.ship_country) return false;
+  const current = (await identityFor(order.slack_id).catch(() => null))?.country;
+  return Boolean(current) && current.trim().toLowerCase() !== order.ship_country.trim().toLowerCase();
+}
+
 async function grantReferralReward(client, referredSlackId, actor) {
   await client.query("SAVEPOINT referral_reward");
   try {
@@ -242,13 +250,14 @@ async function grantReferralReward(client, referredSlackId, actor) {
       return null;
     }
     const { rows } = await client.query(
-      `SELECT r.referrer_slack_id, coalesce(s.name, r.referred_slack_id) AS name,
+      `SELECT r.referrer_slack_id, coalesce(s.name, 'someone') AS name,
          (SELECT coalesce(sum(approved_hours), 0) FROM projects WHERE slack_id = $1 AND (status = 'approved' OR is_update)) AS hours
        FROM referrals r LEFT JOIN rsvps s ON s.slack_id = r.referred_slack_id WHERE r.referred_slack_id = $1`,
       [referredSlackId],
     );
     const row = rows[0];
     let granted = null;
+    let reward = null;
     if (row && row.referrer_slack_id !== referredSlackId && hours(row.hours) >= ACTIVE_REFERRAL_HOURS && !isBanned(row.referrer_slack_id) && !isBanned(referredSlackId)) {
       const barred = await client.query("SELECT 1 FROM bans WHERE slack_id = ANY($1) AND lifted_at IS NULL", [[referredSlackId, row.referrer_slack_id]]);
       if (!barred.rows.length) {
@@ -261,10 +270,11 @@ async function grantReferralReward(client, referredSlackId, actor) {
           ref: referredSlackId,
         });
         if (granted) await writeLog(client, actor, "referral.reward", `user:${row.referrer_slack_id}`, row.referrer_slack_id, { referred: referredSlackId, shells: amount });
+        if (granted) reward = { slackId: row.referrer_slack_id, amount, name: row.name };
       }
     }
     await client.query("RELEASE SAVEPOINT referral_reward");
-    return granted;
+    return reward;
   } catch (err) {
     await client.query("ROLLBACK TO SAVEPOINT referral_reward").catch(() => {});
     console.error("couldn't grant a referral reward:", err?.message ?? err);
@@ -477,7 +487,7 @@ class AdminStore {
   async reviewQueue(viewer, { tab, q, flagged, unclaimed, dm, offset }) {
     const db = await this.db();
     const params = [];
-    const where = [QUEUE_FILTERS[tab] ?? QUEUE_FILTERS.t1];
+    const where = [own(QUEUE_FILTERS, tab, QUEUE_FILTERS.t1)];
     if (q) {
       params.push(like(q));
       const n = params.length;
@@ -730,6 +740,7 @@ class AdminStore {
         duplicateJustification: "",
         ageJustification: "",
         additionalJustification: "",
+        challengeHours: null,
       };
 
       if (where === "t1" && decision === "approved") {
@@ -757,6 +768,7 @@ class AdminStore {
         fields.ageJustification = text(body.ageJustification, 2000, "the age justification");
         fields.additionalJustification = text(body.additionalJustification, 2000, "the additional justification");
         fields.hackatimeUserId = text(body.hackatimeUserId, 40, "the Hackatime user ID") || String(evidence?.hackatime?.hackatimeUserId ?? "");
+        if (project.challengeMultiplier > 1) fields.challengeHours = body.challengeHours === undefined || body.challengeHours === null ? 0 : hoursInput(body.challengeHours, "challenge hours");
       }
 
       if (decision === "reverted") {
@@ -778,6 +790,7 @@ class AdminStore {
         pinnedSha: project.pinnedSha,
         claimedHours: project.claimedHours,
         challenge: project.challenge,
+        challengeHours: fields.challengeHours,
         trackedSeconds: evidence?.hackatime?.status === "ok" ? evidence.hackatime.totalSeconds : null,
         statusBefore: project.status,
         stageBefore: project.reviewStage,
@@ -888,19 +901,25 @@ class AdminStore {
         ...(noteToMaker && { noteToMaker }),
         ...(internalNote && { note: internalNote }),
       });
-      if (stage === "t2" && decision === "approved") await grantReferralReward(client, slackId, actor);
+      let referralReward = null;
+      let challengeBonus = 0;
+      if (stage === "t2" && decision === "approved") referralReward = await grantReferralReward(client, slackId, actor);
       if (stage === "t2" && decision === "approved" && project.challengeMultiplier > 1 && fields.approvedHours > 0) {
-        const bonus = hours(fields.approvedHours * (project.challengeMultiplier - 1));
+        const bonusHours = Math.min(fields.challengeHours, fields.approvedHours);
+        const bonus = hours(bonusHours * (project.challengeMultiplier - 1));
         if (bonus > 0) {
           const granted = await insertAdjustment(client, {
             slackId,
             amount: bonus,
-            reason: `challenge ${project.challenge.title}: ${project.challengeMultiplier}x on ${fields.approvedHours}h approved`,
+            reason: `challenge ${project.challenge.title}: ${project.challengeMultiplier}x on ${bonusHours}h tracked during the challenge`,
             kind: "challenge",
             createdBy: actor.slackId,
             ref: `${id}:${inserted.rows[0].id}`,
           });
-          if (granted) await writeLog(client, actor, "challenge.bonus", `project:${id}`, slackId, { challenge: project.challenge.slug, multiplier: project.challengeMultiplier, approvedHours: fields.approvedHours, shells: bonus });
+          if (granted) {
+            challengeBonus = bonus;
+            await writeLog(client, actor, "challenge.bonus", `project:${id}`, slackId, { challenge: project.challenge.slug, multiplier: project.challengeMultiplier, approvedHours: fields.approvedHours, challengeHours: bonusHours, shells: bonus });
+          }
         }
       }
       if (decision === "reverted") {
@@ -920,6 +939,8 @@ class AdminStore {
         noteToMaker,
         approvedHours: fields.approvedHours,
         isUpdate: project.isUpdate,
+        challengeBonus,
+        referralReward,
         balance: await balanceWith(client, slackId),
       };
     });
@@ -929,8 +950,12 @@ class AdminStore {
       await announceShip(id, { actor, isUpdate: result.isUpdate });
     }
     const dm = NOTIFY.has(`${stage}:${decision}`)
-      ? await notifyMaker(db, result, reviewMessage({ decision, project: result.name, approvedHours: result.approvedHours, note: result.noteToMaker, appUrl, isUpdate: result.isUpdate }))
+      ? await notifyMaker(db, result, reviewMessage({ decision, project: result.name, approvedHours: result.approvedHours, note: result.noteToMaker, appUrl, isUpdate: result.isUpdate, challengeBonus: result.challengeBonus }))
       : null;
+    if (result.referralReward) {
+      const reward = result.referralReward;
+      await sendMakerDm(reward.slackId, referralMessage({ name: reward.name, amount: reward.amount, appUrl })).catch((err) => console.warn("referral reward DM failed:", err?.message ?? err));
+    }
     const updated = await db.query(`${PROJECT_SELECT} WHERE p.id = $1`, [id]);
     return {
       project: toProject(updated.rows[0]),
@@ -967,7 +992,7 @@ class AdminStore {
     return { orders: rows.rows.map(toOrder), total: total.rows[0].n, pageSize: PAGE_SIZE };
   }
 
-  async orderDetail(id) {
+  async orderDetail(id, { withSecret = false } = {}) {
     const db = await this.db();
     const found = await db.query(`SELECT o.*, s.name AS user_name, s.at AS joined_at, ${bannedOf("o.slack_id")} AS user_banned FROM orders o LEFT JOIN rsvps s ON s.slack_id = o.slack_id WHERE o.id = $1`, [id]);
     const row = found.rows[0];
@@ -982,7 +1007,7 @@ class AdminStore {
       ),
     ]);
     return {
-      order: { ...toOrder(row), fulfilmentNote: openFulfilment(row) },
+      order: { ...toOrder(row), ...(withSecret && { fulfilmentNote: openFulfilment(row) }), shipCountry: row.ship_country ?? null, countryMismatch: await countryMismatch(row) },
       user: { ...toUser(row.slack_id, row.user_name), joinedAt: iso(row.joined_at), banned: row.user_banned === true },
       balance,
       otherOrders: others.rows.map(toOrder),
@@ -991,7 +1016,7 @@ class AdminStore {
   }
 
   async decideOrder(actor, id, action, { note = "", fulfilmentNote, appUrl = "" } = {}) {
-    const rule = ORDER_ACTIONS[action];
+    const rule = own(ORDER_ACTIONS, action, null);
     if (!rule) throw new StoreError(400, "unknown action");
     const reason = text(note, 1000, "the reason", { required: Boolean(rule.reason) });
     const secret = fulfilmentNote === undefined ? undefined : text(fulfilmentNote, FULFILMENT_NOTE_MAX, "the fulfilment note");
@@ -999,6 +1024,7 @@ class AdminStore {
       const found = await client.query("SELECT slack_id FROM orders WHERE id = $1", [id]);
       if (!found.rows[0]) throw new StoreError(404, "order not found");
       const slackId = found.rows[0].slack_id;
+      if (slackId === actor.slackId) throw new StoreError(409, "you can't change your own order, ask another admin");
       await lockBalance(client, slackId);
       const current = (await client.query("SELECT * FROM orders WHERE id = $1 FOR UPDATE", [id])).rows[0];
       if (!rule.from.includes(current.status)) throw new StoreError(409, `a ${current.status} order can't be changed that way`);
@@ -1085,7 +1111,7 @@ class AdminStore {
            coalesce(r.referrals, 0) AS referrals, EXISTS (SELECT 1 FROM bn WHERE bn.slack_id = u.slack_id) AS banned, coalesce(fl.flags, 0) AS flags
          FROM u LEFT JOIN rsvps s ON s.slack_id = u.slack_id LEFT JOIN p ON p.slack_id = u.slack_id
            LEFT JOIN o ON o.slack_id = u.slack_id LEFT JOIN r ON r.slack_id = u.slack_id LEFT JOIN a ON a.slack_id = u.slack_id LEFT JOIN fl ON fl.slack_id = u.slack_id
-         ${filter} ORDER BY ${orders[sort] ?? orders.joined} LIMIT ${PAGE_SIZE} OFFSET ${page(offset)}`,
+         ${filter} ORDER BY ${own(orders, sort, orders.joined)} LIMIT ${PAGE_SIZE} OFFSET ${page(offset)}`,
         params,
       ),
       db.query(`${base} SELECT count(*)::int AS n FROM u LEFT JOIN rsvps s ON s.slack_id = u.slack_id ${filter}`, params),
@@ -1186,7 +1212,14 @@ class AdminStore {
     }
     if (kind !== "manual" && kind !== "correction") throw new StoreError(400, "kind must be manual or correction");
     const why = text(reason, 500, "the reason", { required: true, min: 3 });
+    if (slackId === actor.slackId) throw new StoreError(409, "you can't adjust your own balance, ask another admin");
     return this.transaction(async (client) => {
+      if (n > 0 && !ownerIds().has(actor.slackId)) {
+        await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`grant:${actor.slackId}`]);
+        const granted = await client.query("SELECT coalesce(sum(amount), 0) AS total FROM shell_adjustments WHERE created_by = $1 AND amount > 0 AND created_at > now() - interval '24 hours'", [actor.slackId]);
+        const room = hours(NON_OWNER_DAILY_GRANT - Number(granted.rows[0].total));
+        if (n > room) throw new StoreError(409, `admins who aren't owners can add at most ${formatShells(NON_OWNER_DAILY_GRANT)} in 24 hours, ${formatShells(Math.max(0, room))} left`);
+      }
       const known = await client.query(
         "SELECT 1 FROM rsvps WHERE slack_id = $1 UNION ALL SELECT 1 FROM projects WHERE slack_id = $1 UNION ALL SELECT 1 FROM orders WHERE slack_id = $1 LIMIT 1",
         [slackId],
@@ -1226,6 +1259,7 @@ class AdminStore {
           if (err?.code !== "42P01") throw err;
           return null;
         });
+      if (removed === "admin" && !ownerIds().has(actor.slackId)) throw new StoreError(409, "only owners can ban an admin");
       await writeLog(client, actor, "user.ban", `user:${slackId}`, slackId, { reason: why, ...(removed && { roleRemoved: removed }) });
     });
     setBannedLocally(slackId, true);

@@ -400,6 +400,16 @@ export function redactFields(fields) {
   return Object.fromEntries(Object.entries(fields).map(([name, value]) => [name, IDENTITY_NAMES.has(name) ? "[redacted]" : value]));
 }
 
+const KNOWN_FIELD_NAMES = new Set([...Object.values(UNIFIED_FIELDS), ...IDENTITY_NAMES]);
+
+export function airtableSummary(err) {
+  if (!err.status) return "couldn't reach Airtable";
+  const type = /^[A-Za-z_]{3,60}$/.test(err.type ?? "") ? err.type : "";
+  const named = [...String(err.message ?? "").matchAll(/"([^"]{1,80})"|'([^']{1,80})'/g)].map((m) => m[1] ?? m[2]).filter((name) => KNOWN_FIELD_NAMES.has(name));
+  const fields = [...new Set(named)].slice(0, 6);
+  return `Airtable ${err.status}${type ? ` ${type}` : ""}${fields.length ? ` (fields: ${fields.join(", ")})` : ""}`;
+}
+
 function scrub(message, identity) {
   let out = String(message ?? "");
   for (const value of Object.values(identity ?? {})) {
@@ -498,7 +508,7 @@ export async function writeRecord(config, claim, fields) {
 
 function classify(err, identity) {
   if (err instanceof PushError) return { message: err.message, transient: err.transient, cancel: err.cancel };
-  if (err instanceof AirtableError) return { message: scrub(err.message, identity), transient: err.transient, cancel: false };
+  if (err instanceof AirtableError) return { message: airtableSummary(err), transient: err.transient, cancel: false };
   return { message: "unexpected error while pushing (see server logs)", transient: true, cancel: false };
 }
 

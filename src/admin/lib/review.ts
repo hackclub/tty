@@ -127,6 +127,7 @@ export type HackatimeEvidence = {
   status: "ok" | "none" | "not_connected" | "not_configured" | "unavailable"
   since: string | null
   totalSeconds: number
+  challengeSeconds?: number | null
   hackatimeUserId: string | null
   projects: { name: string; seconds: number; tracked: boolean; first: string | null; last: string | null }[]
   error?: string
@@ -168,6 +169,7 @@ export const CHECKLIST: ChecklistItem[] = [
 export type DecisionForm = {
   trackedHours: string
   approvedHours: string
+  challengeHours: string
   hackatimeRanges: string
   technicalNotes: string
   justification: string

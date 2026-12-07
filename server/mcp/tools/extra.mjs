@@ -4,7 +4,7 @@ import { note } from "../../admin-api.mjs";
 import * as prizes from "../../admin-prizes.mjs";
 import { MAX_REFERRAL_REWARD, getReferralReward, setReferralReward } from "../../settings.mjs";
 import { REGIONS } from "../../../src/lib/regions.mjs";
-import { idSchema, readTool, slackIdSchema, writeTool } from "../define.mjs";
+import { idSchema, orderOutput, pick, readTool, slackIdSchema, writeTool } from "../define.mjs";
 
 const slug = z.string().min(1).max(60).regex(/^[a-z0-9]+(-[a-z0-9]+)*$/, "lowercase letters and digits separated by dashes");
 const region = z.enum(REGIONS.map((r) => r.code));
@@ -153,10 +153,12 @@ export function extraTools() {
       minRole: "admin",
       input: { id: idSchema.describe("order id"), note: z.string().max(4000) },
       target: (a) => `order:${a.id}`,
+      auditArgs: (a) => ({ id: a.id, noteLength: a.note.length }),
       run: async (actor, a) => {
         const { order } = await adminStore.setFulfilmentNote(actor, a.id, note(a.note));
         return { order };
       },
+      output: (result) => ({ order: orderOutput(result.order) }),
     }),
     readTool({
       name: "get_referral_reward",

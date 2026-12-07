@@ -1,4 +1,4 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 
 export const SESSION_COOKIE = "tty_session";
 export const SESSION_MAX_AGE_S = 30 * 24 * 60 * 60;
@@ -12,7 +12,8 @@ export function sessionSecret() {
 const mac = (data) => createHmac("sha256", sessionSecret()).update(data).digest("base64url");
 
 export function signSession(user) {
-  const payload = { ...user, exp: Math.floor(Date.now() / 1000) + SESSION_MAX_AGE_S };
+  const now = Math.floor(Date.now() / 1000);
+  const payload = { ...user, sid: randomBytes(16).toString("base64url"), iat: now, exp: now + SESSION_MAX_AGE_S };
   const data = Buffer.from(JSON.stringify(payload)).toString("base64url");
   return `${data}.${mac(data)}`;
 }
@@ -26,7 +27,9 @@ export function verifySession(token) {
   try {
     const p = JSON.parse(Buffer.from(data, "base64url").toString());
     if (typeof p.exp !== "number" || p.exp < Date.now() / 1000) return null;
-    return { sub: p.sub, slackId: p.slackId, name: p.name, exp: p.exp };
+    const sid = typeof p.sid === "string" && /^[\w-]{16,43}$/.test(p.sid) ? p.sid : undefined;
+    const issuedAt = Number.isFinite(p.iat) && p.iat > 0 ? p.iat : undefined;
+    return { sub: p.sub, slackId: p.slackId, name: p.name, exp: p.exp, sid, issuedAt };
   } catch {
     return null;
   }

@@ -1,19 +1,10 @@
 import * as React from "react"
 import { toast } from "sonner"
-import { CopyIcon, UserRoundXIcon } from "lucide-react"
+import { CopyIcon, EyeIcon, UserRoundXIcon } from "lucide-react"
 import { Button } from "@/admin/components/ui/button"
 import { Section } from "@/admin/components/common"
-import type { Identity } from "@/admin/lib/api"
+import { get, type Identity } from "@/admin/lib/api"
 import { date } from "@/admin/lib/format"
-
-function age(birthday: string) {
-  const born = new Date(`${birthday}T00:00:00Z`)
-  if (Number.isNaN(born.getTime())) return null
-  const now = new Date()
-  let years = now.getUTCFullYear() - born.getUTCFullYear()
-  if (now.getUTCMonth() < born.getUTCMonth() || (now.getUTCMonth() === born.getUTCMonth() && now.getUTCDate() < born.getUTCDate())) years--
-  return years
-}
 
 function Row({ label, children }: { label: string; children: React.ReactNode }) {
   return (
@@ -33,8 +24,33 @@ function copy(text: string, what: string) {
   )
 }
 
-export function FulfilmentPanel({ data, title = "Fulfilment details" }: { data: Identity | undefined; title?: string }) {
-  if (!data) return null
+export function FulfilmentPanel({ order, slackId, title = "Shipping details" }: { order?: string; slackId?: string; title?: string }) {
+  const [data, setData] = React.useState<Identity | null>(null)
+  const [busy, setBusy] = React.useState(false)
+  const query = order ? `order=${encodeURIComponent(order)}` : `slackId=${encodeURIComponent(slackId ?? "")}`
+  React.useEffect(() => setData(null), [query])
+
+  async function show() {
+    setBusy(true)
+    try {
+      setData(await get<Identity>(`/api/admin/fulfilment?${query}`))
+    } catch (err) {
+      toast.error("Couldn't load the shipping details", { description: err instanceof Error ? err.message : String(err) })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  if (!data) {
+    return (
+      <Section title={title} description="Name, email, phone and address from their Hack Club Auth profile. Opening them is recorded in the activity log with your name.">
+        <Button variant="outline" size="sm" onClick={show} disabled={busy}>
+          <EyeIcon data-icon="inline-start" />
+          {busy ? "Loading..." : "Show shipping details"}
+        </Button>
+      </Section>
+    )
+  }
   const identity = data.identity
   if (!identity) {
     return (
@@ -54,18 +70,22 @@ export function FulfilmentPanel({ data, title = "Fulfilment details" }: { data: 
   const legal = [identity.legalFirstName, identity.legalLastName].filter(Boolean).join(" ")
   const name = [identity.firstName, identity.lastName].filter(Boolean).join(" ")
   const address = [identity.addressLine1, identity.addressLine2, [identity.city, identity.state, identity.postalCode].filter(Boolean).join(", "), identity.country].filter(Boolean)
-  const years = identity.birthday ? age(identity.birthday) : null
   return (
     <Section
       title={title}
-      description="From their Hack Club Auth profile, not a confirmed shipping address for this order."
+      description="From their Hack Club Auth profile, not a confirmed shipping address for this order. This view was recorded in the activity log."
       actions={
-        address.length ? (
-          <Button variant="outline" size="xs" onClick={() => copy([legal || name, ...address].join("\n"), "address")}>
-            <CopyIcon data-icon="inline-start" />
-            Copy address
+        <>
+          {address.length ? (
+            <Button variant="outline" size="xs" onClick={() => copy([legal || name, ...address].join("\n"), "address")}>
+              <CopyIcon data-icon="inline-start" />
+              Copy address
+            </Button>
+          ) : null}
+          <Button variant="ghost" size="xs" onClick={() => setData(null)}>
+            Hide
           </Button>
-        ) : null
+        </>
       }
     >
       {data.missing.length ? (
@@ -87,11 +107,8 @@ export function FulfilmentPanel({ data, title = "Fulfilment details" }: { data: 
         </Row>
         <Row label="Phone">{identity.phone || missingText}</Row>
         <Row label="Address">{address.length ? <span className="whitespace-pre-line">{address.join("\n")}</span> : missingText}</Row>
-        <Row label="Birthday">{identity.birthday ? `${date(`${identity.birthday}T12:00:00Z`)}${years !== null ? `, ${years} years old` : ""}` : missingText}</Row>
-        <Row label="Verification">
-          {identity.verificationStatus || "unknown"}
-          {identity.yswsEligible === false ? <span className="text-bad">, not YSWS eligible</span> : null}
-        </Row>
+        <Row label="Age">{identity.ageYears !== null ? `${identity.ageYears} years old` : missingText}</Row>
+        <Row label="Verification">{identity.verificationStatus || "unknown"}</Row>
       </dl>
       {identity.updatedAt ? <p className="mt-2 text-xs text-faint">Last updated from Hack Club Auth {date(identity.updatedAt)}.</p> : null}
     </Section>

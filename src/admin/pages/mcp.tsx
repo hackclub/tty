@@ -37,17 +37,23 @@ type Token = {
 }
 type Created = { token: string; record: Token }
 
-const ACCESS = { write: ["tty:read", "tty:write"], read: ["tty:read"] }
+type Access = "write" | "read" | "sensitive"
+const ACCESS: Record<Access, string[]> = { write: ["tty:read", "tty:write"], read: ["tty:read"], sensitive: ["tty:read", "tty:write", "tty:sensitive"] }
 const DAYS = ["7", "30", "90", "365"]
+const SENSITIVE_DAYS = ["1", "3", "7"]
 
 export function McpPage() {
   const { data, error, reload } = useResource<{ tokens: Token[] }>("/api/mcp/tokens?all=1")
   const [name, setName] = React.useState("")
-  const [access, setAccess] = React.useState<"write" | "read">("write")
+  const [access, setAccess] = React.useState<Access>("read")
   const [days, setDays] = React.useState("30")
   const [busy, setBusy] = React.useState(false)
   const [created, setCreated] = React.useState<Created | null>(null)
   const [revoking, setRevoking] = React.useState<Token | null>(null)
+  const me = useResource<{ role: string }>("/api/admin/me")
+  const isAdmin = me.data?.role === "admin"
+  const sensitive = access === "sensitive"
+  const dayOptions = sensitive ? SENSITIVE_DAYS : DAYS
   const endpoint = `${location.origin}/mcp`
 
   const create = async () => {
@@ -104,13 +110,20 @@ export function McpPage() {
           </div>
           <div className="grid gap-1.5 sm:w-44">
             <Label htmlFor="mcp-access">Access</Label>
-            <Select value={access} onValueChange={(v) => setAccess(v as "write" | "read")}>
+            <Select
+              value={access}
+              onValueChange={(v) => {
+                setAccess(v as Access)
+                if (v === "sensitive" && Number(days) > 7) setDays("7")
+              }}
+            >
               <SelectTrigger id="mcp-access" className="w-full">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="write">Read and change</SelectItem>
                 <SelectItem value="read">Read only</SelectItem>
+                <SelectItem value="write">Read and change</SelectItem>
+                {isAdmin ? <SelectItem value="sensitive">Read, change and sensitive (7 days at most)</SelectItem> : null}
               </SelectContent>
             </Select>
           </div>
@@ -121,7 +134,7 @@ export function McpPage() {
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                {DAYS.map((d) => (
+                {dayOptions.map((d) => (
                   <SelectItem key={d} value={d}>
                     {d} days
                   </SelectItem>
@@ -169,7 +182,7 @@ export function McpPage() {
                     <span className="block">{t.userName ?? t.slackId}</span>
                     <Mono className="text-[11.5px] text-faint">{t.slackId}</Mono>
                   </TableCell>
-                  <TableCell className="hidden text-muted-foreground md:table-cell">{t.scopes.includes("tty:write") ? "Read and change" : "Read only"}</TableCell>
+                  <TableCell className="hidden text-muted-foreground md:table-cell">{t.scopes.includes("tty:sensitive") ? "Read, change and sensitive" : t.scopes.includes("tty:write") ? "Read and change" : "Read only"}</TableCell>
                   <TableCell className="hidden text-muted-foreground md:table-cell">{t.lastUsedAt ? ago(t.lastUsedAt) : "never"}</TableCell>
                   <TableCell>
                     <Badge variant="outline" className="h-5 rounded-full px-2 text-[11px]">

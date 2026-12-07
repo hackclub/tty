@@ -1,10 +1,12 @@
 import { createHash, randomBytes } from "node:crypto";
-import { clientIp, createRateLimiter, json, send, sameOrigin } from "./http.mjs";
+import { clientIp, createRateLimiter, json, rateKey, send, sameOrigin } from "./http.mjs";
 import { getSession } from "./session.mjs";
 import { rsvpStore } from "./rsvp-store.mjs";
 import { isRegion } from "../src/lib/regions.mjs";
 
 export const RETENTION_DAYS = 30;
+export const DAILY_RETENTION_YEARS = 2;
+export const MAX_DAILY_KEYS = 200;
 export const CLIENT_EVENTS = ["view", "login_started", "referral_link_copied", "terminal_command", "guide_viewed", "gallery_viewed", "shop_region_changed"];
 export const SERVER_EVENTS = ["login_completed", "hackatime_connected", "project_created", "project_shipped", "order_placed", "order_limit_hit", "review_approved_t1", "review_approved_t2"];
 
@@ -72,6 +74,21 @@ rows AS (
   UNION ALL SELECT day, 'region', arg, count(*), count(DISTINCT visitor) FROM raw WHERE kind = 'event' AND name = 'shop_region_changed' AND arg IS NOT NULL GROUP BY day, arg
 )
 INSERT INTO traffic_daily (day, metric, key, views, visitors) SELECT day, metric, key, views::int, visitors::int FROM rows
+`;
+
+const FOLD_KEYS = `
+WITH ranked AS (
+  SELECT day, metric, key, row_number() OVER (PARTITION BY day, metric ORDER BY views DESC, key) AS rn
+  FROM traffic_daily WHERE day >= $1::date AND key <> 'other'
+),
+folded AS (
+  DELETE FROM traffic_daily t USING ranked r
+  WHERE t.day = r.day AND t.metric = r.metric AND t.key = r.key AND r.rn > $2
+  RETURNING t.day, t.metric, t.views, t.visitors
+)
+INSERT INTO traffic_daily (day, metric, key, views, visitors)
+SELECT day, metric, 'other', sum(views)::int, sum(visitors)::int FROM folded GROUP BY day, metric
+ON CONFLICT (day, metric, key) DO UPDATE SET views = traffic_daily.views + EXCLUDED.views, visitors = traffic_daily.visitors + EXCLUDED.visitors
 `;
 
 let ready = null;
@@ -197,6 +214,7 @@ export async function aggregateTraffic({ from } = {}) {
     await client.query("BEGIN");
     await client.query("DELETE FROM traffic_daily WHERE day >= $1::date", [start]);
     await client.query(AGGREGATE, [start]);
+    await client.query(FOLD_KEYS, [start, MAX_DAILY_KEYS]);
     await client.query("COMMIT");
   } catch (err) {
     await client.query("ROLLBACK").catch(() => {});
@@ -216,6 +234,12 @@ export async function purgeRawTraffic() {
   return rowCount;
 }
 
+export async function purgeOldDaily() {
+  const db = await trafficDb();
+  const { rowCount } = await db.query("DELETE FROM traffic_daily WHERE day < (now() AT TIME ZONE 'UTC')::date - make_interval(years => $1)", [DAILY_RETENTION_YEARS]);
+  return rowCount;
+}
+
 let lastRun = 0;
 
 export async function refreshTraffic({ maxAgeMs = 0 } = {}) {
@@ -223,6 +247,7 @@ export async function refreshTraffic({ maxAgeMs = 0 } = {}) {
   lastRun = Date.now();
   await aggregateTraffic();
   await purgeRawTraffic();
+  await purgeOldDaily();
 }
 
 export function startTrafficJob() {
@@ -237,7 +262,7 @@ export function createBeacon({ sink = insertEvent, limit = 60, now = () => new D
     if (req.method !== "POST") return json(res, 405, { error: "method not allowed" });
     if (!sameOrigin(req)) return json(res, 403, { error: "forbidden" });
     const ip = clientIp(req);
-    if (!allowed(ip)) return send(res, 429, "", { "retry-after": "60", "cache-control": "no-store" });
+    if (!allowed(rateKey(ip))) return send(res, 429, "", { "retry-after": "60", "cache-control": "no-store" });
     const done = () => send(res, 204, "", { "cache-control": "no-store" });
     if (req.headers.dnt === "1" || req.headers["sec-gpc"] === "1") return done();
     const userAgent = String(req.headers["user-agent"] ?? "");

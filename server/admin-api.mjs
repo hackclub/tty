@@ -9,14 +9,14 @@ import { listPrizes } from "./prize-store.mjs";
 import { ORDER_STATUSES, PROJECT_STATUSES, QUEUE_TABS, adminStore } from "./admin-store.mjs";
 import { report as envReport } from "./env-check.mjs";
 import { hackatimeStartDate } from "./hackatime.mjs";
-import { createRateLimiter, json, origin, send, sameOrigin } from "./http.mjs";
+import { createRateLimiter, json, normalizedPath, origin, send, sameOrigin } from "./http.mjs";
 import { IDENTITY_KEYS, identityFor, identityStatus } from "./identity-store.mjs";
 import { getRates, rateInfo, setRates } from "./rates.mjs";
 import { MAX_REFERRAL_REWARD, getReferralReward, setReferralReward } from "./settings.mjs";
 import { evidenceFlags, evidenceFor, fetchImage } from "./review-evidence.mjs";
 import { unifiedAdminRoutes } from "./unified.mjs";
 import { allows, grantRole, removeRole, roleFor, team } from "./roles.mjs";
-import { getSession } from "./session.mjs";
+import { STALE_SESSION_MESSAGE, getSession, sessionIsFresh } from "./session.mjs";
 import { isSlackId } from "./slack-invite.mjs";
 
 const MAX_BODY = 16 * 1024;
@@ -105,16 +105,53 @@ export async function evidence(id, refresh) {
   return { evidence: found, flags: evidenceFlags(project, found, { eventStart: hackatimeStartDate() }) };
 }
 
-export async function fulfilment(slackId) {
+const SHIPPING_KEYS = IDENTITY_KEYS.filter((key) => key !== "birthday");
+
+function ageInYears(birthday) {
+  const born = new Date(`${birthday}T00:00:00Z`);
+  if (typeof birthday !== "string" || Number.isNaN(born.getTime())) return null;
+  const now = new Date();
+  let years = now.getUTCFullYear() - born.getUTCFullYear();
+  if (now.getUTCMonth() < born.getUTCMonth() || (now.getUTCMonth() === born.getUTCMonth() && now.getUTCDate() < born.getUTCDate())) years--;
+  return years;
+}
+
+export async function shippingDetails(slackId) {
   const [identity, status] = await Promise.all([identityFor(slackId), identityStatus(slackId)]);
-  if (!identity) return { identity: null, missing: status.missing };
-  const fields = Object.fromEntries(IDENTITY_KEYS.map((key) => [key, typeof identity[key] === "string" ? identity[key] : ""]));
+  if (!identity) return { identity: null, complete: false, missing: status.missing };
+  const fields = Object.fromEntries(SHIPPING_KEYS.map((key) => [key, typeof identity[key] === "string" ? identity[key] : ""]));
   return {
-    identity: { ...fields, verificationStatus: status.verificationStatus, yswsEligible: status.yswsEligible, updatedAt: identity.updatedAt ?? null },
+    identity: { ...fields, verificationStatus: status.verificationStatus, ageYears: ageInYears(identity.birthday), updatedAt: identity.updatedAt ?? null },
     complete: status.complete,
     missing: status.missing,
   };
 }
+
+const identityLimit = createRateLimiter({ limit: 30, windowMs: 60_000 });
+
+const shippingRoute = async (admin, req, url) => {
+  if (req.method !== "GET") throw new StoreError(405, "method not allowed");
+  const orderId = url.searchParams.get("order");
+  let slackId;
+  let target;
+  if (orderId !== null) {
+    if (!/^\d{1,18}$/.test(orderId)) throw new BadRequest("missing or invalid order id");
+    const { rows } = await (await adminStore.db()).query("SELECT slack_id FROM orders WHERE id = $1", [orderId]);
+    if (!rows[0]) throw new StoreError(404, "order not found");
+    slackId = rows[0].slack_id;
+    target = `order:${orderId}`;
+  } else {
+    slackId = slackParam(url);
+    target = `user:${slackId}`;
+  }
+  try {
+    await adminStore.log(admin, "identity.read", target, slackId, { via: "web" });
+  } catch (err) {
+    console.error("couldn't record the identity read:", err?.message ?? err);
+    throw new StoreError(503, "couldn't record this access in the activity log, so it was not shown");
+  }
+  return { slackId, ...(await shippingDetails(slackId)) };
+};
 
 function signupQuery(url) {
   const filters = Object.fromEntries(Object.entries(SIGNUP_FILTERS).map(([name, options]) => [name, oneOf(url.searchParams.get(name) ?? "", Object.keys(options))]));
@@ -194,6 +231,7 @@ function adminEndpoint(methods, minRole = "admin") {
   return async (req, res, url) => {
     const user = getSession(req);
     if (!user) return json(res, 401, { error: "log in first" });
+    if (!sessionIsFresh(user)) return json(res, 401, { error: STALE_SESSION_MESSAGE });
     let role;
     try {
       role = await gateRole(user, minRole);
@@ -225,6 +263,7 @@ function adminGate(handler, limiter, minRole = "admin") {
   return async (req, res, url) => {
     const user = getSession(req);
     if (!user) return json(res, 401, { error: "log in first" });
+    if (!sessionIsFresh(user)) return json(res, 401, { error: STALE_SESSION_MESSAGE });
     let role;
     try {
       role = await gateRole(user, minRole);
@@ -238,7 +277,7 @@ function adminGate(handler, limiter, minRole = "admin") {
 }
 
 const unifiedRoutes = Object.fromEntries(
-  Object.entries(unifiedAdminRoutes({ requireAdmin: async (req) => { const user = getSession(req); return user && (await gateRole(user, "admin")) ? user : null; } })).map(([path, handler]) => [path, adminGate(handler)]),
+  Object.entries(unifiedAdminRoutes({ requireAdmin: async (req) => { const user = getSession(req); return user && sessionIsFresh(user) && (await gateRole(user, "admin")) ? user : null; } })).map(([path, handler]) => [path, adminGate(handler)]),
 );
 
 const screenshot = adminGate(async (req, res, url) => {
@@ -263,6 +302,7 @@ function adminCsv(handler) {
   return async (req, res, url) => {
     const user = getSession(req);
     if (!user) return json(res, 401, { error: "log in first" });
+    if (!sessionIsFresh(user)) return json(res, 401, { error: STALE_SESSION_MESSAGE });
     let role;
     try {
       role = await gateRole(user, "admin");
@@ -391,7 +431,7 @@ export const adminRoutes = {
   "/api/admin/orders": adminEndpoint({
     GET: (_admin, _req, url) =>
       url.searchParams.has("id")
-        ? adminStore.orderDetail(idParam(url)).then(async (detail) => ({ ...detail, fulfilment: await fulfilment(detail.user.slackId) }))
+        ? adminStore.orderDetail(idParam(url), { withSecret: true })
         : adminStore.listOrders({ status: oneOf(url.searchParams.get("status"), ORDER_STATUSES), q: search(url), offset: url.searchParams.get("offset") }),
   }),
   "/api/admin/orders/decide": adminEndpoint({
@@ -404,6 +444,13 @@ export const adminRoutes = {
       });
     },
   }),
+  "/api/admin/fulfilment": adminGate(async (req, res, url, user) => {
+    try {
+      return json(res, 200, await shippingRoute({ slackId: user.slackId, name: user.name }, req, url), { "cache-control": "no-store" });
+    } catch (err) {
+      return failure(res, err);
+    }
+  }, identityLimit),
   "/api/admin/orders/fulfilment": adminEndpoint({
     POST: async (admin, req, url) => adminStore.setFulfilmentNote(admin, idParam(url), note((await readJson(req)).note)),
   }),
@@ -437,7 +484,7 @@ export const adminRoutes = {
   "/api/admin/users": adminEndpoint({
     GET: (_admin, _req, url) =>
       url.searchParams.has("slackId")
-        ? adminStore.userDetail(slackParam(url)).then(async (detail) => ({ ...detail, fulfilment: await fulfilment(detail.user.slackId) }))
+        ? adminStore.userDetail(slackParam(url))
         : adminStore.listUsers({ q: search(url), sort: url.searchParams.get("sort") ?? "", offset: url.searchParams.get("offset") }),
   }),
   "/api/admin/referrals": adminEndpoint({
@@ -455,20 +502,24 @@ export const adminRoutes = {
 };
 
 export function isAdminPage(pathname) {
-  return pathname === "/admin" || pathname.startsWith("/admin/");
+  const decoded = normalizedPath(pathname);
+  if (decoded === null) return true;
+  const bare = decoded.replace(/\.(br|gz)$/, "").replace(/\.html$/, "");
+  return bare === "/admin" || bare.startsWith("/admin/");
 }
 
 export async function adminPage(req, res, url, serveStatic) {
   const plain = { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" };
   if (req.method !== "GET" && req.method !== "HEAD") return send(res, 405, "method not allowed\n", plain);
-  const asset = ASSET.test(url.pathname);
+  const decoded = normalizedPath(url.pathname) ?? "/admin";
+  const asset = ASSET.test(decoded);
   const user = getSession(req);
-  if (!user) {
+  if (!user || !sessionIsFresh(user)) {
     if (asset) return send(res, 404, "not found\n", plain);
-    const next = /^\/admin(\/[\w-]+)*\/?$/.test(url.pathname) ? url.pathname.replace(/\/$/, "") : "/admin";
+    const next = /^\/admin(\/[\w-]+)*\/?$/.test(decoded) ? decoded.replace(/\/$/, "") : "/admin";
     return send(res, 302, "", { location: `/api/auth/login?next=${next}`, "cache-control": "no-store" });
   }
   if (!(await gateRole(user, "reviewer"))) return send(res, 404, "not found\n", plain);
   if (!readLimit(user.slackId)) return send(res, 429, "too many requests\n", { ...plain, "retry-after": "60" });
-  return serveStatic(req, res, asset ? url.pathname : "/admin/index.html");
+  return serveStatic(req, res, asset ? decoded : "/admin/index.html");
 }

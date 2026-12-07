@@ -1,3 +1,4 @@
+import { formatShells } from "../src/lib/shells.mjs";
 import { isSlackId } from "./slack-invite.mjs";
 import { SKIPPED_DEV, slackOutboundAllowed } from "./slack-outbound.mjs";
 
@@ -47,7 +48,7 @@ export async function sendMakerDm(slackId, text) {
 
 export const NOTIFY = new Set(["t1:changes", "t1:rejected", "t2:approved", "t2:changes", "t2:rejected"]);
 
-export function reviewMessage({ decision, project, approvedHours, note, appUrl, isUpdate = false }) {
+export function reviewMessage({ decision, project, approvedHours, note, appUrl, isUpdate = false, challengeBonus = 0 }) {
   const name = `"${escape(project)}"`;
   const link = `${appUrl.replace(/\/+$/, "")}/me/projects`;
   const what = isUpdate ? "update to your tty project" : "tty project";
@@ -57,9 +58,14 @@ export function reviewMessage({ decision, project, approvedHours, note, appUrl, 
       : decision === "changes"
         ? [`A reviewer asked for changes to your ${what} ${name} before it can be approved.`]
         : [isUpdate ? `Your update to your tty project ${name} was rejected. The project stays approved with the hours it already earned.` : `Your tty project ${name} was rejected. Rejected projects can't be shipped again.`];
+  if (decision === "approved" && challengeBonus > 0) lines.push(`Your challenge bonus adds ${formatShells(challengeBonus)} on top.`);
   if (note) lines.push("", "Note from the reviewer:", quote(note));
   lines.push("", decision === "changes" ? `Update it and ship it again: ${link}` : `Your projects: ${link}`);
   return lines.join("\n");
+}
+
+export function referralMessage({ name, amount, appUrl }) {
+  return [`${escape(name)} reached the approved hours that count your referral as active. You earned ${formatShells(amount)} as a referral reward.`, "", `Your shells: ${appUrl.replace(/\/+$/, "")}/me/shop`].join("\n");
 }
 
 export function orderMessage({ action, order, note, hasFulfilmentNote, appUrl }) {

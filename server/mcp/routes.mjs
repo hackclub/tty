@@ -1,7 +1,7 @@
 import { StoreError } from "../app-store.mjs";
 import { allows, roleFor } from "../roles.mjs";
 import { createRateLimiter, json, sameOrigin } from "../http.mjs";
-import { getSession } from "../session.mjs";
+import { STALE_SESSION_MESSAGE, getSession, sessionIsFresh } from "../session.mjs";
 import { oauthRoutes } from "./oauth.mjs";
 import { mcpEndpoint } from "./server.mjs";
 import { createPersonalToken, listTokens, revokeToken } from "./tokens.mjs";
@@ -61,7 +61,9 @@ export const mcpRoutes = {
   "/api/mcp/tokens": tokenEndpoint({
     GET: async (user, _req, url) => ({ tokens: await listTokens({ slackId: user.slackId, all: user.role === "admin" && url.searchParams.get("all") === "1" }) }),
     POST: async (user, req) => {
+      if (!sessionIsFresh(getSession(req))) throw new StoreError(401, STALE_SESSION_MESSAGE);
       const body = await readJson(req);
+      if (Array.isArray(body.scopes) && body.scopes.includes("tty:sensitive") && user.role !== "admin") throw new StoreError(403, "only admins can create a token with sensitive access");
       const { token, record } = await createPersonalToken(user.slackId, body);
       return { token, record };
     },

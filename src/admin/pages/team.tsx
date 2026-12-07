@@ -49,6 +49,7 @@ export function TeamPage() {
   const id = slackId.trim().toUpperCase()
   const idProblem = id && !SLACK_ID.test(id) ? "That isn't a Slack user ID. It looks like U0123ABCD." : null
   const self = me.data?.admin.slackId
+  const iAmOwner = Boolean(team?.members.find((m) => m.slackId === self)?.owner)
 
   const run = async () => {
     if (!pending) return
@@ -95,7 +96,7 @@ export function TeamPage() {
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="reviewer">Reviewer</SelectItem>
-                <SelectItem value="admin">Admin</SelectItem>
+                {iAmOwner ? <SelectItem value="admin">Admin</SelectItem> : null}
               </SelectContent>
             </Select>
           </div>
@@ -129,7 +130,7 @@ export function TeamPage() {
             </TableHeader>
             <TableBody>
               {team.members.map((m) => {
-                const locked = m.owner || m.slackId === self
+                const locked = m.owner || m.slackId === self || (m.role === "admin" && !iAmOwner)
                 return (
                   <TableRow key={m.slackId}>
                     <TableCell className="whitespace-normal">
@@ -145,8 +146,10 @@ export function TeamPage() {
                             <Badge variant="outline" className="h-5 rounded-full px-2 text-[11px]">
                               owner
                             </Badge>
-                          ) : (
+                          ) : m.slackId === self ? (
                             <span className="text-xs text-faint">you</span>
+                          ) : (
+                            <span className="text-xs text-faint">only owners change admins</span>
                           )}
                         </span>
                       ) : (
@@ -156,7 +159,7 @@ export function TeamPage() {
                           </SelectTrigger>
                           <SelectContent>
                             <SelectItem value="reviewer">Reviewer</SelectItem>
-                            <SelectItem value="admin">Admin</SelectItem>
+                            {iAmOwner ? <SelectItem value="admin">Admin</SelectItem> : null}
                           </SelectContent>
                         </Select>
                       )}

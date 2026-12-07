@@ -58,6 +58,7 @@ type EvidenceState = { data: { evidence: Evidence; flags: Flag[] } | null; loadi
 const EMPTY_FORM: DecisionForm = {
   trackedHours: "",
   approvedHours: "",
+  challengeHours: "",
   hackatimeRanges: "",
   technicalNotes: "",
   justification: "",
@@ -728,6 +729,15 @@ export function ReviewDetailPage({ id }: { id: string }) {
     autofilled.current = { tracked: found.hours, ranges: found.ranges }
   }, [liveHackatime, data, id, approvedTouched])
 
+  const challengeAutofilled = React.useRef("")
+  const windowSeconds = liveHackatime?.challengeSeconds
+  React.useEffect(() => {
+    if (typeof windowSeconds !== "number") return
+    const found = String(round(windowSeconds / 3600))
+    setForm((f) => (!f.challengeHours || f.challengeHours === challengeAutofilled.current ? { ...f, challengeHours: found } : f))
+    challengeAutofilled.current = found
+  }, [windowSeconds])
+
   const takeOver = async () => {
     try {
       const r = await post<{ claim: Claim }>(`/api/admin/review/claim?id=${encodeURIComponent(id)}`, { takeover: true })
@@ -760,6 +770,7 @@ export function ReviewDetailPage({ id }: { id: string }) {
     if (openBlocking.length) problems.push(`resolve or dismiss ${openBlocking.length} blocking flag${openBlocking.length === 1 ? "" : "s"}`)
   } else if (verdict === "approved" && stage === "t2") {
     if (!hoursValid) problems.push("enter tracked hours and approved hours no higher than tracked")
+    if (project?.challenge?.multiplier && (form.challengeHours.trim() === "" || !(Number(form.challengeHours) >= 0))) problems.push("enter the hours tracked during the challenge")
     if (!form.hackatimeRanges.trim()) problems.push("add the Hackatime ranges")
     if (!featuresValid) problems.push("describe the technical features (40+ characters, not the description)")
     if (!form.justification.trim()) problems.push("explain the hours")
@@ -1261,11 +1272,20 @@ export function ReviewDetailPage({ id }: { id: string }) {
                         {project.challenge.multiplier ? (
                           <p className="mt-1 text-xs text-muted-foreground">
                             Shipped in time, {project.challenge.multiplier}x. Approved hours stay as you enter them
-                            {Number.isFinite(approved) && form.approvedHours ? `; the maker is also credited ${hours(round(approved * (project.challenge.multiplier - 1)))} as a separate challenge bonus` : ""}. Unified receives the real hours.
+                            {Number.isFinite(approved) && form.approvedHours && Number(form.challengeHours) >= 0 && form.challengeHours !== "" ? `; the maker is also credited ${hours(round(Math.min(approved, Number(form.challengeHours)) * (project.challenge.multiplier - 1)))} as a separate challenge bonus` : ""}. Only hours tracked from the challenge start to its end or the ship time earn it. Unified receives the real hours.
                           </p>
                         ) : (
                           <p className="mt-1 text-xs text-muted-foreground">Shipped after the deadline, so no multiplier applies.</p>
                         )}
+                        {project.challenge.multiplier ? (
+                          <div className="mt-2 grid gap-1.5">
+                            <Label htmlFor="challenge-hours">Challenge hours</Label>
+                            <Input id="challenge-hours" type="number" inputMode="decimal" min={0} max={1000} step={0.01} value={form.challengeHours} onChange={(e) => set("challengeHours")(e.target.value)} required />
+                            <p className="text-xs text-muted-foreground">
+                              {typeof windowSeconds === "number" ? "Prefilled from Hackatime for the challenge window. Edit it if the work doesn't match." : "Hackatime couldn't give a windowed number, so enter the hours tracked during the challenge."}
+                            </p>
+                          </div>
+                        ) : null}
                       </div>
                     ) : null}
                     <div className="grid grid-cols-2 gap-3">

@@ -88,7 +88,7 @@ export function UserPage({ slackId }: { slackId: string }) {
       </div>
 
       <div className="grid gap-8">
-        <FulfilmentPanel data={data.fulfilment} />
+        <FulfilmentPanel slackId={data.user.slackId} />
         <AdjustmentsSection data={data} onChange={reload} />
         <ModerationSection data={data} onChange={reload} />
         <Section title="Projects" count={data.projects.length}>

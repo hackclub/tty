@@ -2,6 +2,9 @@
   "name": "tty-ysws",
   "version": "0.1.0",
   "private": true,
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "dev": "node --import ./scripts/load-env.mjs --watch-path=server.mjs --watch-path=server --watch-path=scripts/load-env.mjs server.mjs",
     "build": "node scripts/client-build.mjs",
@@ -17,7 +20,7 @@
     "@modelcontextprotocol/server": "^2.4.0",
     "ghostty-web": "^0.4.0",
     "pg": "^8.23.1",
-    "ws": "^8.22.1",
+    "ws": "^8.23.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {

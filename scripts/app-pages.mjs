@@ -265,7 +265,7 @@ const PROJECTS = `<header class="head">
 <label class="field wide">Name<input name="name" required maxlength="80" autocomplete="off" placeholder="my-tui"></label>
 <label class="field wide">What it does<textarea name="description" maxlength="1000" placeholder="A terminal app that..."></textarea></label>
 <label class="field">Code<input name="codeUrl" type="url" maxlength="300" placeholder="https://github.com/you/my-tui"></label>
-<label class="field">Demo<small>A package or release binary anyone can run</small><input name="demoUrl" type="url" maxlength="300" placeholder="https://www.npmjs.com/package/my-tui"></label>
+<label class="field">Playable link<small>A release page, install instructions or a web demo all count. Needed to ship</small><input name="demoUrl" type="url" maxlength="300" placeholder="https://www.npmjs.com/package/my-tui"></label>
 <label class="field wide">Screenshot<small>An https link to a still image of the app running (png, jpg or webp, no GIFs). Needed to ship</small><input name="screenshotUrl" type="url" maxlength="300" placeholder="https://raw.githubusercontent.com/you/my-tui/main/screenshot.png"></label>
 <div class="field wide">
 <label for="hackatime-input" id="hackatime-label">Hackatime projects</label>

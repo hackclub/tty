@@ -57,6 +57,8 @@ export type Order = {
   hasFulfilmentNote?: boolean
   fulfilmentNote?: string
   userBanned?: boolean
+  shipCountry?: string | null
+  countryMismatch?: boolean
   createdAt: string
   user: UserRef
 }
@@ -124,9 +126,9 @@ export type Signup = {
 }
 
 export type IdentityFields = Record<
-  "firstName" | "lastName" | "legalFirstName" | "legalLastName" | "email" | "phone" | "birthday" | "addressLine1" | "addressLine2" | "city" | "state" | "postalCode" | "country",
+  "firstName" | "lastName" | "legalFirstName" | "legalLastName" | "email" | "phone" | "addressLine1" | "addressLine2" | "city" | "state" | "postalCode" | "country",
   string
-> & { verificationStatus: string; yswsEligible: boolean | null; updatedAt: string | null }
+> & { verificationStatus: string; ageYears: number | null; updatedAt: string | null }
 
 export type Identity = { identity: IdentityFields | null; complete?: boolean; missing: string[] }
 
@@ -187,7 +189,6 @@ export type UserRow = {
 }
 
 export type UserDetail = {
-  fulfilment: Identity
   user: { slackId: string; name: string | null; sub: string | null; joinedAt: string | null; banned?: boolean }
   balance: Balance
   adjustments: Adjustment[]

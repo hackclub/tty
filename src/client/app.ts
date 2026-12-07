@@ -743,7 +743,7 @@ async function projectsPage() {
     queueBusy.textContent = BUSY_LINE;
     queueBusy.hidden = !(queue?.busy && projects.some((p) => p.status === "submitted"));
     const first = challenges[0];
-    challengeBanner.textContent = first ? `${first.title}: ${multiplierText(first.multiplier)} shells on approved hours for projects shipped before ${date(first.endsAt)}. Pick it when you edit a project.` : "";
+    challengeBanner.textContent = first ? `${first.title}: ${multiplierText(first.multiplier)} shells on hours you track during the challenge, for projects shipped before ${date(first.endsAt)}. Pick it when you edit a project.` : "";
     challengeBanner.hidden = !first;
   };
 
@@ -853,7 +853,7 @@ async function projectsPage() {
       const applied = typeof project.challengeMultiplier === "number";
       const active = challenges.find((c) => c.slug === project.challengeSlug);
       const text = applied
-        ? `Challenge ${name}: ${multiplierText(project.challengeMultiplier!)} shells on approved hours, credited when it is approved.`
+        ? `Challenge ${name}: ${multiplierText(project.challengeMultiplier!)} shells on the hours you tracked during the challenge, credited when it is approved.`
         : project.status === "building" || project.status === "changes"
           ? active
             ? `Entered in ${name}. It only counts if you ship before ${date(active.endsAt)}.`
@@ -865,6 +865,7 @@ async function projectsPage() {
     }
     if (EDITABLE.includes(project.status) && typeof project.usedAi !== "boolean") info.append(h("p", { class: "review-line" }, "Edit it to say whether you used AI before you ship it."));
     if (EDITABLE.includes(project.status) && !project.screenshotUrl) info.append(h("p", { class: "review-line" }, "Edit it to add a screenshot before you ship it."));
+    if (EDITABLE.includes(project.status) && !project.demoUrl) info.append(h("p", { class: "review-line" }, "Edit it to add a playable link before you ship it: a release page, install instructions or a web demo."));
 
     const actions = h("div", { class: "actions" });
     if (EDITABLE.includes(project.status)) {

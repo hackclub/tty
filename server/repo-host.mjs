@@ -7,12 +7,23 @@ export const MIN_README_BYTES = 200;
 
 const TEST_ORIGINS = { "https://api.github.com": "github", "https://gitlab.com": "gitlab", "https://codeberg.org": "codeberg" };
 
-export function testRewrite(url, base = process.env.REPO_HOST_TEST_URL) {
+export function testRewrite(url, base = process.env.NODE_ENV === "production" ? undefined : process.env.REPO_HOST_TEST_URL) {
   if (!base) return url;
   for (const [origin, name] of Object.entries(TEST_ORIGINS)) {
     if (url.startsWith(origin)) return `${base.replace(/\/+$/, "")}/${name}${url.slice(origin.length)}`;
   }
   return url;
+}
+
+export function githubAuth(url, headers) {
+  const token = process.env.GITHUB_TOKEN;
+  if (!token) return headers;
+  try {
+    if (new URL(testRewrite(url)).origin === "https://api.github.com") return { ...headers, authorization: `Bearer ${token}` };
+  } catch {
+    return headers;
+  }
+  return headers;
 }
 
 export const repoHost = { fetch: (url, init) => fetch(testRewrite(url), init) };
@@ -80,8 +91,7 @@ async function readCapped(res, max) {
 }
 
 async function call(url, { accept = "application/json", raw = false } = {}) {
-  const headers = { "user-agent": USER_AGENT, accept };
-  if (url.startsWith("https://api.github.com") && process.env.GITHUB_TOKEN) headers.authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
+  const headers = githubAuth(url, { "user-agent": USER_AGENT, accept });
   try {
     const res = await repoHost.fetch(url, { headers, signal: AbortSignal.timeout(TIMEOUT_MS) });
     if (res.status === 404 || (res.status === 401 && url.startsWith("https://api.github.com"))) {

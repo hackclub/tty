@@ -32,7 +32,7 @@ const clientSecret = () => process.env.HACKATIME_CLIENT_SECRET ?? "";
 export const hackatimeConfigured = () => Boolean(clientId() && clientSecret());
 
 export function hackatimeStartDate() {
-  const date = (process.env.EVENT_START_DATE || process.env.FERRY_EVENT_START_DATE || "").trim();
+  const date = (process.env.EVENT_START_DATE || "").trim();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
   const parsed = new Date(`${date}T00:00:00Z`);
   return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === date ? date : null;
@@ -195,8 +195,8 @@ async function withToken(slackId, load) {
   }
 }
 
-const fetchProjects = (token, since, names) =>
-  call("/api/v1/authenticated/projects", { token, params: { start_date: since, projects: names?.join(",") } }).then(cleanProjects);
+const fetchProjects = (token, since, names, until) =>
+  call("/api/v1/authenticated/projects", { token, params: { start_date: since, end_date: until, projects: names?.join(",") } }).then(cleanProjects);
 
 function prune(now) {
   for (const [key, entry] of cache) if (entry.expires <= now) cache.delete(key);
@@ -248,17 +248,34 @@ export async function assertOwnHackatimeProjects(slackId, names, { shipping = fa
   }
 }
 
-export async function hackatimeHours(slackId, names) {
+const lookupNames = (names) => [...new Set((Array.isArray(names) ? names : []).filter((name) => typeof name === "string" && name && !name.includes(",")))].slice(0, MAX_LOOKUP_NAMES);
+
+export async function hackatimeHours(slackId, names, { fresh = false } = {}) {
   if (!hackatimeConfigured()) throw notConfigured();
   const since = eventStart();
-  const wanted = [...new Set((Array.isArray(names) ? names : []).filter((name) => typeof name === "string" && name && !name.includes(",")))].slice(0, MAX_LOOKUP_NAMES);
-  const found = await cached(`${slackId}|hours|${since}|${wanted.join(",")}`, () =>
-    withToken(slackId, async (token) => (wanted.length ? fetchProjects(token, since, wanted) : [])),
-  );
+  const wanted = lookupNames(names);
+  const load = () => withToken(slackId, async (token) => (wanted.length ? fetchProjects(token, since, wanted) : []));
+  const found = fresh ? await load() : await cached(`${slackId}|hours|${since}|${wanted.join(",")}`, load);
   if (!found) return { connected: false, projects: [], totalSeconds: 0, since };
   const seconds = new Map(found.map((project) => [project.name, project.seconds]));
   const projects = wanted.map((name) => ({ name, seconds: seconds.get(name) ?? 0, tracked: seconds.has(name) }));
   return { connected: true, projects, totalSeconds: projects.reduce((sum, project) => sum + project.seconds, 0), since };
+}
+
+export async function hackatimeWindowSeconds(slackId, names, { from, to }) {
+  if (!hackatimeConfigured()) throw notConfigured();
+  const wanted = lookupNames(names);
+  if (!wanted.length) return 0;
+  const eventDate = eventStart();
+  const start = eventDate && new Date(`${eventDate}T00:00:00Z`) > from ? new Date(`${eventDate}T00:00:00Z`) : from;
+  if (!(to > start)) return 0;
+  const since = start.toISOString();
+  const until = to.toISOString();
+  const found = await cached(`${slackId}|window|${since}|${until}|${wanted.join(",")}`, () =>
+    withToken(slackId, (token) => fetchProjects(token, since, wanted, until)),
+  );
+  if (!found) throw notConnected();
+  return found.reduce((sum, project) => sum + project.seconds, 0);
 }
 
 export async function hackatimeProjectRanges(slackId, names) {

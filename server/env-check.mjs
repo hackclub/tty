@@ -25,6 +25,7 @@ function variable(name, breaks, { check = () => "", optional = false, security =
 }
 
 const production = () => process.env.NODE_ENV === "production";
+const hackatimeOn = (env) => Boolean((env.HACKATIME_CLIENT_ID ?? "").trim() && (env.HACKATIME_CLIENT_SECRET ?? "").trim());
 
 export const FEATURES = [
   {
@@ -100,8 +101,8 @@ export const FEATURES = [
   {
     name: "Event dates",
     variables: [
-      variable("EVENT_START_DATE", "Hackatime hours count from the start of time and production refuses to start with Hackatime on", {
-        optional: true,
+      variable("EVENT_START_DATE", "Hackatime hours count from the start of time, and production refuses to start while Hackatime is configured", {
+        optional: (env) => !hackatimeOn(env),
         check: (v) => (/^\d{4}-\d{2}-\d{2}$/.test(v) && new Date(`${v}T00:00:00Z`).toISOString().slice(0, 10) === v ? "" : "must be a YYYY-MM-DD date"),
       }),
     ],
@@ -120,11 +121,17 @@ export const FEATURES = [
 ];
 
 export function inspect(env = process.env) {
+  const configProblems = securityConfigProblems(env);
   return FEATURES.map((feature) => ({
     name: feature.name,
-    variables: feature.variables.map((v) => {
+    variables: feature.variables.map((definition) => {
+      const v = { ...definition, optional: typeof definition.optional === "function" ? definition.optional(env) : definition.optional };
       const value = env[v.name] ?? "";
-      if (!value.trim()) return { name: v.name, state: v.optional ? "unset" : "missing", optional: v.optional, security: v.security, breaks: v.breaks, problem: "" };
+      if (!value.trim()) {
+        const required = v.optional && v.security ? configProblems.find((problem) => problem.startsWith(`${v.name} `)) : "";
+        if (required) return { name: v.name, state: "missing", optional: false, security: v.security, breaks: required, problem: "" };
+        return { name: v.name, state: v.optional ? "unset" : "missing", optional: v.optional, security: v.security, breaks: v.breaks, problem: "" };
+      }
       let problem = "";
       try {
         problem = v.check(value.trim());
@@ -154,7 +161,7 @@ export function securityProblems(env = process.env) {
   const problems = [...securityConfigProblems(env)];
   for (const feature of inspect(env)) {
     for (const v of feature.variables) {
-      if (v.security && v.state === "invalid" && v.problem) problems.push(`${v.name} ${v.problem}`);
+      if (v.security && v.state === "invalid" && v.problem && !problems.some((problem) => problem.startsWith(`${v.name} `))) problems.push(`${v.name} ${v.problem}`);
     }
   }
   if (env.NODE_ENV === "production" && !(env.APP_URL ?? "").trim()) problems.push("APP_URL must be set in production");

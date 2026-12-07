@@ -87,7 +87,7 @@ void fetch("/api/challenges")
     const line = document.querySelector<HTMLElement>("[data-challenge]");
     if (!challenge || !line) return;
     const ends = new Date(challenge.endsAt).toLocaleDateString(undefined, { month: "short", day: "numeric" });
-    line.textContent = `${challenge.title}: ship by ${ends} and your approved hours earn ${challenge.multiplier.toFixed(2).replace(/0$/, "")}x shells.`;
+    line.textContent = `${challenge.title}: ship by ${ends} and the hours you track during it earn ${challenge.multiplier.toFixed(2).replace(/0$/, "")}x shells.`;
     line.hidden = false;
   })
   .catch(() => {});

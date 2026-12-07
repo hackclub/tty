@@ -49,7 +49,7 @@ async function clear() {
     ["hackatime_tokens", "DELETE FROM hackatime_tokens WHERE slack_id LIKE $1"],
     ["roles", "DELETE FROM roles WHERE slack_id LIKE $1"],
     ["projects", "DELETE FROM projects WHERE slack_id LIKE $1"],
-    ["challenges", "DELETE FROM challenges WHERE slug LIKE 'ufake-%'"],
+    ["challenges", "DELETE FROM challenges WHERE slug LIKE lower($1)"],
     ["rsvps", "DELETE FROM rsvps WHERE slack_id LIKE $1"],
     ["traffic_events", "DELETE FROM traffic_events WHERE visitor LIKE $1"],
   ];

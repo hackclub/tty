@@ -9,7 +9,7 @@ import { sanitize } from "../src/lib/chat-shared.mjs";
 import { ACTIVE_REFERRAL_HOURS, appStore, StoreError } from "./app-store.mjs";
 import { HackatimeError, assertOwnHackatimeProjects, connectHackatime, hackatimeAuthorizeUrl, hackatimeConfigured, hackatimeConnected, hackatimeHours, hackatimeProjects } from "./hackatime.mjs";
 import { clientIp, createRateLimiter, json, origin, parseCookies, sameOrigin, send, serializeCookie } from "./http.mjs";
-import { identityProblem, identityStale, identityStatus } from "./identity-store.mjs";
+import { identityFor, identityProblem, identityStale, identityStatus, regionChangeProblem } from "./identity-store.mjs";
 import { adminStore } from "./admin-store.mjs";
 import { activeChallenges, runningChallenge } from "./challenges.mjs";
 import { inspectRepo, repoRecord, shipMessage, shipProblems } from "./repo-host.mjs";
@@ -32,6 +32,7 @@ export const MOVED_PAGES = new Map([
 ]);
 
 const MAX_BODY = 16 * 1024;
+const DEMO_REQUIRED = "add a playable link before shipping it: a release page, install instructions or a web demo all count";
 export const MIN_UPDATE_HOURS = 2;
 const UNSENT_PUSH = new Set(["pending", "sending", "failed"]);
 const writeLimit = createRateLimiter({ limit: 60, windowMs: 60_000 });
@@ -268,10 +269,10 @@ async function shipChecks(project, { enforce }) {
   };
 }
 
-async function claimedHoursFor(user, project, { since = 0 } = {}) {
+async function claimedHoursFor(user, project, { since = 0, fresh = false } = {}) {
   if (user.dev || user.slackId.startsWith("UFAKE") || !hackatimeConfigured() || !project.hackatimeProjects.length) return null;
   try {
-    const found = await hackatimeHours(user.slackId, project.hackatimeProjects);
+    const found = await hackatimeHours(user.slackId, project.hackatimeProjects, { fresh });
     return Math.round(Math.max(0, found.totalSeconds / 3600 - since) * 100) / 100;
   } catch {
     return null;
@@ -366,14 +367,20 @@ export const appRoutes = {
       const push = await unifiedPushFor(id).catch(() => null);
       if (push && UNSENT_PUSH.has(push.status) && unifiedConfig().sync) throw new StoreError(409, "your last approval is still being sent to Hack Club, try again in a few minutes");
       if (hackatimeConfigured() && !user.dev && !user.slackId.startsWith("UFAKE") && project.hackatimeProjects.length) {
-        const found = await hackatimeHours(user.slackId, project.hackatimeProjects);
+        const found = await hackatimeHours(user.slackId, project.hackatimeProjects, { fresh: true });
         const fresh = Math.round((found.totalSeconds / 3600 - project.trackedBaselineHours) * 10) / 10;
         if (fresh < MIN_UPDATE_HOURS) throw new StoreError(409, `you need at least ${MIN_UPDATE_HOURS} new hours tracked on Hackatime since your last approval to ship an update, you have ${Math.max(0, fresh)} so far`);
       }
-      const shipped = await appStore.shipUpdate(user.slackId, id, note, {
-        ...(await shipChecks(project, { enforce: false })),
-        claimedHours: await claimedHoursFor(user, project, { since: project.trackedBaselineHours }),
-      });
+      const shipped = await appStore.shipUpdate(
+        user.slackId,
+        id,
+        note,
+        {
+          ...(await shipChecks(project, { enforce: false })),
+          claimedHours: await claimedHoursFor(user, project, { since: project.trackedBaselineHours, fresh: true }),
+        },
+        { codeUrl: project.codeUrl, updatedAt: project.updatedAt },
+      );
       serverEvent("project_shipped");
       return { project: shipped };
     },
@@ -387,15 +394,22 @@ export const appRoutes = {
       const project = (await appStore.listProjects(user.slackId)).find((p) => p.id === id);
       if (project) await assertOwnHackatimeProjects(user.slackId, project.hackatimeProjects, { shipping: true });
       if (project && !project.screenshotUrl) throw new StoreError(409, "add a screenshot of the app before shipping it");
+      if (project && !project.demoUrl) throw new StoreError(409, DEMO_REQUIRED);
       const identityMissing = user.dev ? null : await identityProblem(user.slackId, { requireVerified: true });
       if (identityMissing) throw new StoreError(409, identityMissing);
       const checks = project ? await shipChecks(project, { enforce: true }) : {};
       const challenge = project?.challengeSlug ? await runningChallenge(await appStore.db(), project.challengeSlug) : null;
-      const shipped = await appStore.setProjectStatus(user.slackId, id, status, {
-        ...checks,
-        claimedHours: project ? await claimedHoursFor(user, project) : null,
-        challengeMultiplier: challenge?.multiplier ?? null,
-      });
+      const shipped = await appStore.setProjectStatus(
+        user.slackId,
+        id,
+        status,
+        {
+          ...checks,
+          claimedHours: project ? await claimedHoursFor(user, project) : null,
+          challengeMultiplier: challenge?.multiplier ?? null,
+        },
+        project ? { codeUrl: project.codeUrl, updatedAt: project.updatedAt } : null,
+      );
       serverEvent("project_shipped");
       return { project: shipped, challenge: project?.challengeSlug ? { slug: project.challengeSlug, applied: Boolean(challenge) } : null };
     },
@@ -421,7 +435,10 @@ export const appRoutes = {
       if (typeof body.prize !== "string") throw new BadRequest("unknown prize");
       const identityMissing = user.dev ? null : await identityProblem(user.slackId);
       if (identityMissing) throw new StoreError(409, identityMissing);
+      const regionLocked = user.dev ? null : await regionChangeProblem(user.slackId);
+      if (regionLocked) throw new StoreError(409, regionLocked);
       const quote = await quoteOrder(user, body.prize, quantity);
+      const shipCountry = user.dev ? null : ((await identityFor(user.slackId).catch(() => null))?.country ?? null);
       const quoted = Number(body.quoted);
       if (body.quoted !== undefined && (!Number.isFinite(quoted) || Math.round(quoted * 100) < Math.round(quote.shells * 100))) {
         throw new StoreError(409, `the price changed to ${formatShells(quote.shells)}, check it and order again`);
@@ -435,6 +452,7 @@ export const appRoutes = {
           rate: quote.rate,
           valueCents: quote.valueCents,
           region: quote.region,
+          shipCountry,
           personLimit: quote.prize.personLimit,
         });
         serverEvent("order_placed");

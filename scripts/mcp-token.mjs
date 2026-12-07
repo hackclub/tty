@@ -7,7 +7,7 @@ const positional = rest.filter((a) => !a.startsWith("--"));
 
 function usage() {
   console.error(`usage:
-  mcp-token create <slackId> --name=<label> [--days=30] [--read-only]
+  mcp-token create <slackId> --name=<label> [--days=30] [--read-only] [--sensitive]
   mcp-token list [--all]
   mcp-token revoke <id>`);
   process.exit(2);
@@ -18,7 +18,10 @@ async function main() {
     const [slackId] = positional;
     if (!slackId || !flags.name) usage();
     if (!allows(await roleFor(slackId), "reviewer")) throw new Error(`${slackId} has no reviewer or admin role`);
-    const scopes = "read-only" in flags ? ["tty:read"] : ["tty:read", "tty:write"];
+    const sensitive = "sensitive" in flags;
+    if (sensitive && "read-only" in flags) usage();
+    if (sensitive && (await roleFor(slackId)) !== "admin") throw new Error(`${slackId} is not an admin, sensitive access is for admins only`);
+    const scopes = "read-only" in flags ? ["tty:read"] : ["tty:read", "tty:write", ...(sensitive ? ["tty:sensitive"] : [])];
     const { token, record } = await createPersonalToken(slackId, { name: flags.name, scopes, days: flags.days ? Number(flags.days) : undefined });
     console.log(`created token ${record.id} (${record.scopes.join(" ")}), expires ${record.expiresAt}`);
     console.log(token);

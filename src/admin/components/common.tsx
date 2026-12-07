@@ -209,7 +209,7 @@ export function Section({
   bodyClassName?: string
 }) {
   return (
-    <section className={cn("flex flex-col", className)}>
+    <section className={cn("flex min-w-0 flex-col", className)}>
       <div className="mb-3 flex flex-wrap items-end justify-between gap-x-4 gap-y-2">
         <div className="min-w-0">
           <h2 className="text-xl leading-tight font-semibold tracking-[-0.02em]">{title}</h2>

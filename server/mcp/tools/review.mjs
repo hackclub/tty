@@ -16,6 +16,7 @@ const decisionFields = {
 const t2Fields = {
   trackedHours: z.number().min(0).max(1000).optional().describe("hours Hackatime tracked (approval only)"),
   approvedHours: z.number().min(0).max(1000).optional().describe("hours approved, never more than trackedHours (approval only)"),
+  challengeHours: z.number().min(0).max(1000).optional().describe("hours tracked inside the challenge window, for projects entered in a running challenge (approval only; no challenge bonus without it)"),
   hackatimeRanges: longText("Hackatime time ranges you verified (approval only)"),
   technicalNotes: longText("what was built and how, at least 40 characters, not a copy of the description (approval only)"),
   justification: longText("why the approved hours are right (approval only)"),
@@ -36,6 +37,7 @@ async function decide(actor, ctx, stage, args) {
 export const reviewTools = [
   readTool({
     name: "list_review_queue",
+    makerText: true,
     title: "List the review queue",
     description: "Lists projects waiting in a review stage (t1 or t2) or finished (changes, approved, rejected, all), oldest first for t1 and t2, with flags, claim holder and per-tab counts. Read only.",
     minRole: "reviewer",
@@ -51,6 +53,7 @@ export const reviewTools = [
   }),
   readTool({
     name: "get_review",
+    makerText: true,
     title: "Get a project for review",
     description: "The full review view of one project: details (including the pinned commit the maker shipped, its link, the claimed-hours fast pass and any challenge), review history, flags, related projects, maker balance, queue position and unified push status. No personal identity data. Read only.",
     minRole: "reviewer",
@@ -60,6 +63,7 @@ export const reviewTools = [
   }),
   readTool({
     name: "get_review_evidence",
+    makerText: true,
     title: "Get cached review evidence",
     description: "Hackatime hours, repository activity, README and demo checks for a project, plus the flags they raise, from the cache. Read only; use refresh_review_evidence to refetch.",
     minRole: "reviewer",
@@ -69,6 +73,7 @@ export const reviewTools = [
   }),
   writeTool({
     name: "refresh_review_evidence",
+    makerText: true,
     title: "Refresh review evidence",
     description: "Refetches Hackatime, repository and demo evidence for a project from the network and stores it. Changes only the evidence cache.",
     minRole: "reviewer",
@@ -87,6 +92,7 @@ export const reviewTools = [
   }),
   writeTool({
     name: "claim_next_review",
+    makerText: true,
     title: "Claim the next project in a stage",
     description: "Claims the oldest unclaimed project in the t1 or t2 queue for you and returns its id (null if the queue is empty).",
     minRole: "reviewer",

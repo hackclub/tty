@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { StoreError } from "../app-store.mjs";
 import { adminStore } from "../admin-store.mjs";
-import { ACCESS_TTL_S, PERSONAL_DEFAULT_DAYS, PERSONAL_MAX_DAYS, PERSONAL_MAX_PER_USER, REFRESH_FAMILY_DAYS, REFRESH_TTL_DAYS, SCOPES } from "./config.mjs";
+import { ACCESS_TTL_S, PERSONAL_DEFAULT_DAYS, PERSONAL_MAX_DAYS, PERSONAL_MAX_PER_USER, REFRESH_FAMILY_DAYS, REFRESH_TTL_DAYS, SCOPES, SENSITIVE_MAX_DAYS } from "./config.mjs";
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS mcp_clients (
@@ -39,6 +39,9 @@ CREATE TABLE IF NOT EXISTS mcp_refresh_tokens (
   revoked_at timestamptz
 );
 CREATE INDEX IF NOT EXISTS mcp_refresh_family ON mcp_refresh_tokens (family);
+UPDATE mcp_tokens SET display = left(display, 8) || '...' || right(display, 4) WHERE length(display) > 15;
+UPDATE admin_log SET details = jsonb_set(details, '{args}', ((details->'args') - 'note') || jsonb_build_object('noteLength', coalesce(length(details->'args'->>'note'), 0)))
+  WHERE action = 'mcp.set_order_fulfilment_note' AND jsonb_typeof(details->'args') = 'object' AND (details->'args') ? 'note';
 `;
 
 const TOUCH_MS = 5 * 60_000;
@@ -60,7 +63,7 @@ async function db() {
 
 export const sha256 = (value) => createHash("sha256").update(value).digest("hex");
 const random = (prefix) => `${prefix}${randomBytes(32).toString("base64url")}`;
-const display = (token) => `${token.slice(0, 12)}...${token.slice(-4)}`;
+const display = (token) => `${token.slice(0, 8)}...${token.slice(-4)}`;
 const iso = (value) => (value ? value.toISOString() : null);
 
 const toToken = (r) => ({
@@ -83,7 +86,7 @@ export function cleanScopes(value) {
   const list = Array.isArray(value) ? value : [];
   const scopes = [...new Set(list.filter((scope) => SCOPES.includes(scope)))];
   if (!scopes.length) throw new StoreError(400, "pick at least one scope");
-  if (scopes.includes("tty:write") && !scopes.includes("tty:read")) scopes.unshift("tty:read");
+  if ((scopes.includes("tty:write") || scopes.includes("tty:sensitive")) && !scopes.includes("tty:read")) scopes.unshift("tty:read");
   return scopes;
 }
 
@@ -105,7 +108,7 @@ export async function registerClient({ name, redirectUris }) {
 export async function findClient(clientId) {
   if (typeof clientId !== "string" || clientId.length > 80) return null;
   const { rows } = await (await db()).query("SELECT * FROM mcp_clients WHERE client_id = $1", [clientId]);
-  return rows[0] ? { clientId: rows[0].client_id, name: rows[0].name, redirectUris: rows[0].redirect_uris } : null;
+  return rows[0] ? { clientId: rows[0].client_id, name: rows[0].name, redirectUris: rows[0].redirect_uris, createdAt: iso(rows[0].created_at) } : null;
 }
 
 async function insertAccess(pool, { kind, name, slackId, clientId = null, family = null, scopes, ttlMs }) {
@@ -163,6 +166,10 @@ export async function rotateRefresh(refreshToken, clientId) {
   }
 }
 
+export async function revokeFamily(family) {
+  await revokeFamilyWith(await db(), family);
+}
+
 async function revokeFamilyWith(runner, family) {
   await runner.query("UPDATE mcp_tokens SET revoked_at = coalesce(revoked_at, now()) WHERE family = $1", [family]);
   await runner.query("UPDATE mcp_refresh_tokens SET revoked_at = coalesce(revoked_at, now()) WHERE family = $1", [family]);
@@ -197,12 +204,15 @@ export async function lookupAccess(token) {
 export async function createPersonalToken(slackId, { name, scopes, days }) {
   const label = typeof name === "string" ? name.trim().slice(0, 60) : "";
   if (!label) throw new StoreError(400, "give the token a name");
-  const lifetime = days === undefined || days === null ? PERSONAL_DEFAULT_DAYS : Number(days);
-  if (!Number.isInteger(lifetime) || lifetime < 1 || lifetime > PERSONAL_MAX_DAYS) throw new StoreError(400, `expiry must be 1 to ${PERSONAL_MAX_DAYS} days`);
+  const granted = cleanScopes(scopes);
+  const sensitive = granted.includes("tty:sensitive");
+  const maxDays = sensitive ? SENSITIVE_MAX_DAYS : PERSONAL_MAX_DAYS;
+  const lifetime = days === undefined || days === null ? Math.min(PERSONAL_DEFAULT_DAYS, maxDays) : Number(days);
+  if (!Number.isInteger(lifetime) || lifetime < 1 || lifetime > maxDays) throw new StoreError(400, `expiry must be 1 to ${maxDays} days${sensitive ? " for a token with sensitive access" : ""}`);
   const pool = await db();
   const { rows } = await pool.query("SELECT count(*)::int AS n FROM mcp_tokens WHERE slack_id = $1 AND kind = 'personal' AND revoked_at IS NULL AND expires_at > now()", [slackId]);
   if (rows[0].n >= PERSONAL_MAX_PER_USER) throw new StoreError(409, `you already have ${PERSONAL_MAX_PER_USER} active tokens, revoke one first`);
-  return insertAccess(pool, { kind: "personal", name: label, slackId, scopes: cleanScopes(scopes), ttlMs: lifetime * DAY_MS });
+  return insertAccess(pool, { kind: "personal", name: label, slackId, scopes: granted, ttlMs: lifetime * DAY_MS });
 }
 
 export async function listTokens({ slackId = null, all = false } = {}) {

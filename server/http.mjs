@@ -1,3 +1,5 @@
+import path from "node:path";
+
 export function parseCookies(header = "") {
   const jar = new Map();
   for (const part of header.split(";")) {
@@ -54,6 +56,18 @@ export function clientIp(req) {
   const forwarded = req.headers["x-forwarded-for"];
   const nearest = typeof forwarded === "string" ? forwarded.split(",").at(-1).trim() : "";
   return nearest || req.socket.remoteAddress || "unknown";
+}
+
+export function rateKey(address) {
+  const value = String(address ?? "unknown").replace(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/i, "$1");
+  if (!value.includes(":")) return value;
+  const zone = value.split("%")[0];
+  const [head, tail = ""] = zone.split("::");
+  const groups = head ? head.split(":") : [];
+  const tailGroups = tail ? tail.split(":") : [];
+  if (zone.includes("::")) while (groups.length + tailGroups.length < 8) groups.push("0");
+  const full = [...groups, ...tailGroups].slice(0, 8).map((g) => g.padStart(4, "0").toLowerCase());
+  return full.length === 8 ? `${full.slice(0, 4).join(":")}::/64` : value;
 }
 
 export function createRateLimiter({ limit, windowMs, maxEntries = 10_000 }) {
@@ -114,4 +128,14 @@ export function origin(req) {
 
 export function baseUrl(req) {
   return new URL(req.url ?? "/", origin(req));
+}
+
+export function normalizedPath(pathname) {
+  let decoded;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    return null;
+  }
+  return path.posix.normalize(decoded.replace(/\\/g, "/").replace(/\0/g, ""));
 }

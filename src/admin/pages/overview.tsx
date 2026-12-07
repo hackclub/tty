@@ -115,7 +115,7 @@ export function OverviewPage() {
       ) : !data ? (
         <Loading />
       ) : (
-        <div className="grid gap-6">
+        <div className="grid min-w-0 grid-cols-1 gap-6 [&>*]:min-w-0">
           {liability.data ? <LiabilityPanel data={liability.data} /> : null}
           <Section title="Needs attention" description="Urgent first. Each row opens the filtered list." bodyClassName="p-0">
             <AttentionList items={data.attention} />

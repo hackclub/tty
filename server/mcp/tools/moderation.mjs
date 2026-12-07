@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { ACTIVE_REFERRAL_HOURS } from "../../app-store.mjs";
 import { PAGE_SIZE, adminStore } from "../../admin-store.mjs";
-import { idSchema, offsetSchema, readTool, slackIdSchema } from "../define.mjs";
+import { idSchema, offsetSchema, pick, readTool, slackIdSchema } from "../define.mjs";
 
 const iso = (value) => (value ? new Date(value).toISOString() : null);
 const num = (value) => Number(value);
@@ -58,6 +58,7 @@ export function moderationTools() {
     }),
     readTool({
       name: "list_user_flags",
+      makerText: true,
       title: "List user flags",
       description: "Internal admin flags across all users, newest first. Open flags only by default; clear one with clear_user_flag. Read only.",
       minRole: "admin",
@@ -79,6 +80,7 @@ export function moderationTools() {
     }),
     readTool({
       name: "list_project_updates",
+      makerText: true,
       title: "List project updates",
       description: "Projects that are in an update cycle (an approved project the maker shipped again for more hours): the hours already approved, the maker's update note and the current status, oldest first. Read only.",
       minRole: "admin",
@@ -98,6 +100,7 @@ export function moderationTools() {
     }),
     readTool({
       name: "list_gallery_optouts",
+      makerText: true,
       title: "List gallery opt-outs",
       description: "Approved projects whose maker turned off 'show in gallery', with counts of approved projects shown and hidden. Read only.",
       minRole: "admin",
@@ -131,14 +134,15 @@ export function moderationTools() {
       sensitive: true,
       title: "Read an order's fulfilment note (secret)",
       description:
-        "SECRET. Decrypts and returns the internal fulfilment note for one order (a code, key or tracking number). Every call is recorded in the activity log with your name before it runs. Call it only when you need that note, and don't repeat it in summaries.",
+        "SECRET. Needs the tty:sensitive scope. Decrypts and returns the internal fulfilment note for one order (a code, key or tracking number). Every call is recorded in the activity log with your name before it runs. Call it only when you need that note, and don't repeat it in summaries.",
       minRole: "admin",
       input: { id: idSchema.describe("order id") },
       target: (a) => `order:${a.id}`,
       run: async (_actor, a) => {
-        const { order } = await adminStore.orderDetail(a.id);
+        const { order } = await adminStore.orderDetail(a.id, { withSecret: true });
         return { orderId: order.id, hasNote: Boolean(order.fulfilmentNote), note: order.fulfilmentNote || "" };
       },
+      output: (result) => pick(result, ["orderId", "hasNote", "note"]),
     }),
   ];
 }

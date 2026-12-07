@@ -3,9 +3,9 @@ import { sanitize } from "../../src/lib/chat-shared.mjs";
 import { StoreError } from "../app-store.mjs";
 import { clientIp, createRateLimiter, html, json, parseCookies, sameOrigin, send, serializeCookie } from "../http.mjs";
 import { allows, roleFor } from "../roles.mjs";
-import { getSession } from "../session.mjs";
+import { getSession, sessionIsFresh } from "../session.mjs";
 import { authorizationServerMetadata, parseScopes, protectedResourceMetadata, resourceUrl } from "./config.mjs";
-import { findClient, issueOauthTokens, registerClient, revokeByValue, rotateRefresh } from "./tokens.mjs";
+import { findClient, issueOauthTokens, registerClient, revokeByValue, revokeFamily, rotateRefresh } from "./tokens.mjs";
 
 const CORS = {
   "access-control-allow-origin": "*",
@@ -23,6 +23,8 @@ const tokenLimit = createRateLimiter({ limit: 60, windowMs: 60_000 });
 const authorizeLimit = createRateLimiter({ limit: 30, windowMs: 60_000 });
 const requests = new Map();
 const codes = new Map();
+const usedCodes = new Map();
+const USED_CODE_TTL_MS = 60 * 60_000;
 const secure = process.env.NODE_ENV === "production";
 
 class OAuthError extends Error {
@@ -200,7 +202,7 @@ async function consent(req, res) {
   const { id, entry } = pendingRequest(req);
   if (!entry) return errorPage(res, "request expired", "start the connection again from your MCP client.");
   const user = getSession(req);
-  if (!user) {
+  if (!user || !sessionIsFresh(user)) {
     return send(res, 302, "", { location: "/api/auth/login?next=/oauth/continue", "cache-control": "no-store" });
   }
   const role = await roleFor(user.slackId);
@@ -212,22 +214,28 @@ async function consent(req, res) {
     if (!form || form.request !== id) return errorPage(res, "request expired", "start the connection again from your MCP client.");
     requests.delete(id);
     if (form.decision !== "approve") return redirectWith(res, entry.redirectUri, { error: "access_denied", error_description: "the user denied access", state: entry.state });
-    const scopes = form.access === "read" ? ["tty:read"] : entry.scopes;
+    const scopes = ["tty:read"];
+    if (form.access === "write" && entry.scopes.includes("tty:write")) scopes.push("tty:write");
+    if (form.sensitive === "yes" && entry.scopes.includes("tty:sensitive") && role === "admin") scopes.push("tty:sensitive");
     const code = randomBytes(32).toString("base64url");
     sweep(codes);
     codes.set(code, { ...entry, slackId: user.slackId, scopes, expires: Date.now() + CODE_TTL_MS });
     return redirectWith(res, entry.redirectUri, { code, state: entry.state });
   }
 
-  const wantsWrite = entry.scopes.includes("tty:write");
-  const target = new URL(entry.redirectUri);
-  const body = `<p><b>${escape(entry.client.name)}</b> wants to act as <b>${escape(user.name)}</b> on tty with the <b>${escape(role)}</b> role.</p>
-<p>It will send results to <code>${escape(target.host)}</code>. It can:</p>
-<ul><li>read ${role === "admin" ? "users, projects, orders, referrals, analytics and the activity log" : "the review queue and project details"}</li>${role === "admin" ? "<li>never read legal names, emails, phone numbers, addresses or birthdays, except the fulfilment details of one order you ask for</li>" : ""}</ul>
+  const offersWrite = entry.scopes.includes("tty:write");
+  const offersSensitive = role === "admin" && entry.scopes.includes("tty:sensitive");
+  const registered = entry.client.createdAt ? new Date(entry.client.createdAt).toISOString().replace("T", " ").slice(0, 16) + " UTC" : "unknown";
+  const body = `<p><b>Unverified app.</b> Anyone can register an app with any name. Only continue if you started this connection yourself just now.</p>
+<p><b>${escape(entry.client.name)}</b> wants to act as <b>${escape(user.name)}</b> on tty with the <b>${escape(role)}</b> role.</p>
+<p>Registered: <code>${escape(registered)}</code><br>It will send results to the full address <code>${escape(entry.redirectUri)}</code></p>
+<p>It can:</p>
+<ul><li>read ${role === "admin" ? "users, projects, orders, referrals, analytics and the activity log" : "the review queue and project details"}</li><li>never read legal names, emails, phone numbers, addresses or birthdays unless you allow sensitive access below</li></ul>
 <form method="post" action="/oauth/continue">
 <input type="hidden" name="request" value="${escape(id)}">
-<label><input type="radio" name="access" value="write"${wantsWrite ? " checked" : ""}> read and make changes (reviews, orders, rates, roles), logged in the activity log</label>
-<label><input type="radio" name="access" value="read"${wantsWrite ? "" : " checked"}> read only</label>
+<label><input type="radio" name="access" value="read" checked> read only</label>
+${offersWrite ? '<label><input type="radio" name="access" value="write"> read and make changes (reviews, orders, rates, roles), logged in the activity log</label>' : ""}
+${offersSensitive ? '<label><input type="checkbox" name="sensitive" value="yes"> also allow sensitive access: shipping details of one order at a time and fulfilment notes, every use logged</label>' : ""}
 <div class="row"><button class="go" name="decision" value="approve">Allow</button><button name="decision" value="deny">Cancel</button></div>
 </form>`;
   return html(res, 200, page("Connect to tty", body), { ...PAGE_HEADERS, "cache-control": "no-store" });
@@ -254,14 +262,25 @@ async function token(req, res) {
     if (p.resource && String(p.resource).replace(/\/+$/, "") !== resourceUrl(req)) throw new OAuthError("invalid_target", "unknown resource");
 
     if (p.grant_type === "authorization_code") {
-      const entry = codes.get(String(p.code ?? ""));
-      codes.delete(String(p.code ?? ""));
+      const codeValue = String(p.code ?? "");
+      const entry = codes.get(codeValue);
+      codes.delete(codeValue);
+      const earlier = usedCodes.get(codeValue);
+      if (!entry && earlier && earlier.clientId === client.clientId) {
+        await earlier.issued.catch(() => {});
+        await revokeFamily(earlier.family);
+        throw new OAuthError("invalid_grant", "the code was already used, the tokens issued from it were revoked");
+      }
       if (!entry || entry.expires < Date.now() || entry.client.clientId !== client.clientId) throw new OAuthError("invalid_grant", "the code is invalid or expired");
       if (p.redirect_uri !== entry.redirectUri) throw new OAuthError("invalid_grant", "redirect_uri doesn't match");
       if (!verifyPkce(String(p.code_verifier ?? ""), entry.challenge)) throw new OAuthError("invalid_grant", "PKCE verification failed");
       const role = await roleFor(entry.slackId);
       if (!allows(role, "reviewer")) throw new OAuthError("invalid_grant", "this account no longer has access");
-      return corsJson(res, 200, tokenBody(await issueOauthTokens({ slackId: entry.slackId, client, scopes: entry.scopes })));
+      const family = randomBytes(12).toString("hex");
+      const issued = issueOauthTokens({ slackId: entry.slackId, client, scopes: entry.scopes, family });
+      sweep(usedCodes);
+      usedCodes.set(codeValue, { clientId: client.clientId, family, issued, expires: Date.now() + USED_CODE_TTL_MS });
+      return corsJson(res, 200, tokenBody(await issued));
     }
 
     if (p.grant_type === "refresh_token") {

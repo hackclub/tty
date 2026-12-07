@@ -7,9 +7,11 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import path from "node:path";
 import { createChat } from "./server/chat.mjs";
 import { authPage, authPageHeaders } from "./server/auth-page.mjs";
-import { baseUrl, clientIp, createRateLimiter, html, json, origin, parseCookies, sameOrigin, send, serializeCookie, withSecurityHeaders } from "./server/http.mjs";
+import { baseUrl, clientIp, createRateLimiter, html, json, normalizedPath, origin, parseCookies, sameOrigin, send, serializeCookie, withSecurityHeaders } from "./server/http.mjs";
 import { HCA, SCOPES, STATE_COOKIE, exchangeCode, hcaConfig, redirectUri, slackDisplayName, userInfo } from "./server/hca.mjs";
-import { clearSession, getSession, isBannedNow, isLocalRequest, setSession } from "./server/session.mjs";
+import { clearSession, getSession, isBannedNow, isLocalRequest, setSession, tokenFromRequest } from "./server/session.mjs";
+import { refreshRevokedSessions, revokeSession } from "./server/revoked-sessions.mjs";
+import { verifySession } from "./src/lib/session-token.mjs";
 import { inviteToChannel, isSlackId, slackConfig } from "./server/slack-invite.mjs";
 import { rsvpStore } from "./server/rsvp-store.mjs";
 import { appStore, REFERRAL_CODE } from "./server/app-store.mjs";
@@ -181,7 +183,7 @@ async function serveStatic(req, res, pathname) {
         ? "public, max-age=31536000, immutable"
         : ext === ".wasm"
           ? "public, max-age=0, stale-while-revalidate=31536000"
-          : /\.(html|js|json|txt|xml)$/.test(filePath) || pathname === "/ico.png"
+          : /\.(html|js|json|txt|xml)$/.test(filePath) || pathname === "/ico.png" || pathname === "/favicon.ico"
             ? "no-cache"
             : "public, max-age=31536000, immutable",
     etag,
@@ -244,22 +246,19 @@ async function recordSignup(signup, ref) {
   }
 }
 
-function captureReferral(res, url) {
+function captureReferral(req, res, url) {
   const code = (url.searchParams.get("ref") ?? "").toLowerCase();
   const headers = { location: "/", "cache-control": "no-store" };
-  if (REFERRAL_CODE.test(code)) {
-    headers["set-cookie"] = serializeCookie(REF_COOKIE, code, { httpOnly: true, sameSite: "Lax", secure, path: "/api/auth", maxAge: 30 * 24 * 60 * 60 });
+  const existing = parseCookies(req.headers.cookie).get(REF_COOKIE) ?? "";
+  if (REFERRAL_CODE.test(code) && !REFERRAL_CODE.test(existing)) {
+    headers["set-cookie"] = serializeCookie(REF_COOKIE, code, { httpOnly: true, sameSite: "Lax", secure, path: "/", maxAge: 30 * 24 * 60 * 60 });
   }
   return send(res, 302, "", headers);
 }
 
 function pagePath(pathname) {
-  let decoded;
-  try {
-    decoded = decodeURIComponent(pathname);
-  } catch {
-    return pathname;
-  }
+  const decoded = normalizedPath(pathname);
+  if (decoded === null) return pathname;
   const trimmed = decoded.replace(/\.(br|gz)$/, "").replace(/\/index\.html$/, "").replace(/\.html$/, "");
   return trimmed.length > 1 ? trimmed.replace(/\/+$/, "") : trimmed || "/";
 }
@@ -315,7 +314,7 @@ async function callback(req, res, url) {
       clearAuthCookie(NEXT_COOKIE),
     ];
     const ref = cookies.get(REF_COOKIE) ?? "";
-    if (ref) headers["set-cookie"].push(clearAuthCookie(REF_COOKIE));
+    if (ref) headers["set-cookie"].push(clearAuthCookie(REF_COOKIE), serializeCookie(REF_COOKIE, "", { path: "/", maxAge: 0 }));
     const [slack] = await Promise.all([
       inviteToChannel(info.slack_id),
       recordSignup({ slackId: info.slack_id, name, sub: info.sub }, ref),
@@ -342,8 +341,11 @@ function me(req, res) {
   });
 }
 
-function logout(req, res) {
+async function logout(req, res) {
   if (!sameOrigin(req)) return json(res, 403, { error: "forbidden" });
+  const token = tokenFromRequest(req);
+  const session = token ? verifySession(token) : null;
+  if (session?.sid) await revokeSession(session.sid, session.exp);
   const headers = {};
   clearSession(headers);
   return json(res, 200, { ok: true }, headers);
@@ -403,7 +405,7 @@ const server = createServer((req, res) => {
         else res.destroy();
       });
     }
-    if (req.method === "GET" && url.pathname === "/" && url.searchParams.has("ref")) return void captureReferral(res, url);
+    if (req.method === "GET" && url.pathname === "/" && url.searchParams.has("ref")) return void captureReferral(req, res, url);
     const pagePathname = pagePath(url.pathname);
     const moved = MOVED_PAGES.get(pagePathname);
     if (moved) return void send(res, 302, "", { location: `${moved}${url.search}`, "cache-control": "no-store" });
@@ -472,4 +474,5 @@ if (dev) {
 startUnifiedWorker();
 startTrafficJob();
 void refreshBans();
+void refreshRevokedSessions();
 server.listen(port, host, () => console.log(`> ready on http://localhost:${port} (${dev ? "dev" : "production"}, listening on ${host ?? "all interfaces"})`));

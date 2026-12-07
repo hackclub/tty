@@ -37,6 +37,7 @@ CREATE INDEX IF NOT EXISTS orders_slack_id ON orders (slack_id);
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS rate numeric(8, 2);
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS value_cents integer;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS region text;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS ship_country text;
 CREATE TABLE IF NOT EXISTS referral_codes (
   code text PRIMARY KEY,
   slack_id text NOT NULL UNIQUE
@@ -220,11 +221,14 @@ function newCode() {
   return [...bytes].map((b) => CODE_ALPHABET[b % CODE_ALPHABET.length]).join("");
 }
 
-async function lockedError(db, slackId, id) {
+const CHANGED_WHILE_CHECKING = "the project changed while it was being checked, ship again";
+
+async function lockedError(db, slackId, id, guarded = false) {
   const { rows } = await db.query("SELECT status, used_ai FROM projects WHERE id = $1 AND slack_id = $2", [id, slackId]);
   const status = rows[0]?.status;
   if (!status) return new StoreError(404, "that project doesn't exist");
   if (SHIPPABLE_STATUSES.includes(status) && rows[0].used_ai === null) return new StoreError(409, "edit the project to say whether you used AI before shipping it");
+  if (guarded && SHIPPABLE_STATUSES.includes(status)) return new StoreError(409, CHANGED_WHILE_CHECKING);
   return new StoreError(409, LOCKED_MESSAGES[status] ?? "this project can't be changed right now");
 }
 
@@ -300,16 +304,17 @@ class AppStore {
     return toProject(rows[0]);
   }
 
-  async setProjectStatus(slackId, id, status, ship = {}) {
+  async setProjectStatus(slackId, id, status, ship = {}, checked = null) {
     if (status !== "submitted") throw new StoreError(400, "you can only ship a project, a reviewer moves it out of review");
     const db = await this.db();
     const { rows } = await db.query(
       `UPDATE projects SET status = 'submitted', pinned_sha = $4, pinned_branch = $5, pinned_url = $6, pinned_at = CASE WHEN $4::text IS NULL THEN NULL ELSE now() END,
-         repo_check = $7, claimed_hours = $8, challenge_multiplier = $9, updated_at = now()
-       WHERE id = $1 AND slack_id = $2 AND status = ANY($3) AND used_ai IS NOT NULL RETURNING *`,
-      [id, slackId, SHIPPABLE_STATUSES, ...shipValues(ship)],
+         repo_check = $7, claimed_hours = $8, challenge_multiplier = CASE WHEN is_update THEN NULL ELSE $9::numeric END, updated_at = now()
+       WHERE id = $1 AND slack_id = $2 AND status = ANY($3) AND used_ai IS NOT NULL
+         AND ($10::text IS NULL OR (code_url = $10 AND date_trunc('milliseconds', updated_at) = $11::timestamptz)) RETURNING *`,
+      [id, slackId, SHIPPABLE_STATUSES, ...shipValues(ship), checked?.codeUrl ?? null, checked?.updatedAt ?? null],
     );
-    if (!rows[0]) throw await lockedError(db, slackId, id);
+    if (!rows[0]) throw await lockedError(db, slackId, id, Boolean(checked));
     return toProject(rows[0]);
   }
 
@@ -322,7 +327,7 @@ class AppStore {
     throw await lockedError(db, slackId, id);
   }
 
-  async shipUpdate(slackId, id, note, ship = {}) {
+  async shipUpdate(slackId, id, note, ship = {}, checked = null) {
     const client = await (await this.db()).connect();
     try {
       await client.query("BEGIN");
@@ -331,6 +336,7 @@ class AppStore {
       const project = rows[0];
       if (!project) throw new StoreError(404, "that project doesn't exist");
       if (project.status !== "approved" || project.is_update) throw new StoreError(409, "only an approved project can get an update");
+      if (checked && (project.code_url !== checked.codeUrl || project.updated_at.toISOString() !== checked.updatedAt)) throw new StoreError(409, CHANGED_WHILE_CHECKING);
       const updated = await client.query(
         `UPDATE projects SET status = 'submitted', review_stage = 't1', submitted_at = now(), maker_note = '', review_claimed_by = NULL, review_claimed_at = NULL,
            is_update = true, baseline_hours = approved_hours, cycle = cycle + 1, update_note = $3,
@@ -381,8 +387,8 @@ class AppStore {
       }
       if (balance.available < order.shells) throw new StoreError(402, `this costs ${formatShells(order.shells)} and you have ${formatShells(balance.available)}`);
       const { rows } = await client.query(
-        "INSERT INTO orders (slack_id, prize, prize_name, quantity, hours, rate, value_cents, region) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *",
-        [slackId, order.prize, order.prizeName, order.quantity, order.shells, order.rate, order.valueCents, order.region ?? null],
+        "INSERT INTO orders (slack_id, prize, prize_name, quantity, hours, rate, value_cents, region, ship_country) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *",
+        [slackId, order.prize, order.prizeName, order.quantity, order.shells, order.rate, order.valueCents, order.region ?? null, order.shipCountry ?? null],
       );
       await client.query("COMMIT");
       return { order: toOrder(rows[0]), balance: { ...balance, spent: hours(balance.spent + order.shells), available: hours(balance.available - order.shells) } };

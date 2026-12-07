@@ -1,9 +1,9 @@
 import http from "node:http";
 import https from "node:https";
 import { isIP } from "node:net";
-import { HackatimeError, hackatimeHours, hackatimeProjectRanges, hackatimeStartDate } from "./hackatime.mjs";
+import { HackatimeError, hackatimeHours, hackatimeProjectRanges, hackatimeStartDate, hackatimeWindowSeconds } from "./hackatime.mjs";
 import { guardedLookup as pinnedLookup, isPublicAddress } from "./safe-fetch.mjs";
-import { inspectRepo, testRewrite } from "./repo-host.mjs";
+import { githubAuth, inspectRepo, testRewrite } from "./repo-host.mjs";
 
 const CACHE_MS = 10 * 60_000;
 const CHECK_TIMEOUT_MS = 5_000;
@@ -190,9 +190,9 @@ export function githubRepo(raw) {
 }
 
 async function github(path, { raw = false } = {}) {
-  const headers = { "user-agent": USER_AGENT, accept: raw ? "application/vnd.github.raw" : "application/vnd.github+json", "x-github-api-version": "2022-11-28" };
-  if (process.env.GITHUB_TOKEN) headers.authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
-  const res = await fetch(testRewrite(`https://api.github.com${path}`), { headers, signal: AbortSignal.timeout(8_000) });
+  const url = `https://api.github.com${path}`;
+  const headers = githubAuth(url, { "user-agent": USER_AGENT, accept: raw ? "application/vnd.github.raw" : "application/vnd.github+json", "x-github-api-version": "2022-11-28" });
+  const res = await fetch(testRewrite(url), { headers, signal: AbortSignal.timeout(8_000) });
   const limited = (res.status === 403 || res.status === 429) && res.headers.get("x-ratelimit-remaining") === "0";
   return { res, limited };
 }
@@ -327,6 +327,17 @@ const HACKATIME_PROBLEMS = {
   not_configured: "Hackatime isn't set up on this server (HACKATIME_CLIENT_ID and HACKATIME_CLIENT_SECRET).",
 };
 
+async function challengeSeconds(project) {
+  const challenge = project.challenge;
+  if (!(project.challengeMultiplier > 1) || !challenge?.startsAt || !challenge.endsAt) return null;
+  const to = new Date(Math.min(new Date(challenge.endsAt).getTime(), new Date(project.submittedAt ?? Date.now()).getTime()));
+  try {
+    return await hackatimeWindowSeconds(project.user.slackId, project.hackatimeProjects, { from: new Date(challenge.startsAt), to });
+  } catch {
+    return null;
+  }
+}
+
 async function hackatimeEvidence(project) {
   const since = hackatimeStartDate();
   const empty = { since, projects: [], totalSeconds: 0, hackatimeUserId: null };
@@ -335,12 +346,13 @@ async function hackatimeEvidence(project) {
   try {
     const found = await hackatimeHours(project.user.slackId, project.hackatimeProjects);
     if (!found.connected) return { status: "not_connected", ...empty, error: HACKATIME_PROBLEMS.not_connected };
-    const ranges = await hackatimeProjectRanges(project.user.slackId, project.hackatimeProjects).catch(() => null);
+    const [ranges, windowSeconds] = await Promise.all([hackatimeProjectRanges(project.user.slackId, project.hackatimeProjects).catch(() => null), challengeSeconds(project)]);
     const span = new Map((ranges?.ranges ?? []).map((r) => [r.name, r]));
     return {
       status: "ok",
       since: found.since,
       totalSeconds: found.totalSeconds,
+      challengeSeconds: windowSeconds,
       hackatimeUserId: ranges?.hackatimeUserId === null || ranges?.hackatimeUserId === undefined ? null : String(ranges.hackatimeUserId),
       projects: found.projects.map((p) => ({ ...p, first: span.get(p.name)?.first ?? null, last: span.get(p.name)?.last ?? null })),
     };

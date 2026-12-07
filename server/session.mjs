@@ -4,6 +4,10 @@ import { SESSION_COOKIE, SESSION_MAX_AGE_S, signSession, verifySession } from ".
 import { sanitize } from "../src/lib/chat-shared.mjs";
 import { chatIdKey, hmacHex } from "./keys.mjs";
 import { assertNotBanned, isBannedInDb } from "./bans.mjs";
+import { isSessionRevoked } from "./revoked-sessions.mjs";
+
+export const STAFF_SESSION_MAX_AGE_S = 7 * 24 * 60 * 60;
+export const STALE_SESSION_MESSAGE = "your session is too old for this, log out and log in again";
 
 const options = {
   httpOnly: true,
@@ -74,16 +78,27 @@ export function chatId(slackId) {
 
 export function sessionFromToken(token) {
   const user = token ? verifySession(token) : null;
-  return user && !isBanned(user.slackId) ? user : null;
+  return user && !isBanned(user.slackId) && !isSessionRevoked(user.sid) ? user : null;
+}
+
+export function tokenFromRequest(req) {
+  return parseCookies(req.headers.cookie).get(SESSION_COOKIE);
+}
+
+export function sessionIsFresh(user, nowMs = Date.now()) {
+  if (!user) return false;
+  if (user.dev) return true;
+  return typeof user.issuedAt === "number" && nowMs / 1000 - user.issuedAt <= STAFF_SESSION_MAX_AGE_S && user.issuedAt <= nowMs / 1000 + 60;
 }
 
 function devSession(req) {
   if (!devUser || isBanned(devUser.slackId) || !devMode() || !isLocalRequest(req)) return null;
-  return { ...devUser, exp: Math.floor(Date.now() / 1000) + SESSION_MAX_AGE_S, dev: true };
+  const now = Math.floor(Date.now() / 1000);
+  return { ...devUser, exp: now + SESSION_MAX_AGE_S, issuedAt: now, dev: true };
 }
 
 export function getSession(req) {
-  return sessionFromToken(parseCookies(req.headers.cookie).get(SESSION_COOKIE)) ?? devSession(req);
+  return sessionFromToken(tokenFromRequest(req)) ?? devSession(req);
 }
 
 export function setSession(headers, user) {

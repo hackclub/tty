@@ -15,17 +15,21 @@ const SCHEMA = `CREATE TABLE IF NOT EXISTS hackatime_tokens (
 
 const encode = (parts) => parts.map((part) => (typeof part === "string" ? part : part.toString("base64url"))).join(".");
 
-function seal(value) {
+const aad = (slackId) => Buffer.from(`tty hackatime token:${slackId}`);
+
+function seal(value, slackId) {
   if (!value) return null;
   const iv = randomBytes(12);
   const cipher = createCipheriv("aes-256-gcm", hackatimeTokenKeys().current, iv);
+  cipher.setAAD(aad(slackId));
   const data = Buffer.concat([cipher.update(value, "utf8"), cipher.final()]);
-  return encode(["v2", iv, data, cipher.getAuthTag()]);
+  return encode(["v3", iv, data, cipher.getAuthTag()]);
 }
 
-function open(key, iv, data, tag) {
+function open(key, iv, data, tag, associated) {
   try {
     const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(iv, "base64url"));
+    if (associated) decipher.setAAD(associated);
     decipher.setAuthTag(Buffer.from(tag, "base64url"));
     return Buffer.concat([decipher.update(Buffer.from(data, "base64url")), decipher.final()]).toString("utf8");
   } catch {
@@ -33,14 +37,15 @@ function open(key, iv, data, tag) {
   }
 }
 
-function unseal(sealed) {
+function unseal(sealed, slackId) {
   const [version, iv, data, tag] = (sealed ?? "").split(".");
-  if (!["v1", "v2"].includes(version) || !iv || !data || !tag) return null;
+  if (!["v1", "v2", "v3"].includes(version) || !iv || !data || !tag) return null;
   const keys = hackatimeTokenKeys();
-  const candidates = version === "v1" ? [keys.legacy] : [keys.current, keys.derived];
+  const candidates = (version === "v1" ? [keys.legacy] : version === "v2" ? [keys.current, keys.derived] : [keys.current]).filter(Boolean);
+  const associated = version === "v3" ? aad(slackId) : null;
   for (const key of candidates) {
-    const value = open(key, iv, data, tag);
-    if (value !== null) return { value, current: version === "v2" && key === keys.current };
+    const value = open(key, iv, data, tag, associated);
+    if (value !== null) return { value, current: version === "v3" && key === keys.current };
   }
   return null;
 }
@@ -64,9 +69,9 @@ class HackatimeStore {
   async get(slackId) {
     const { rows } = await (await this.db()).query("SELECT * FROM hackatime_tokens WHERE slack_id = $1", [slackId]);
     const row = rows[0];
-    const access = row && unseal(row.access_token);
+    const access = row && unseal(row.access_token, slackId);
     if (!access) return null;
-    const refresh = row.refresh_token ? unseal(row.refresh_token) : null;
+    const refresh = row.refresh_token ? unseal(row.refresh_token, slackId) : null;
     const accessToken = access.value;
     const refreshToken = refresh?.value ?? null;
     if (!access.current || (refresh && !refresh.current)) await this.reseal(slackId, accessToken, refreshToken);
@@ -74,7 +79,7 @@ class HackatimeStore {
   }
 
   async reseal(slackId, accessToken, refreshToken) {
-    await (await this.db()).query("UPDATE hackatime_tokens SET access_token = $2, refresh_token = $3 WHERE slack_id = $1", [slackId, seal(accessToken), seal(refreshToken)]).catch((err) => {
+    await (await this.db()).query("UPDATE hackatime_tokens SET access_token = $2, refresh_token = $3 WHERE slack_id = $1", [slackId, seal(accessToken, slackId), seal(refreshToken, slackId)]).catch((err) => {
       console.warn(`hackatime: couldn't re-encrypt a stored token (${err?.code ?? err?.name ?? "error"})`);
     });
   }
@@ -89,7 +94,7 @@ class HackatimeStore {
        VALUES ($1, $2, $3, $4, $5, $6)
        ON CONFLICT (slack_id) DO UPDATE SET hackatime_user_id = EXCLUDED.hackatime_user_id, access_token = EXCLUDED.access_token,
          refresh_token = EXCLUDED.refresh_token, expires_at = EXCLUDED.expires_at, scope = EXCLUDED.scope, updated_at = now()`,
-      [slackId, hackatimeUserId, seal(accessToken), seal(refreshToken), expiresAt, scope],
+      [slackId, hackatimeUserId, seal(accessToken, slackId), seal(refreshToken, slackId), expiresAt, scope],
     );
   }
 

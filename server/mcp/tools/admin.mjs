@@ -2,11 +2,11 @@ import { z } from "zod";
 import { StoreError } from "../../app-store.mjs";
 import { ORDER_STATUSES, PROJECT_STATUSES, adminStore } from "../../admin-store.mjs";
 import { DASHBOARD_RANGES, RANGES, SIGNUP_FILTERS, SIGNUP_SORTS, analytics, dashboard, listSignups, referralOverview, referrerDetail } from "../../admin-insights.mjs";
-import { fulfilment, note, saveShopSettings, shopSettings } from "../../admin-api.mjs";
+import { note, saveShopSettings, shippingDetails, shopSettings } from "../../admin-api.mjs";
 import { report as envReport } from "../../env-check.mjs";
 import { grantRole, removeRole, team } from "../../roles.mjs";
 import { retryUnifiedPush, unifiedOverview } from "../../unified.mjs";
-import { idSchema, offsetSchema, querySchema, readTool, slackIdSchema, writeTool } from "../define.mjs";
+import { idSchema, offsetSchema, orderDetailOutput, orderOutput, pick, querySchema, readTool, shippingOutput, slackIdSchema, userDetailOutput, writeTool } from "../define.mjs";
 import { listTokens, revokeToken } from "../tokens.mjs";
 
 const ORDER_ACTION = z.enum(["fulfil", "reject", "reopen"]);
@@ -35,6 +35,7 @@ export const adminTools = [
   }),
   readTool({
     name: "list_signups",
+    makerText: true,
     title: "List signups",
     description: "Lists accounts with their joined date, project counts, approved hours, furthest stage, Hackatime link and whether identity is complete (a yes/no, never the identity itself). Read only.",
     minRole: "admin",
@@ -60,6 +61,7 @@ export const adminTools = [
   }),
   readTool({
     name: "search_users",
+    makerText: true,
     title: "Search users",
     description: "Finds users by name or Slack ID with project count, referral count and shell balance (approved, spent, available). Read only.",
     minRole: "admin",
@@ -72,12 +74,15 @@ export const adminTools = [
     description: "One user: balance, referral code and who referred them, people they referred, all projects, all orders and the admin activity about them. No legal name, email, phone, address or birthday. Read only.",
     minRole: "admin",
     input: { slackId: slackIdSchema },
+    makerText: true,
     target: (a) => `user:${a.slackId}`,
     userOf: (a) => a.slackId,
     run: (_actor, a) => adminStore.userDetail(a.slackId),
+    output: userDetailOutput,
   }),
   readTool({
     name: "list_projects",
+    makerText: true,
     title: "List projects",
     description: "Lists projects, newest activity first (oldest first when status is submitted), filterable by status and search text. Read only.",
     minRole: "admin",
@@ -86,6 +91,7 @@ export const adminTools = [
   }),
   readTool({
     name: "list_orders",
+    makerText: true,
     title: "List orders",
     description: "Lists shop orders, oldest first when status is pending, filterable by status and search text (prize, name, Slack ID or order id). Read only.",
     minRole: "admin",
@@ -94,26 +100,29 @@ export const adminTools = [
   }),
   readTool({
     name: "get_order",
+    makerText: true,
     title: "Get an order",
     description: "One order with the buyer's balance, their other orders and the admin activity on the order. No shipping address; use get_order_fulfilment for that. Read only.",
     minRole: "admin",
     input: { id: idSchema.describe("order id") },
     target: (a) => `order:${a.id}`,
     run: (_actor, a) => adminStore.orderDetail(a.id),
+    output: orderDetailOutput,
   }),
   readTool({
     name: "get_order_fulfilment",
     sensitive: true,
     title: "Get fulfilment details for one order (personal data)",
     description:
-      "PERSONAL DATA. Returns the buyer's legal name, email, phone, birthday and shipping address for one order so it can be shipped. This is the only tool that returns identity data; every call is recorded in the activity log with your name. Call it only when you are about to fulfil that order, and don't repeat the details in summaries.",
+      "PERSONAL DATA. Takes only an order id and returns the buyer's first, last and legal name, email, phone, shipping address, verification status and age in years (never a birthday) so the order can be shipped. This is the only tool that returns identity data and it needs the tty:sensitive scope; every call is recorded in the activity log with your name before it runs. Call it only when you are about to fulfil that order, and don't repeat the details in summaries.",
     minRole: "admin",
     input: { id: idSchema.describe("order id") },
     target: (a) => `order:${a.id}`,
     run: async (_actor, a) => {
       const detail = await adminStore.orderDetail(a.id);
-      return { order: detail.order, fulfilment: await fulfilment(detail.user.slackId) };
+      return { order: detail.order, fulfilment: await shippingDetails(detail.user.slackId) };
     },
+    output: shippingOutput,
   }),
   writeTool({
     name: "decide_order",
@@ -124,6 +133,7 @@ export const adminTools = [
     input: { id: idSchema.describe("order id"), action: ORDER_ACTION, note: z.string().max(4000).optional().describe("optional note kept in the activity log") },
     target: (a) => `order:${a.id}`,
     run: (actor, a) => adminStore.decideOrder(actor, a.id, a.action, { note: note(a.note) }),
+    output: (result) => ({ order: orderOutput(result.order), balance: result.balance, dm: result.dm ? pick(result.dm, ["status", "detail"]) : null }),
   }),
   readTool({
     name: "get_shop_rates",
@@ -172,6 +182,7 @@ export const adminTools = [
   }),
   readTool({
     name: "get_referrals",
+    makerText: true,
     title: "Referrals leaderboard or one referrer",
     description: "Without a referrer: the referral leaderboard with totals, active referrals (2+ approved hours) and flagged accounts. With a referrer's Slack ID: everyone that person referred with their progress. Read only.",
     minRole: "admin",
@@ -181,6 +192,7 @@ export const adminTools = [
   }),
   readTool({
     name: "get_activity_log",
+    makerText: true,
     title: "Activity log",
     description: "The admin activity log (reviews, orders, rates, team changes and every MCP tool call), newest first, optionally for one project or order.",
     minRole: "admin",

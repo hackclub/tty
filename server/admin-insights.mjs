@@ -29,6 +29,7 @@ const STALE_ORDER_DAYS = 7;
 
 const hours = (value) => Math.round(Number(value ?? 0) * 100) / 100;
 const iso = (value) => (value ? value.toISOString() : null);
+const own = (table, key, fallback) => (typeof key === "string" && Object.hasOwn(table, key) ? table[key] : fallback);
 const like = (q) => `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
 const utcDay = (column) => `to_char(${column} AT TIME ZONE 'UTC', 'YYYY-MM-DD')`;
 const FROM_START = "($1::date::timestamp AT TIME ZONE 'UTC')";
@@ -69,7 +70,7 @@ async function period(db, range) {
   );
   const today = rows[0].today;
   const back = (days) => new Date(Date.parse(`${today}T00:00:00Z`) - (days - 1) * 86_400_000).toISOString().slice(0, 10);
-  const days = RANGES[range];
+  const days = own(RANGES, range, 0);
   if (days) return { start: back(days), end: today };
   const first = rows[0].first ?? back(30);
   const earliest = back(MAX_DAYS);
@@ -230,7 +231,7 @@ export function analytics(range) {
 export function dashboard(range) {
   return cached(`dashboard:${range}`, async () => {
     const db = await adminStore.db();
-    const days = DASHBOARD_RANGES[range];
+    const days = own(DASHBOARD_RANGES, range, DASHBOARD_RANGES["7d"]);
     const window = [`${days} days`, `${days * 2} days`];
     const unified = await tableExists(db, "unified_pushes");
     const [metrics, queues, trend, oldest, activity, failedDms, pushes, referrers] = await Promise.all([
@@ -354,7 +355,7 @@ function signupWhere({ q, filters }) {
     where.push(`(s.name ILIKE $${params.length} OR s.slack_id ILIKE $${params.length} OR rs.name ILIKE $${params.length})`);
   }
   for (const [name, options] of Object.entries(SIGNUP_FILTERS)) {
-    const clause = options[filters[name]];
+    const clause = own(options, filters[name], "");
     if (clause) where.push(clause);
   }
   return { filter: where.length ? `WHERE ${where.join(" AND ")}` : "", params };
@@ -378,7 +379,7 @@ const toSignup = (r) => ({
   referredBy: r.referrer_slack_id ? { slackId: r.referrer_slack_id, name: r.referrer_name ?? null } : null,
   projects: r.projects,
   approvedHours: hours(r.approved),
-  furthest: FURTHEST_LABELS[r.furthest] ?? "none",
+  furthest: own(FURTHEST_LABELS, r.furthest, "none"),
   hackatime: r.hackatime,
   identity: r.identity_complete ? "complete" : r.identity_stored ? "incomplete" : "missing",
 });
@@ -386,7 +387,7 @@ const toSignup = (r) => ({
 export async function listSignups({ q, sort, dir, filters, offset }) {
   const db = await adminStore.db();
   const { filter, params } = signupWhere({ q, filters });
-  const order = `${SIGNUP_SORTS[sort] ?? SIGNUP_SORTS.joined} ${dir === "asc" ? "ASC" : "DESC"} NULLS LAST, s.slack_id`;
+  const order = `${own(SIGNUP_SORTS, sort, SIGNUP_SORTS.joined)} ${dir === "asc" ? "ASC" : "DESC"} NULLS LAST, s.slack_id`;
   const [rows, total] = await Promise.all([
     db.query(`SELECT ${SIGNUP_COLUMNS} ${SIGNUP_FROM} ${filter} ORDER BY ${order} LIMIT ${PAGE_SIZE} OFFSET ${offset}`, params),
     db.query(`SELECT count(*)::int AS n ${SIGNUP_FROM} ${filter}`, params),
@@ -403,7 +404,7 @@ const csvCell = (value) => {
 export async function signupsCsv(actor, { q, sort, dir, filters }) {
   const db = await adminStore.db();
   const { filter, params } = signupWhere({ q, filters });
-  const order = `${SIGNUP_SORTS[sort] ?? SIGNUP_SORTS.joined} ${dir === "asc" ? "ASC" : "DESC"} NULLS LAST, s.slack_id`;
+  const order = `${own(SIGNUP_SORTS, sort, SIGNUP_SORTS.joined)} ${dir === "asc" ? "ASC" : "DESC"} NULLS LAST, s.slack_id`;
   const { rows } = await db.query(`SELECT ${SIGNUP_COLUMNS} ${SIGNUP_FROM} ${filter} ORDER BY ${order} LIMIT ${EXPORT_LIMIT + 1}`, params);
   if (rows.length > EXPORT_LIMIT) throw new StoreError(413, `that's more than ${EXPORT_LIMIT} rows, narrow the filters first`);
   const header = ["slack_id", "name", "joined_at", "source", "referred_by_slack_id", "referred_by_name", "projects", "furthest_project", "approved_hours", "hackatime_connected", "identity"];
@@ -531,7 +532,7 @@ export async function referrerDetail(slackId) {
       joinedAt: iso(r.joined_at),
       projects: r.projects,
       approvedHours: hours(r.approved),
-      furthest: FURTHEST_LABELS[r.furthest] ?? "none",
+      furthest: own(FURTHEST_LABELS, r.furthest, "none"),
       active: hours(r.approved) >= ACTIVE_REFERRAL_HOURS,
     })),
     activeHours: ACTIVE_REFERRAL_HOURS,
