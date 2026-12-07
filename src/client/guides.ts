@@ -1,4 +1,5 @@
 import { setUpSite } from "./site";
+import { track } from "../lib/track";
 
 function trackOutline(outline: HTMLElement) {
   const links = [...outline.querySelectorAll<HTMLAnchorElement>('a[href^="#"]')];
@@ -33,6 +34,8 @@ function trackOutline(outline: HTMLElement) {
 }
 
 setUpSite();
+const guide = location.pathname.match(/^\/guides\/([a-z0-9-]+)\/?$/)?.[1];
+if (guide) track("guide_viewed", guide);
 
 const outline = document.querySelector<HTMLElement>(".toc");
 if (outline) trackOutline(outline);

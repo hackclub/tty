@@ -2,6 +2,8 @@ import { sanitize } from "../src/lib/chat-shared.mjs";
 import { StoreError } from "./app-store.mjs";
 import { DASHBOARD_RANGES, RANGES, SIGNUP_FILTERS, SIGNUP_SORTS, analytics, dashboard, listSignups, referralOverview, referrerDetail, signupsCsv } from "./admin-insights.mjs";
 import { adminPrizeRoutes } from "./admin-prizes.mjs";
+import { TRAFFIC_RANGES, TRAFFIC_TABLES, liability, trafficCsv, trafficReport } from "./admin-traffic.mjs";
+import { serverEvent } from "./traffic.mjs";
 import { listPrizes } from "./prize-store.mjs";
 import { ORDER_STATUSES, PROJECT_STATUSES, QUEUE_TABS, adminStore } from "./admin-store.mjs";
 import { report as envReport } from "./env-check.mjs";
@@ -84,6 +86,12 @@ function slackParam(url, name = "slackId") {
 
 function oneOf(value, allowed) {
   return allowed.includes(value) ? value : "";
+}
+
+function trafficQuery(url) {
+  const range = oneOf(url.searchParams.get("range") ?? "", Object.keys(TRAFFIC_RANGES)) || "7d";
+  const date = (name) => (/^\d{4}-\d{2}-\d{2}$/.test(url.searchParams.get(name) ?? "") ? url.searchParams.get(name) : "");
+  return { range, from: date("from"), to: date("to") };
 }
 
 function search(url) {
@@ -305,6 +313,21 @@ export const adminRoutes = {
   "/api/admin/analytics": adminEndpoint({
     GET: (_admin, _req, url) => analytics(oneOf(url.searchParams.get("range") ?? "", Object.keys(RANGES)) || "30d"),
   }),
+  "/api/admin/traffic": adminEndpoint({
+    GET: (_admin, _req, url) => trafficReport(trafficQuery(url)),
+  }),
+  "/api/admin/traffic.csv": adminCsv(async (_admin, url) => {
+    const table = oneOf(url.searchParams.get("table") ?? "", TRAFFIC_TABLES);
+    if (!table) throw new BadRequest("unknown table");
+    const query = trafficQuery(url);
+    return {
+      filename: `tty_${table}_${query.range}_${new Date().toISOString().slice(0, 10)}.csv`,
+      body: trafficCsv(await trafficReport(query), table),
+    };
+  }),
+  "/api/admin/liability": adminEndpoint({
+    GET: () => liability(),
+  }),
   "/api/admin/signups": adminEndpoint({
     GET: (_admin, _req, url) => listSignups(signupQuery(url)),
   }),
@@ -358,7 +381,9 @@ export const adminRoutes = {
       for (const key of ["noteToMaker", "internalNote", "hackatimeRanges", "technicalNotes", "justification", "deflationReason", "duplicateJustification", "ageJustification", "additionalJustification"]) {
         body[key] = note(body[key]);
       }
-      return adminStore.decide(admin, idParam(url), body, { appUrl: process.env.APP_URL || origin(req) });
+      const result = await adminStore.decide(admin, idParam(url), body, { appUrl: process.env.APP_URL || origin(req) });
+      if (body.decision === "approved") serverEvent(result.project?.status === "approved" ? "review_approved_t2" : "review_approved_t1");
+      return result;
     },
   }),
   "/api/admin/orders": adminEndpoint({

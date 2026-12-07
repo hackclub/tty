@@ -1,3 +1,5 @@
+import { track } from "../lib/track";
+
 export type Slack = { ok: boolean; already?: boolean; reason?: string };
 export type User = { name: string; slackId: string; dev?: boolean };
 export type Me = { user: User | null; slack?: Slack; channelUrl?: string | null };
@@ -41,6 +43,10 @@ async function showChip(chip: HTMLElement) {
 }
 
 export function setUpSite() {
+  track("view");
+  document.addEventListener("click", (event) => {
+    if ((event.target as Element | null)?.closest('a[href^="/api/auth/login"]')) track("login_started");
+  });
   for (const button of document.querySelectorAll<HTMLButtonElement>(".tab .close")) {
     button.addEventListener("click", () => closeTab(button.closest<HTMLElement>(".tab")!));
   }

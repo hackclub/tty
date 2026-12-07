@@ -1,4 +1,5 @@
 import { setUpSite } from "./site";
+import { track } from "../lib/track";
 
 type Entry = { id: string; name: string; description: string; maker: string; codeUrl: string; demoUrl: string; screenshot: string; approvedAt: string };
 type Page = { projects: Entry[]; page: number; total: number; nextPage: number | null };
@@ -57,4 +58,5 @@ async function load() {
 
 more.addEventListener("click", () => void load());
 setUpSite();
+track("gallery_viewed");
 void load();

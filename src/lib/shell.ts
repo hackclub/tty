@@ -1,5 +1,6 @@
 import { blue, bold, dim, green, magenta, red, visibleLength, yellow } from "./ansi";
 import { sanitize } from "./chat-types";
+import { track } from "./track";
 
 export interface TermLike {
   write(data: string): void;
@@ -405,6 +406,7 @@ export class Shell {
 
     const command = this.commands.get(name);
     if (!command) return this.println(`command not found: ${sanitize(name)}\n${dim("type")} ${yellow("help")} ${dim("to see what you can do")}`);
+    track("terminal_command", command.name);
     await command.run(args, ctx);
   }
 

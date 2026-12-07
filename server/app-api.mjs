@@ -17,6 +17,7 @@ function identityReason(status) {
   return status.stored && status.complete ? "stale" : "missing";
 }
 import { getSession } from "./session.mjs";
+import { serverEvent } from "./traffic.mjs";
 import { screenshotUrlProblem, unifiedConfig, unifiedPushFor } from "./unified.mjs";
 
 const ACCOUNT_ROOT = "/me";
@@ -218,6 +219,7 @@ async function hackatimeCallback(req, res, url) {
   if (!code) return backTo(res, target, "failed", clear);
   try {
     await connectHackatime(user.slackId, { code, redirectUri: hackatimeRedirectUri(req) });
+    serverEvent("hackatime_connected");
     return backTo(res, target, "connected", clear);
   } catch (err) {
     if (err instanceof HackatimeError && err.reason === "mismatch") return backTo(res, target, "mismatch", clear);
@@ -288,7 +290,9 @@ export const appRoutes = {
     POST: async (user, req) => {
       const fields = projectFields(await readJson(req));
       await assertOwnHackatimeProjects(user.slackId, fields.hackatimeProjects);
-      return { project: await appStore.createProject(user.slackId, fields) };
+      const project = await appStore.createProject(user.slackId, fields);
+      serverEvent("project_created");
+      return { project };
     },
     PUT: async (user, req, url) => {
       const fields = projectFields(await readJson(req));
@@ -320,7 +324,9 @@ export const appRoutes = {
         const fresh = Math.round((found.totalSeconds / 3600 - project.trackedBaselineHours) * 10) / 10;
         if (fresh < MIN_UPDATE_HOURS) throw new StoreError(409, `you need at least ${MIN_UPDATE_HOURS} new hours tracked on Hackatime since your last approval to ship an update, you have ${Math.max(0, fresh)} so far`);
       }
-      return { project: await appStore.shipUpdate(user.slackId, id, note) };
+      const shipped = await appStore.shipUpdate(user.slackId, id, note);
+      serverEvent("project_shipped");
+      return { project: shipped };
     },
   }),
   "/api/projects/status": endpoint({
@@ -334,7 +340,9 @@ export const appRoutes = {
       if (project && !project.screenshotUrl) throw new StoreError(409, "add a screenshot of the app before shipping it");
       const identityMissing = user.dev ? null : await identityProblem(user.slackId, { requireVerified: true });
       if (identityMissing) throw new StoreError(409, identityMissing);
-      return { project: await appStore.setProjectStatus(user.slackId, id, status) };
+      const shipped = await appStore.setProjectStatus(user.slackId, id, status);
+      serverEvent("project_shipped");
+      return { project: shipped };
     },
   }),
   "/api/shop": endpoint({
@@ -363,16 +371,23 @@ export const appRoutes = {
       if (body.quoted !== undefined && (!Number.isFinite(quoted) || Math.round(quoted * 100) < Math.round(quote.shells * 100))) {
         throw new StoreError(409, `the price changed to ${formatShells(quote.shells)}, check it and order again`);
       }
-      return appStore.placeOrder(user.slackId, {
-        prize: quote.prize.slug,
-        prizeName: quote.prize.name,
-        quantity,
-        shells: quote.shells,
-        rate: quote.rate,
-        valueCents: quote.valueCents,
-        region: quote.region,
-        personLimit: quote.prize.personLimit,
-      });
+      try {
+        const placed = await appStore.placeOrder(user.slackId, {
+          prize: quote.prize.slug,
+          prizeName: quote.prize.name,
+          quantity,
+          shells: quote.shells,
+          rate: quote.rate,
+          valueCents: quote.valueCents,
+          region: quote.region,
+          personLimit: quote.prize.personLimit,
+        });
+        serverEvent("order_placed");
+        return placed;
+      } catch (err) {
+        if (err instanceof StoreError && err.status === 409 && /more of this|reached the limit/.test(err.message)) serverEvent("order_limit_hit");
+        throw err;
+      }
     },
   }),
   "/api/orders/cancel": endpoint({

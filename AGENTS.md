@@ -51,6 +51,10 @@ server/auth-page.mjs          HTML for the login callback result page
 server/slack-invite.mjs       Slack channel invite helper
 server/chat.mjs               chat WebSocket server (auth, rate limits, broadcast)
 server/slack.mjs              Slack <-> chat bridge (draft, off unless SLACK_SYNC=on)
+server/gallery.mjs            GET /api/gallery (paginated, cached 60s, no UFAKE in production, no banned or opted-out) and /api/gallery/image (screenshot proxy: public https only, png/jpeg/webp by magic bytes, 3 MB, cached, keeps the CSP closed)
+server/announce.mjs           announceShip(projectId): best-effort #tty post after a T2 approval, never for UFAKE or opted-out projects, recorded in admin_log as announce.ship
+scripts/legal-pages.mjs       static /rules and /privacy in the site shell, linked from the footer (siteFooter), /me pages and the project form
+scripts/gallery-page.mjs      /gallery shell, filled by src/client/gallery.ts from /api/gallery
 src/client/main.ts            vanilla client entry: boots ghostty-web, wires input to the shell, registers WASM TUIs
 src/client/shop.ts            /shop/public page script: pixelates images, animates a clicked prize into a centered detail view, sets up the tab strip
 src/client/guides.ts          /guides/ pages script: sets up the tab strip, marks the current section in the "On this page" outline
@@ -62,7 +66,7 @@ src/workers/tui-host.ts       Web Worker host: WASI-style ABI, input buffering, 
 src/lib/tui-runner.ts         browser-side launcher for contributed WASM TUIs
 src/lib/shell.ts              the shell: line editor, history, command dispatch, modes
 src/lib/lazy-command.ts       registers commands whose implementation loads on first use
-src/lib/features/*.ts         one file per command (auth, chat, prizes, shop, guide)
+src/lib/features/*.ts         one file per command (auth, chat, prizes, shop, guide, balance, projects, orders, refer); the account commands use src/lib/account-api.ts and print `error: log in first, run hc auth login` when logged out
 src/lib/soft-keyboard.ts      mobile keyboard input that ghostty-web drops
 src/lib/touch-scroll.ts       mobile touch-drag scrollback for the terminal
 src/lib/touch-exit.ts         double-tap/two-finger exit from fullscreen TUIs
@@ -267,6 +271,7 @@ claude mcp add --transport http tty https://tty.hackclub.com/mcp --header "Autho
 | `SLACK_BOT_TOKEN`, `SLACK_CHANNEL_ID` | bot that invites people to #tty and DMs makers their review result. Scopes: `channels:manage`/invite scopes as before, plus `im:write` (open the DM) and `chat:write` (send it) |
 | `SLACK_API_URL` | optional, defaults to https://slack.com/api; point it at a local stub to test review DMs |
 | `ADMIN_SLACK_IDS` | comma-separated Slack IDs that are always admins (owners). They can't be changed in the Team page; everyone else gets a role from there |
+| `SLACK_OUTBOUND` | `on` lets `announceShip` post to #tty outside production; without it dev logs "skipped (dev)" and records it in `admin_log`. Always allowed in production and when `SLACK_API_URL` points at a stub |
 | `SLACK_SYNC`, `SLACK_APP_TOKEN` | Slack bridge, off unless `SLACK_SYNC=on` |
 | `EVENT_START_DATE` | `YYYY-MM-DD`, when Hackatime hours start counting. Required in production when Hackatime is configured: the server refuses to start without a valid date, and the Hackatime hour calls refuse with `not_configured`. In development a missing date warns once and counts all-time hours |
 | `HOST` | listen address; defaults to `127.0.0.1` outside production and all interfaces in production |

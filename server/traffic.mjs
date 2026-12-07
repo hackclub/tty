@@ -1,0 +1,285 @@
+import { createHash, randomBytes } from "node:crypto";
+import { clientIp, createRateLimiter, json, send, sameOrigin } from "./http.mjs";
+import { getSession } from "./session.mjs";
+import { rsvpStore } from "./rsvp-store.mjs";
+import { isRegion } from "../src/lib/regions.mjs";
+
+export const RETENTION_DAYS = 30;
+export const CLIENT_EVENTS = ["view", "login_started", "referral_link_copied", "terminal_command", "guide_viewed", "gallery_viewed", "shop_region_changed"];
+export const SERVER_EVENTS = ["login_completed", "hackatime_connected", "project_created", "project_shipped", "order_placed", "order_limit_hit", "review_approved_t1", "review_approved_t2"];
+
+const MAX_BODY = 1024;
+const MAX_PATH = 60;
+const AGGREGATE_EVERY_MS = 10 * 60_000;
+const COUNTRY_HEADERS = ["cf-ipcountry", "x-vercel-ip-country", "x-country-code", "x-geo-country"];
+const BOT = /bot|crawl|spider|slurp|preview|headless|lighthouse|curl|wget|python|node-fetch|undici|axios|go-http|java\/|httpclient|monitor|uptime|pingdom|scrapy|phantom|puppeteer|playwright|facebookexternalhit|embedly|whatsapp|telegram/i;
+const ARGS = {
+  terminal_command: (value) => /^[a-z][a-z0-9-]{0,23}$/.test(value),
+  guide_viewed: (value) => /^[a-z0-9-]{1,60}$/.test(value),
+  shop_region_changed: (value) => isRegion(value),
+};
+const UTM_VALUE = /^[a-z0-9._-]{1,40}$/;
+const HOSTNAME = /^[a-z0-9.-]{1,60}$/;
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS traffic_events (
+  id bigserial PRIMARY KEY,
+  at timestamptz NOT NULL DEFAULT now(),
+  kind text NOT NULL CHECK (kind IN ('view', 'event')),
+  name text NOT NULL,
+  path text,
+  utm_source text,
+  utm_medium text,
+  utm_campaign text,
+  has_ref boolean NOT NULL DEFAULT false,
+  ref_host text,
+  device text,
+  country text,
+  logged_in boolean NOT NULL DEFAULT false,
+  visitor text,
+  arg text,
+  server boolean NOT NULL DEFAULT false
+);
+CREATE INDEX IF NOT EXISTS traffic_events_at ON traffic_events (at);
+CREATE TABLE IF NOT EXISTS traffic_daily (
+  day date NOT NULL,
+  metric text NOT NULL,
+  key text NOT NULL,
+  views integer NOT NULL DEFAULT 0,
+  visitors integer NOT NULL DEFAULT 0,
+  PRIMARY KEY (day, metric, key)
+);
+`;
+
+const AGGREGATE = `
+WITH raw AS (
+  SELECT (at AT TIME ZONE 'UTC')::date AS day, kind, name, path, utm_source, utm_medium, utm_campaign, has_ref, ref_host, device, country, logged_in, visitor, arg
+  FROM traffic_events WHERE (at AT TIME ZONE 'UTC')::date >= $1::date
+),
+rows AS (
+  SELECT day, 'total' AS metric, '' AS key, count(*) AS views, count(DISTINCT visitor) AS visitors FROM raw WHERE kind = 'view' GROUP BY day
+  UNION ALL SELECT day, 'page', path, count(*), count(DISTINCT visitor) FROM raw WHERE kind = 'view' AND path IS NOT NULL GROUP BY day, path
+  UNION ALL SELECT day, 'referrer', ref_host, count(*), count(DISTINCT visitor) FROM raw WHERE kind = 'view' AND ref_host IS NOT NULL GROUP BY day, ref_host
+  UNION ALL SELECT day, 'utm', concat_ws('|', coalesce(utm_source, ''), coalesce(utm_medium, ''), coalesce(utm_campaign, '')), count(*), count(DISTINCT visitor)
+    FROM raw WHERE kind = 'view' AND (utm_source IS NOT NULL OR utm_medium IS NOT NULL OR utm_campaign IS NOT NULL) GROUP BY day, 3
+  UNION ALL SELECT day, 'device', device, count(*), count(DISTINCT visitor) FROM raw WHERE kind = 'view' AND device IS NOT NULL GROUP BY day, device
+  UNION ALL SELECT day, 'country', country, count(*), count(DISTINCT visitor) FROM raw WHERE kind = 'view' AND country IS NOT NULL GROUP BY day, country
+  UNION ALL SELECT day, 'auth', CASE WHEN logged_in THEN 'in' ELSE 'out' END, count(*), count(DISTINCT visitor) FROM raw WHERE kind = 'view' GROUP BY day, 3
+  UNION ALL SELECT day, 'ref', 'present', count(*), count(DISTINCT visitor) FROM raw WHERE kind = 'view' AND has_ref GROUP BY day
+  UNION ALL SELECT day, 'event', name, count(*), count(DISTINCT visitor) FROM raw WHERE kind = 'event' GROUP BY day, name
+  UNION ALL SELECT day, 'command', arg, count(*), count(DISTINCT visitor) FROM raw WHERE kind = 'event' AND name = 'terminal_command' AND arg IS NOT NULL GROUP BY day, arg
+  UNION ALL SELECT day, 'guide', arg, count(*), count(DISTINCT visitor) FROM raw WHERE kind = 'event' AND name = 'guide_viewed' AND arg IS NOT NULL GROUP BY day, arg
+  UNION ALL SELECT day, 'region', arg, count(*), count(DISTINCT visitor) FROM raw WHERE kind = 'event' AND name = 'shop_region_changed' AND arg IS NOT NULL GROUP BY day, arg
+)
+INSERT INTO traffic_daily (day, metric, key, views, visitors) SELECT day, metric, key, views::int, visitors::int FROM rows
+`;
+
+let ready = null;
+
+export async function trafficDb() {
+  const pool = await rsvpStore.db();
+  ready ??= pool
+    .query(SCHEMA)
+    .then(() => {})
+    .catch((err) => {
+      ready = null;
+      throw err;
+    });
+  await ready;
+  return pool;
+}
+
+let salt = { day: "", value: null };
+
+function saltFor(day) {
+  if (salt.day !== day) salt = { day, value: randomBytes(16) };
+  return salt.value;
+}
+
+export function visitorHash(ip, userAgent, now = new Date()) {
+  const day = now.toISOString().slice(0, 10);
+  return createHash("sha256").update(saltFor(day)).update(`${ip}|${userAgent}`).digest("hex").slice(0, 16);
+}
+
+export function isBot(userAgent) {
+  return !userAgent || userAgent.length > 400 || BOT.test(userAgent);
+}
+
+export function deviceClass(userAgent) {
+  return /Mobi|Android|iPhone|iPad|iPod/i.test(userAgent) ? "mobile" : "desktop";
+}
+
+export function normalizePath(raw) {
+  if (typeof raw !== "string") return "/other";
+  const bare = raw.split(/[?#]/)[0].toLowerCase().replace(/\.html$/, "").replace(/\/index$/, "");
+  if (!/^\/[a-z0-9\-_/]*$/.test(bare)) return "/other";
+  const segments = bare.split("/").filter(Boolean).slice(0, 2);
+  const path = `/${segments.join("/")}`;
+  return path.length > MAX_PATH ? "/other" : path;
+}
+
+export function utmOf(search) {
+  const params = new URLSearchParams(typeof search === "string" ? search.slice(0, 400) : "");
+  const pick = (name) => {
+    const value = (params.get(name) ?? "").toLowerCase();
+    return UTM_VALUE.test(value) ? value : null;
+  };
+  return { source: pick("utm_source"), medium: pick("utm_medium"), campaign: pick("utm_campaign"), hasRef: params.has("ref") };
+}
+
+export function referrerHost(raw, ownHosts) {
+  if (typeof raw !== "string" || !raw) return null;
+  try {
+    const host = new URL(raw).hostname.toLowerCase().replace(/^www\./, "");
+    if (!HOSTNAME.test(host) || ownHosts.includes(host)) return null;
+    return host;
+  } catch {
+    return null;
+  }
+}
+
+export function countryOf(headers) {
+  for (const name of COUNTRY_HEADERS) {
+    const value = String(headers[name] ?? "").toUpperCase();
+    if (/^[A-Z]{2}$/.test(value) && value !== "XX" && value !== "T1") return value;
+  }
+  return null;
+}
+
+function ownHosts(req) {
+  const hosts = [String(req.headers.host ?? "").split(":")[0].toLowerCase().replace(/^www\./, "")];
+  try {
+    if (process.env.APP_URL) hosts.push(new URL(process.env.APP_URL).hostname.toLowerCase().replace(/^www\./, ""));
+  } catch {}
+  return hosts;
+}
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on("data", (chunk) => {
+      size += chunk.length;
+      if (size > MAX_BODY) {
+        reject(new Error("too large"));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    req.on("error", reject);
+  });
+}
+
+export async function insertEvent(row, db = null) {
+  const pool = db ?? (await trafficDb());
+  await pool.query(
+    `INSERT INTO traffic_events (at, kind, name, path, utm_source, utm_medium, utm_campaign, has_ref, ref_host, device, country, logged_in, visitor, arg, server)
+     VALUES (coalesce($1, now()), $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
+    [row.at ?? null, row.kind, row.name, row.path ?? null, row.utmSource ?? null, row.utmMedium ?? null, row.utmCampaign ?? null, row.hasRef ?? false, row.refHost ?? null, row.device ?? null, row.country ?? null, row.loggedIn ?? false, row.visitor ?? null, row.arg ?? null, row.server ?? false],
+  );
+}
+
+export function serverEvent(name, arg = null) {
+  if (!SERVER_EVENTS.includes(name)) return;
+  insertEvent({ kind: "event", name, arg, loggedIn: true, server: true }).catch((err) => console.error("traffic event failed:", err?.message ?? err));
+}
+
+export async function aggregateTraffic({ from } = {}) {
+  const db = await trafficDb();
+  const { rows } = await db.query("SELECT to_char(min(at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS first FROM traffic_events");
+  const first = rows[0].first;
+  if (!first) return { from: null };
+  const start = from && from < first ? from : first;
+  const client = await db.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("DELETE FROM traffic_daily WHERE day >= $1::date", [start]);
+    await client.query(AGGREGATE, [start]);
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+  return { from: start };
+}
+
+export async function purgeRawTraffic() {
+  const db = await trafficDb();
+  const { rowCount } = await db.query(
+    `DELETE FROM traffic_events WHERE at < (date_trunc('day', now() AT TIME ZONE 'UTC') - make_interval(days => $1)) AT TIME ZONE 'UTC'`,
+    [RETENTION_DAYS],
+  );
+  return rowCount;
+}
+
+let lastRun = 0;
+
+export async function refreshTraffic({ maxAgeMs = 0 } = {}) {
+  if (Date.now() - lastRun < maxAgeMs) return;
+  lastRun = Date.now();
+  await aggregateTraffic();
+  await purgeRawTraffic();
+}
+
+export function startTrafficJob() {
+  const run = () => refreshTraffic().catch((err) => console.error("traffic aggregation failed:", err?.message ?? err));
+  setTimeout(run, 15_000).unref();
+  setInterval(run, AGGREGATE_EVERY_MS).unref();
+}
+
+export function createBeacon({ sink = insertEvent, limit = 60, now = () => new Date() } = {}) {
+  const allowed = createRateLimiter({ limit, windowMs: 60_000 });
+  return async (req, res) => {
+    if (req.method !== "POST") return json(res, 405, { error: "method not allowed" });
+    if (!sameOrigin(req)) return json(res, 403, { error: "forbidden" });
+    const ip = clientIp(req);
+    if (!allowed(ip)) return send(res, 429, "", { "retry-after": "60", "cache-control": "no-store" });
+    const done = () => send(res, 204, "", { "cache-control": "no-store" });
+    if (req.headers.dnt === "1" || req.headers["sec-gpc"] === "1") return done();
+    const userAgent = String(req.headers["user-agent"] ?? "");
+    if (isBot(userAgent)) return done();
+    let body;
+    try {
+      body = JSON.parse(await readBody(req));
+      if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("shape");
+    } catch {
+      return json(res, 400, { error: "invalid body" });
+    }
+    const name = body.e;
+    if (!CLIENT_EVENTS.includes(name)) return json(res, 400, { error: "unknown event" });
+    const check = ARGS[name];
+    const arg = check ? (typeof body.a === "string" && check(body.a) ? body.a : null) : null;
+    if (check && arg === null) return done();
+    const when = now();
+    const utm = utmOf(body.q);
+    const row = {
+      kind: name === "view" ? "view" : "event",
+      name,
+      path: normalizePath(body.p),
+      utmSource: utm.source,
+      utmMedium: utm.medium,
+      utmCampaign: utm.campaign,
+      hasRef: utm.hasRef,
+      refHost: referrerHost(body.r, ownHosts(req)),
+      device: deviceClass(userAgent),
+      country: countryOf(req.headers),
+      loggedIn: Boolean(getSession(req)),
+      visitor: visitorHash(ip, userAgent, when),
+      arg,
+    };
+    if (row.kind === "event") {
+      row.utmSource = row.utmMedium = row.utmCampaign = null;
+      row.refHost = null;
+    }
+    try {
+      await sink(row);
+    } catch (err) {
+      console.error("traffic record failed:", err?.message ?? err);
+    }
+    return done();
+  };
+}

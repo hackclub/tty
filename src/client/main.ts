@@ -5,6 +5,9 @@ import { attachTouchScroll } from "../lib/touch-scroll";
 import { attachPassthroughExit } from "../lib/touch-exit";
 import { FONT_FAMILY, FONT_SIZE, MELLOW } from "../lib/terminal-theme";
 import { TUIS } from "./tui-registry.generated";
+import { track } from "../lib/track";
+
+track("view");
 
 function makeBackgroundTransparent(container: HTMLElement) {
   const canvas = container.querySelector("canvas");

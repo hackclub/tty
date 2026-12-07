@@ -1,5 +1,6 @@
 import { pixelate } from "../lib/ansi-image";
 import { loadMe, setUpSite } from "./site";
+import { track } from "../lib/track";
 import { formatShells, perLabel, shellsFor } from "../lib/shells.mjs";
 import { dollars, promoText, whenPromoEnds, type RateInfo } from "../lib/shop-rate";
 
@@ -279,7 +280,10 @@ async function homeRegion() {
   return typeof shop?.region === "string" ? shop.region : "us";
 }
 
-regionSelect?.addEventListener("change", () => void load(regionSelect.value));
+regionSelect?.addEventListener("change", () => {
+  track("shop_region_changed", regionSelect.value);
+  void load(regionSelect.value);
+});
 
 void homeRegion().then((region) => {
   if (regionSelect && [...regionSelect.options].some((o) => o.value === region)) regionSelect.value = region;

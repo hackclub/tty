@@ -24,6 +24,7 @@ import { startUnifiedWorker } from "./server/unified.mjs";
 import { checkHackatimeStartDate } from "./server/hackatime.mjs";
 import { assertSecureForProduction, report as envReport, summary as envSummary } from "./server/env-check.mjs";
 import { sanitize } from "./src/lib/chat-shared.mjs";
+import { createBeacon, serverEvent, startTrafficJob } from "./server/traffic.mjs";
 
 const dist = fileURLToPath(new URL("./dist/", import.meta.url));
 const port = Number(process.env.PORT ?? 3000);
@@ -296,6 +297,7 @@ async function callback(req, res, url) {
       refreshIdentity(info.slack_id, accessToken, info),
     ]);
     pendingSlack.set(info.slack_id, { slack, expires: Date.now() + PENDING_TTL_MS });
+    serverEvent("login_completed");
     if (next) return send(res, 303, "", { ...headers, location: next });
     return html(res, 200, authPage(`logged in as ${name}`, `${slackSummary(slack)}. you can close this window and go back to the terminal.`, true), { ...authPageHeaders, ...headers });
   } catch (err) {
@@ -339,6 +341,7 @@ const routes = {
     req.method === "GET" ? callback(req, res, url) : json(res, 405, { error: "method not allowed" })),
   "/api/auth/me": (req, res) => (req.method === "GET" ? me(req, res) : json(res, 405, { error: "method not allowed" })),
   "/api/auth/logout": (req, res) => (req.method === "POST" ? logout(req, res) : json(res, 405, { error: "method not allowed" })),
+  "/api/t": createBeacon(),
   ...appRoutes,
   ...galleryRoutes,
   ...adminRoutes,
@@ -442,5 +445,6 @@ if (dev) {
 }
 
 startUnifiedWorker();
+startTrafficJob();
 void refreshBans();
 server.listen(port, host, () => console.log(`> ready on http://localhost:${port} (${dev ? "dev" : "production"}, listening on ${host ?? "all interfaces"})`));

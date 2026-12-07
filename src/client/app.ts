@@ -1,4 +1,5 @@
 import { initial, setUpSite } from "./site";
+import { track } from "../lib/track";
 import { formatShells, orderShells, perLabel, shellsFor } from "../lib/shells.mjs";
 import { dollars, promoText, whenPromoEnds, type RateInfo } from "../lib/shop-rate";
 
@@ -96,6 +97,7 @@ async function api<T>(path: string, method = "GET", body?: unknown): Promise<T> 
     throw new ApiError(0, "couldn't reach the server, check your connection");
   });
   if (res.status === 401) {
+    track("login_started");
     location.href = `/api/auth/login?next=${encodeURIComponent(location.pathname)}`;
     throw new ApiError(401, "log in first");
   }
@@ -943,6 +945,7 @@ async function referPage() {
   copy.addEventListener("click", async () => {
     try {
       await navigator.clipboard.writeText(input.value);
+      track("referral_link_copied");
       copy.textContent = "Copied";
       clearTimeout(reset);
       reset = window.setTimeout(() => (copy.textContent = copyLabel), 1800);
