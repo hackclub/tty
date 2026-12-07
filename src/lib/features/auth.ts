@@ -92,7 +92,8 @@ async function login({ shell, signal }: Ctx) {
 async function logout({ shell }: Ctx) {
   const user = await currentUser();
   if (!user) return shell.println("you're not logged in");
-  await fetch("/api/auth/logout", { method: "POST" });
+  const res = await fetch("/api/auth/logout", { method: "POST" }).catch(() => null);
+  if (!res?.ok) return shell.println(error("could not log out, try again in a moment"));
   if (user.dev) return shell.println(warning("DEV_USER is set on this server, so you stay logged in"));
   shell.println(`logged out ${dim(`(was ${sanitize(user.name)})`)}`);
 }

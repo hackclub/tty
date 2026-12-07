@@ -4,6 +4,7 @@ import { z } from "zod";
 import { StoreError } from "../app-store.mjs";
 import { adminStore } from "../admin-store.mjs";
 import { clientIp, createRateLimiter, json, withSecurityHeaders } from "../http.mjs";
+import { IDENTITY_LIMIT_MESSAGE, identityReadAllowed } from "../identity-limit.mjs";
 import { allows, roleFor } from "../roles.mjs";
 import { authenticate } from "./auth.mjs";
 import { redactSecrets } from "./define.mjs";
@@ -93,6 +94,7 @@ async function invoke(tool, actor, args, ctx) {
   if (!limit(`${actor.tokenId}`)) return failure("rate limit reached, wait a minute and try again");
   const current = { ...actor, role };
   if (tool.sensitive) {
+    if (!identityReadAllowed(actor.slackId)) return failure(IDENTITY_LIMIT_MESSAGE);
     try {
       await audit(actor, tool, args, { ok: true, sensitive: true });
     } catch (err) {

@@ -1,6 +1,7 @@
 import { sanitize } from "../src/lib/chat-shared.mjs";
 import { StoreError, appStore } from "./app-store.mjs";
 import { adminStore } from "./admin-store.mjs";
+import { requireOwner } from "./owner.mjs";
 
 export const CHALLENGE_LIMITS = { title: 80, description: 500, minMultiplier: 1.01, maxMultiplier: 3 };
 const SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/;
@@ -86,6 +87,7 @@ async function find(db, slug) {
 }
 
 export async function createChallenge(admin, body) {
+  requireOwner(admin, "create challenges");
   const title = text(body.title, CHALLENGE_LIMITS.title, "the title", { required: true });
   const slug = typeof body.slug === "string" && body.slug.trim() ? body.slug.trim() : slugFromTitle(title);
   if (!slug || slug.length > 60 || !SLUG.test(slug)) throw new Invalid("the slug must be lowercase letters and digits separated by dashes");
@@ -109,6 +111,7 @@ export async function createChallenge(admin, body) {
 }
 
 export async function updateChallenge(admin, slug, body) {
+  requireOwner(admin, "change challenges");
   const db = await appStore.db();
   const before = await find(db, slug);
   if (!before) throw new StoreError(404, "that challenge doesn't exist");

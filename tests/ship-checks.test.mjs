@@ -224,6 +224,8 @@ test("wait math, defaults and formatting", () => {
 test("the challenge multiplier is credited only before the deadline, and Unified keeps real hours", async () => {
   const admin = { slackId: "UFAKETSTADM", name: "Test Admin" };
   const day = 86_400_000;
+  const owners = process.env.ADMIN_SLACK_IDS;
+  process.env.ADMIN_SLACK_IDS = [owners, admin.slackId].filter(Boolean).join(",");
   const created = await createChallenge(admin, { slug: SLUG, title: "Launch week", description: "d", multiplier: 1.1, startsAt: new Date(Date.now() - day).toISOString(), endsAt: new Date(Date.now() + day).toISOString() });
   assert.equal(created.challenge.running, true);
   assert.ok((await activeChallenges()).some((c) => c.slug === SLUG));

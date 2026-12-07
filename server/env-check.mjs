@@ -68,6 +68,15 @@ export const FEATURES = [
     ],
   },
   {
+    name: "Repo checks",
+    variables: [
+      variable("GITHUB_TOKEN", "GitHub allows 60 API calls per hour, so under load ship checks are skipped and reviewers get flags instead", {
+        optional: true,
+        check: (v) => (/^(gh[pousr]_|github_pat_)[A-Za-z0-9_]{20,}$/.test(v) ? "" : "doesn't look like a GitHub token"),
+      }),
+    ],
+  },
+  {
     name: "Slack",
     variables: [
       variable("SLACK_BOT_TOKEN", "no channel invites and no review DMs (needs im:write and chat:write)", { check: prefixed("xoxb-") }),

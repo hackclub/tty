@@ -51,7 +51,11 @@ async function setUpAccount(root: HTMLElement) {
   if (me.slack) slackNote(note, me.slack, me.channelUrl);
   account.querySelector(".logout")!.addEventListener("click", async () => {
     const res = await fetch("/api/auth/logout", { method: "POST" }).catch(() => null);
-    if (!res?.ok) return;
+    if (!res?.ok) {
+      note.textContent = "could not log out, try again in a moment";
+      note.hidden = false;
+      return;
+    }
     if (me.user?.dev) return location.assign("/");
     account.hidden = true;
     note.hidden = true;

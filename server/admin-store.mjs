@@ -11,7 +11,7 @@ import { announceShip } from "./announce.mjs";
 import { NOTIFY, orderMessage, referralMessage, reviewMessage, sendMakerDm } from "./maker-dm.mjs";
 import { formatShells } from "../src/lib/shells.mjs";
 import { REVIEW_SCHEMA } from "./review-schema.mjs";
-import { cachedEvidence, evidenceFlags, normaliseRepoUrl } from "./review-evidence.mjs";
+import { cachedEvidence, evidenceFlags, evidenceFor, normaliseRepoUrl } from "./review-evidence.mjs";
 import { BUSY_QUEUE_LENGTH, QUEUE_ORDER, REVIEW_GAP_MAX_MINUTES, isFastPass, perReviewMinutes, waitMinutes } from "./queue-config.mjs";
 import { cancelUnifiedPush, enqueueUnifiedPush, kickUnifiedWorker, screenshotUrlProblem, unifiedPushFor } from "./unified.mjs";
 
@@ -700,6 +700,15 @@ class AdminStore {
     const decision = String(body.decision ?? "");
     const all = await this.allProjects(await this.db());
     let stage = null;
+    let challengeEvidence = null;
+    if (Number(body.challengeHours) > 0) {
+      try {
+        challengeEvidence = await evidenceFor(await this.projectForEvidence(id));
+      } catch {
+        challengeEvidence = null;
+      }
+    }
+    let challengeUncapped = false;
     const result = await this.transaction(async (client) => {
       const found = await client.query("SELECT slack_id FROM projects WHERE id = $1", [id]);
       if (!found.rows[0]) throw new StoreError(404, "project not found");
@@ -768,7 +777,17 @@ class AdminStore {
         fields.ageJustification = text(body.ageJustification, 2000, "the age justification");
         fields.additionalJustification = text(body.additionalJustification, 2000, "the additional justification");
         fields.hackatimeUserId = text(body.hackatimeUserId, 40, "the Hackatime user ID") || String(evidence?.hackatime?.hackatimeUserId ?? "");
-        if (project.challengeMultiplier > 1) fields.challengeHours = body.challengeHours === undefined || body.challengeHours === null ? 0 : hoursInput(body.challengeHours, "challenge hours");
+        if (project.challengeMultiplier > 1) {
+          fields.challengeHours = body.challengeHours === undefined || body.challengeHours === null ? 0 : hoursInput(body.challengeHours, "challenge hours");
+          const windowEvidence = (cachedEvidence(project) ?? challengeEvidence)?.hackatime;
+          if (fields.challengeHours > 0) {
+            if (windowEvidence?.status === "ok" && typeof windowEvidence.challengeSeconds === "number") {
+              fields.challengeHours = Math.min(fields.challengeHours, hours(windowEvidence.challengeSeconds / 3600));
+            } else {
+              challengeUncapped = true;
+            }
+          }
+        }
       }
 
       if (decision === "reverted") {
@@ -898,6 +917,7 @@ class AdminStore {
         ...(project.isUpdate && { update: true, baselineHours: project.baselineHours }),
         ...(fields.approvedHours !== null && { trackedHours: fields.trackedHours, approvedHours: fields.approvedHours }),
         ...(decision === "reverted" && { approvedHoursBefore: project.approvedHours }),
+        ...(challengeUncapped && { challengeHours: fields.challengeHours, challengeUncapped: true }),
         ...(noteToMaker && { noteToMaker }),
         ...(internalNote && { note: internalNote }),
       });
@@ -1216,7 +1236,7 @@ class AdminStore {
     return this.transaction(async (client) => {
       if (n > 0 && !ownerIds().has(actor.slackId)) {
         await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`grant:${actor.slackId}`]);
-        const granted = await client.query("SELECT coalesce(sum(amount), 0) AS total FROM shell_adjustments WHERE created_by = $1 AND amount > 0 AND created_at > now() - interval '24 hours'", [actor.slackId]);
+        const granted = await client.query("SELECT coalesce(sum(amount), 0) AS total FROM shell_adjustments WHERE created_by = $1 AND amount > 0 AND kind IN ('manual', 'correction') AND created_at > now() - interval '24 hours'", [actor.slackId]);
         const room = hours(NON_OWNER_DAILY_GRANT - Number(granted.rows[0].total));
         if (n > room) throw new StoreError(409, `admins who aren't owners can add at most ${formatShells(NON_OWNER_DAILY_GRANT)} in 24 hours, ${formatShells(Math.max(0, room))} left`);
       }

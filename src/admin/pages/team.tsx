@@ -74,8 +74,8 @@ export function TeamPage() {
 
   return (
     <>
-      <PageHeader title="Team" description="Who can open this panel. Owners come from ADMIN_SLACK_IDS and can't be changed here. Reviewers only see the review queues." />
-      <Section title="Add someone" className="mb-6">
+      <PageHeader title="Team" description="Who can open this panel. Owners come from ADMIN_SLACK_IDS and can't be changed here. Reviewers only see the review queues. Only owners can add, change or remove people." />
+      {iAmOwner ? <Section title="Add someone" className="mb-6">
         <form
           className="flex flex-col gap-3 sm:flex-row sm:items-end"
           onSubmit={(event) => {
@@ -105,7 +105,7 @@ export function TeamPage() {
           </Button>
         </form>
         {idProblem ? <p className="mt-2 text-xs text-muted-foreground">{idProblem}</p> : null}
-      </Section>
+      </Section> : null}
 
       <Panel>
         {error && !team ? (
@@ -130,7 +130,7 @@ export function TeamPage() {
             </TableHeader>
             <TableBody>
               {team.members.map((m) => {
-                const locked = m.owner || m.slackId === self || (m.role === "admin" && !iAmOwner)
+                const locked = m.owner || m.slackId === self || !iAmOwner
                 return (
                   <TableRow key={m.slackId}>
                     <TableCell className="whitespace-normal">
@@ -149,7 +149,7 @@ export function TeamPage() {
                           ) : m.slackId === self ? (
                             <span className="text-xs text-faint">you</span>
                           ) : (
-                            <span className="text-xs text-faint">only owners change admins</span>
+                            <span className="text-xs text-faint">only owners change roles</span>
                           )}
                         </span>
                       ) : (

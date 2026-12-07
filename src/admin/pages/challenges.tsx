@@ -10,7 +10,7 @@ import { Label } from "@/admin/components/ui/label"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/admin/components/ui/table"
 import { Textarea } from "@/admin/components/ui/textarea"
 import { Empty, Failure, Mono, PageHeader, Panel, RowsSkeleton } from "@/admin/components/common"
-import { post, put, useResource } from "@/admin/lib/api"
+import { post, put, useOwner, useResource } from "@/admin/lib/api"
 import { dateTime } from "@/admin/lib/format"
 
 type Challenge = {
@@ -164,17 +164,23 @@ function ChallengeDialog({ challenge, limits, open, onClose, onSaved }: { challe
 export function ChallengesPage() {
   const { data, error, loading, reload } = useResource<ChallengeList>("/api/admin/challenges")
   const [editing, setEditing] = React.useState<Challenge | null | undefined>(undefined)
+  const owner = useOwner() === true
+  const edit = (challenge: Challenge | null) => {
+    if (owner) setEditing(challenge)
+  }
 
   return (
     <>
       <PageHeader
         title="Challenges"
-        description="Time-boxed multipliers makers can enter from the project form before shipping."
+        description={`Time-boxed multipliers makers can enter from the project form before shipping.${owner ? "" : " Only owners can create or change them."}`}
         actions={
-          <Button size="sm" onClick={() => setEditing(null)} disabled={!data}>
-            <PlusIcon data-icon="inline-start" />
-            New challenge
-          </Button>
+          owner ? (
+            <Button size="sm" onClick={() => edit(null)} disabled={!data}>
+              <PlusIcon data-icon="inline-start" />
+              New challenge
+            </Button>
+          ) : null
         }
       />
       <Panel>
@@ -201,9 +207,9 @@ export function ChallengesPage() {
               {data.challenges.map((challenge) => {
                 const state = stateOf(challenge)
                 return (
-                  <TableRow key={challenge.slug} className="cursor-pointer" onClick={() => setEditing(challenge)}>
+                  <TableRow key={challenge.slug} className={owner ? "cursor-pointer" : undefined} onClick={() => edit(challenge)}>
                     <TableCell className="max-w-[20rem] pl-4">
-                      <button type="button" className="block truncate text-left font-medium underline-offset-4 hover:underline" onClick={() => setEditing(challenge)}>
+                      <button type="button" className="block truncate text-left font-medium underline-offset-4 hover:underline" onClick={() => edit(challenge)}>
                         {challenge.title}
                       </button>
                       <Mono className="text-xs text-faint">{challenge.slug}</Mono>
@@ -227,7 +233,7 @@ export function ChallengesPage() {
           </Table>
         )}
       </Panel>
-      {data ? <ChallengeDialog challenge={editing ?? null} limits={data.limits} open={editing !== undefined} onClose={() => setEditing(undefined)} onSaved={reload} /> : null}
+      {data && owner ? <ChallengeDialog challenge={editing ?? null} limits={data.limits} open={editing !== undefined} onClose={() => setEditing(undefined)} onSaved={reload} /> : null}
     </>
   )
 }

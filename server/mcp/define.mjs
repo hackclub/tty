@@ -17,7 +17,7 @@ export function text(value, max = 4000) {
   return typeof value === "string" ? value.slice(0, max) : "";
 }
 
-export const SECRET_KEY = /^(note|secret|token|code|password|key)$|(Note|Secret|Token|Password)$/;
+export const SECRET_KEY = /token|secret|password|api_?key/i;
 
 export function redactSecrets(value) {
   if (Array.isArray(value)) return value.map(redactSecrets);

@@ -277,3 +277,8 @@ export function useResource<T>(path: string | null): Resource<T> {
   const reload = React.useCallback(() => setVersion((v) => v + 1), [])
   return { ...state, reload }
 }
+
+export function useOwner(): boolean | null {
+  const { data } = useResource<{ owner: boolean }>("/api/admin/me")
+  return data ? data.owner === true : null
+}

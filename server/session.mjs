@@ -4,9 +4,10 @@ import { SESSION_COOKIE, SESSION_MAX_AGE_S, signSession, verifySession } from ".
 import { sanitize } from "../src/lib/chat-shared.mjs";
 import { chatIdKey, hmacHex } from "./keys.mjs";
 import { assertNotBanned, isBannedInDb } from "./bans.mjs";
-import { isSessionRevoked } from "./revoked-sessions.mjs";
+import { isSessionRevoked, revocationsReady } from "./revoked-sessions.mjs";
 
 export const STAFF_SESSION_MAX_AGE_S = 7 * 24 * 60 * 60;
+export const REVOCATION_UNAVAILABLE_MESSAGE = "try again in a moment";
 export const STALE_SESSION_MESSAGE = "your session is too old for this, log out and log in again";
 
 const options = {
@@ -89,6 +90,12 @@ export function sessionIsFresh(user, nowMs = Date.now()) {
   if (!user) return false;
   if (user.dev) return true;
   return typeof user.issuedAt === "number" && nowMs / 1000 - user.issuedAt <= STAFF_SESSION_MAX_AGE_S && user.issuedAt <= nowMs / 1000 + 60;
+}
+
+export function staffSessionProblem(user) {
+  if (!sessionIsFresh(user)) return { status: 401, message: STALE_SESSION_MESSAGE };
+  if (!user.dev && !revocationsReady()) return { status: 503, message: REVOCATION_UNAVAILABLE_MESSAGE };
+  return null;
 }
 
 function devSession(req) {

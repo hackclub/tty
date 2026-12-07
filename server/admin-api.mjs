@@ -16,7 +16,9 @@ import { MAX_REFERRAL_REWARD, getReferralReward, setReferralReward } from "./set
 import { evidenceFlags, evidenceFor, fetchImage } from "./review-evidence.mjs";
 import { unifiedAdminRoutes } from "./unified.mjs";
 import { allows, grantRole, removeRole, roleFor, team } from "./roles.mjs";
-import { STALE_SESSION_MESSAGE, getSession, sessionIsFresh } from "./session.mjs";
+import { isOwner, requireOwner } from "./owner.mjs";
+import { IDENTITY_LIMIT_MESSAGE, identityReadAllowed } from "./identity-limit.mjs";
+import { getSession, staffSessionProblem } from "./session.mjs";
 import { isSlackId } from "./slack-invite.mjs";
 
 const MAX_BODY = 16 * 1024;
@@ -142,8 +144,14 @@ const shippingRoute = async (admin, req, url) => {
     target = `order:${orderId}`;
   } else {
     slackId = slackParam(url);
+    const { rows } = await (await adminStore.db()).query(
+      "SELECT 1 FROM orders WHERE slack_id = $1 UNION ALL SELECT 1 FROM projects WHERE slack_id = $1 AND status = 'approved' LIMIT 1",
+      [slackId],
+    );
+    if (!rows[0]) throw new StoreError(404, "not found");
     target = `user:${slackId}`;
   }
+  if (!identityReadAllowed(admin.slackId)) throw new StoreError(429, IDENTITY_LIMIT_MESSAGE);
   try {
     await adminStore.log(admin, "identity.read", target, slackId, { via: "web" });
   } catch (err) {
@@ -202,6 +210,7 @@ export async function shopSettings() {
 }
 
 export async function saveShopSettings(admin, body) {
+  requireOwner(admin, "change shop rates and promos");
   const baseRate = rateValue(body.baseRate, "the base rate");
   const promo = body.promoRate === null || body.promoRate === "" || body.promoRate === undefined;
   const changes = promo
@@ -231,7 +240,8 @@ function adminEndpoint(methods, minRole = "admin") {
   return async (req, res, url) => {
     const user = getSession(req);
     if (!user) return json(res, 401, { error: "log in first" });
-    if (!sessionIsFresh(user)) return json(res, 401, { error: STALE_SESSION_MESSAGE });
+    const sessionProblem = staffSessionProblem(user);
+    if (sessionProblem) return json(res, sessionProblem.status, { error: sessionProblem.message });
     let role;
     try {
       role = await gateRole(user, minRole);
@@ -263,7 +273,8 @@ function adminGate(handler, limiter, minRole = "admin") {
   return async (req, res, url) => {
     const user = getSession(req);
     if (!user) return json(res, 401, { error: "log in first" });
-    if (!sessionIsFresh(user)) return json(res, 401, { error: STALE_SESSION_MESSAGE });
+    const sessionProblem = staffSessionProblem(user);
+    if (sessionProblem) return json(res, sessionProblem.status, { error: sessionProblem.message });
     let role;
     try {
       role = await gateRole(user, minRole);
@@ -277,7 +288,7 @@ function adminGate(handler, limiter, minRole = "admin") {
 }
 
 const unifiedRoutes = Object.fromEntries(
-  Object.entries(unifiedAdminRoutes({ requireAdmin: async (req) => { const user = getSession(req); return user && sessionIsFresh(user) && (await gateRole(user, "admin")) ? user : null; } })).map(([path, handler]) => [path, adminGate(handler)]),
+  Object.entries(unifiedAdminRoutes({ requireAdmin: async (req) => { const user = getSession(req); return user && !staffSessionProblem(user) && (await gateRole(user, "admin")) ? user : null; } })).map(([path, handler]) => [path, adminGate(handler)]),
 );
 
 const screenshot = adminGate(async (req, res, url) => {
@@ -302,7 +313,8 @@ function adminCsv(handler) {
   return async (req, res, url) => {
     const user = getSession(req);
     if (!user) return json(res, 401, { error: "log in first" });
-    if (!sessionIsFresh(user)) return json(res, 401, { error: STALE_SESSION_MESSAGE });
+    const sessionProblem = staffSessionProblem(user);
+    if (sessionProblem) return json(res, sessionProblem.status, { error: sessionProblem.message });
     let role;
     try {
       role = await gateRole(user, "admin");
@@ -334,7 +346,7 @@ export const adminRoutes = {
     {
       GET: async (admin) => {
         const badges = await adminStore.badges();
-        return { admin, role: admin.role, badges: admin.role === "admin" ? badges : { ...badges, orders: 0 } };
+        return { admin, role: admin.role, owner: isOwner(admin), badges: admin.role === "admin" ? badges : { ...badges, orders: 0 } };
       },
     },
     "reviewer",
@@ -475,6 +487,7 @@ export const adminRoutes = {
   "/api/admin/referral-reward": adminEndpoint({
     GET: async () => ({ shells: await getReferralReward(), max: MAX_REFERRAL_REWARD }),
     POST: async (admin, req) => {
+      requireOwner(admin, "set the referral reward");
       const before = await getReferralReward();
       const shells = await setReferralReward((await readJson(req)).shells);
       await adminStore.log(admin, "shop.referral_reward", "shop:referral_reward", null, { before, after: shells });
@@ -503,7 +516,7 @@ export const adminRoutes = {
 
 export function isAdminPage(pathname) {
   const decoded = normalizedPath(pathname);
-  if (decoded === null) return true;
+  if (decoded === null) return false;
   const bare = decoded.replace(/\.(br|gz)$/, "").replace(/\.html$/, "");
   return bare === "/admin" || bare.startsWith("/admin/");
 }
@@ -511,10 +524,11 @@ export function isAdminPage(pathname) {
 export async function adminPage(req, res, url, serveStatic) {
   const plain = { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" };
   if (req.method !== "GET" && req.method !== "HEAD") return send(res, 405, "method not allowed\n", plain);
-  const decoded = normalizedPath(url.pathname) ?? "/admin";
+  const decoded = normalizedPath(url.pathname);
   const asset = ASSET.test(decoded);
   const user = getSession(req);
-  if (!user || !sessionIsFresh(user)) {
+  if (user && !asset && staffSessionProblem(user)?.status === 503) return send(res, 503, "try again in a moment\n", { ...plain, "retry-after": "5" });
+  if (!user || staffSessionProblem(user)) {
     if (asset) return send(res, 404, "not found\n", plain);
     const next = /^\/admin(\/[\w-]+)*\/?$/.test(decoded) ? decoded.replace(/\/$/, "") : "/admin";
     return send(res, 302, "", { location: `/api/auth/login?next=${next}`, "cache-control": "no-store" });

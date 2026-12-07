@@ -121,8 +121,10 @@ async function insertAccess(pool, { kind, name, slackId, clientId = null, family
   return { token, record: toToken(rows[0]) };
 }
 
-export async function issueOauthTokens({ slackId, client, scopes, family = randomBytes(12).toString("hex"), familyStartedAt = null }) {
+export async function issueOauthTokens({ slackId, client, scopes: requested, family = randomBytes(12).toString("hex"), familyStartedAt = null }) {
   const pool = await db();
+  const sensitiveExpired = familyStartedAt && Date.now() - familyStartedAt.getTime() > SENSITIVE_MAX_DAYS * DAY_MS;
+  const scopes = sensitiveExpired ? requested.filter((scope) => scope !== "tty:sensitive") : requested;
   const access = await insertAccess(pool, { kind: "oauth", name: `OAuth: ${client.name}`.slice(0, 60), slackId, clientId: client.clientId, family, scopes, ttlMs: ACCESS_TTL_S * 1000 });
   const refresh = random("tty_rt_");
   const started = familyStartedAt ?? new Date();

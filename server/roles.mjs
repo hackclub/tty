@@ -2,6 +2,7 @@ import { StoreError } from "./app-store.mjs";
 import { adminStore } from "./admin-store.mjs";
 import { isBanned } from "./session.mjs";
 import { isSlackId } from "./slack-invite.mjs";
+import { requireOwner } from "./owner.mjs";
 
 export const ROLES = ["reviewer", "admin"];
 const RANK = { reviewer: 1, admin: 2 };
@@ -96,15 +97,13 @@ function target(actor, slackId) {
   return id;
 }
 
-const isOwner = (actor) => bootstrapAdmins().has(actor.slackId);
-const OWNERS_ONLY = "only owners can grant or remove the admin role";
 
 export async function grantRole(actor, body) {
+  requireOwner(actor, "grant roles");
   const slackId = target(actor, body?.slackId);
   const role = String(body?.role ?? "");
   if (!ROLES.includes(role)) throw new StoreError(400, "pick admin or reviewer");
   if (isBanned(slackId)) throw new StoreError(409, "this person is banned and can't hold a role");
-  if (role === "admin" && !isOwner(actor)) throw new StoreError(403, OWNERS_ONLY);
   const pool = await db();
   const client = await pool.connect();
   try {
@@ -114,7 +113,6 @@ export async function grantRole(actor, body) {
       await client.query("ROLLBACK");
       return team();
     }
-    if (before === "admin" && !isOwner(actor)) throw new StoreError(403, OWNERS_ONLY);
     await client.query(
       `INSERT INTO roles (slack_id, role, granted_by) VALUES ($1, $2, $3)
        ON CONFLICT (slack_id) DO UPDATE SET role = EXCLUDED.role, granted_by = EXCLUDED.granted_by, granted_at = now()`,
@@ -134,6 +132,7 @@ export async function grantRole(actor, body) {
 }
 
 export async function removeRole(actor, body) {
+  requireOwner(actor, "remove roles");
   const slackId = target(actor, body?.slackId);
   const pool = await db();
   const client = await pool.connect();
@@ -141,7 +140,6 @@ export async function removeRole(actor, body) {
     await client.query("BEGIN");
     const removed = (await client.query("DELETE FROM roles WHERE slack_id = $1 RETURNING role", [slackId])).rows[0]?.role ?? null;
     if (!removed) throw new StoreError(404, "that person isn't on the team");
-    if (removed === "admin" && !isOwner(actor)) throw new StoreError(403, OWNERS_ONLY);
     if (removed === "admin" && (await adminCount(client)) < 1) throw new StoreError(409, "there has to be at least one admin");
     await client.query("COMMIT");
     cache.delete(slackId);

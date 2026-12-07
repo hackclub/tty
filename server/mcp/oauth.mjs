@@ -3,7 +3,7 @@ import { sanitize } from "../../src/lib/chat-shared.mjs";
 import { StoreError } from "../app-store.mjs";
 import { clientIp, createRateLimiter, html, json, parseCookies, sameOrigin, send, serializeCookie } from "../http.mjs";
 import { allows, roleFor } from "../roles.mjs";
-import { getSession, sessionIsFresh } from "../session.mjs";
+import { getSession, staffSessionProblem } from "../session.mjs";
 import { authorizationServerMetadata, parseScopes, protectedResourceMetadata, resourceUrl } from "./config.mjs";
 import { findClient, issueOauthTokens, registerClient, revokeByValue, revokeFamily, rotateRefresh } from "./tokens.mjs";
 
@@ -178,7 +178,7 @@ ul{margin:0 0 16px 20px}
 b,code{color:#eeedf2}
 label{display:flex;gap:10px;align-items:flex-start;margin:0 0 10px;color:#eeedf2}
 .row{display:flex;gap:10px;margin-top:22px}
-button{height:46px;padding:0 22px;border-radius:999px;border:1px solid #2e2e33;background:#232326;color:#eeedf2;font:600 15px inherit;cursor:pointer}
+button{height:46px;padding:0 22px;border-radius:999px;border:1px solid #2e2e33;background:#232326;color:#eeedf2;font-family:inherit;font-size:15px;font-weight:600;cursor:pointer}
 button.go{background:#eeedf2;color:#141416;border-color:#eeedf2}
 :focus-visible{outline:2px solid #eeedf2;outline-offset:3px}`;
 
@@ -202,7 +202,8 @@ async function consent(req, res) {
   const { id, entry } = pendingRequest(req);
   if (!entry) return errorPage(res, "request expired", "start the connection again from your MCP client.");
   const user = getSession(req);
-  if (!user || !sessionIsFresh(user)) {
+  if (user && staffSessionProblem(user)?.status === 503) return errorPage(res, "try again in a moment", "tty can't check your session right now. reload this page in a few seconds.", 503);
+  if (!user || staffSessionProblem(user)) {
     return send(res, 302, "", { location: "/api/auth/login?next=/oauth/continue", "cache-control": "no-store" });
   }
   const role = await roleFor(user.slackId);
@@ -274,12 +275,21 @@ async function token(req, res) {
       if (!entry || entry.expires < Date.now() || entry.client.clientId !== client.clientId) throw new OAuthError("invalid_grant", "the code is invalid or expired");
       if (p.redirect_uri !== entry.redirectUri) throw new OAuthError("invalid_grant", "redirect_uri doesn't match");
       if (!verifyPkce(String(p.code_verifier ?? ""), entry.challenge)) throw new OAuthError("invalid_grant", "PKCE verification failed");
-      const role = await roleFor(entry.slackId);
-      if (!allows(role, "reviewer")) throw new OAuthError("invalid_grant", "this account no longer has access");
       const family = randomBytes(12).toString("hex");
-      const issued = issueOauthTokens({ slackId: entry.slackId, client, scopes: entry.scopes, family });
+      let settle;
+      const issued = new Promise((resolve, reject) => {
+        settle = { resolve, reject };
+      });
+      issued.catch(() => {});
       sweep(usedCodes);
       usedCodes.set(codeValue, { clientId: client.clientId, family, issued, expires: Date.now() + USED_CODE_TTL_MS });
+      try {
+        const role = await roleFor(entry.slackId);
+        if (!allows(role, "reviewer")) throw new OAuthError("invalid_grant", "this account no longer has access");
+        settle.resolve(await issueOauthTokens({ slackId: entry.slackId, client, scopes: entry.scopes, family }));
+      } catch (err) {
+        settle.reject(err);
+      }
       return corsJson(res, 200, tokenBody(await issued));
     }
 

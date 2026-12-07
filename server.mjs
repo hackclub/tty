@@ -345,7 +345,7 @@ async function logout(req, res) {
   if (!sameOrigin(req)) return json(res, 403, { error: "forbidden" });
   const token = tokenFromRequest(req);
   const session = token ? verifySession(token) : null;
-  if (session?.sid) await revokeSession(session.sid, session.exp);
+  if (session?.sid && !(await revokeSession(session.sid, session.exp))) return json(res, 503, { error: "could not log out, try again in a moment" });
   const headers = {};
   clearSession(headers);
   return json(res, 200, { ok: true }, headers);
@@ -388,6 +388,7 @@ const server = createServer((req, res) => {
   }
   try {
     const url = baseUrl(req);
+    if (normalizedPath(url.pathname) === null) return void send(res, 400, "bad request\n", { "content-type": "text/plain" });
     if (url.pathname === LEGACY_SUBMIT || url.pathname.startsWith(`${LEGACY_SUBMIT}/`)) {
       return void send(res, 302, "", { location: "/me/projects", "cache-control": "no-store" });
     }
@@ -474,5 +475,5 @@ if (dev) {
 startUnifiedWorker();
 startTrafficJob();
 void refreshBans();
-void refreshRevokedSessions();
+await Promise.race([refreshRevokedSessions(), new Promise((resolve) => setTimeout(resolve, 3000))]);
 server.listen(port, host, () => console.log(`> ready on http://localhost:${port} (${dev ? "dev" : "production"}, listening on ${host ?? "all interfaces"})`));

@@ -2,6 +2,7 @@ import { z } from "zod";
 import { adminStore } from "../../admin-store.mjs";
 import { note } from "../../admin-api.mjs";
 import * as prizes from "../../admin-prizes.mjs";
+import { requireOwner } from "../../owner.mjs";
 import { MAX_REFERRAL_REWARD, getReferralReward, setReferralReward } from "../../settings.mjs";
 import { REGIONS } from "../../../src/lib/regions.mjs";
 import { idSchema, orderOutput, pick, readTool, slackIdSchema, writeTool } from "../define.mjs";
@@ -176,6 +177,7 @@ export function extraTools() {
       input: { shells: z.number() },
       target: () => "shop:referral_reward",
       run: async (actor, a) => {
+        requireOwner(actor, "set the referral reward");
         const before = await getReferralReward();
         const shells = await setReferralReward(a.shells);
         await adminStore.log(actor, "shop.referral_reward", "shop:referral_reward", null, { before, after: shells });

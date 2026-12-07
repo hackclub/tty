@@ -9,7 +9,7 @@ import { Skeleton } from "@/admin/components/ui/skeleton"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/admin/components/ui/table"
 import { Failure, PageHeader, Panel, Section } from "@/admin/components/common"
 import { ReferralReward } from "@/admin/components/referral-reward"
-import { post, useResource, type Rates, type ShopSettings } from "@/admin/lib/api"
+import { post, useOwner, useResource, type Rates, type ShopSettings } from "@/admin/lib/api"
 import { dateTime, dollars, shells } from "@/admin/lib/format"
 import { shellsFor } from "@/lib/shells.mjs"
 
@@ -72,6 +72,7 @@ export function ShopSettingsPage() {
   const [draft, setDraft] = React.useState<Draft | null>(null)
   const [confirming, setConfirming] = React.useState(false)
   const [busy, setBusy] = React.useState(false)
+  const owner = useOwner() === true
   React.useEffect(() => {
     if (data) setDraft(draftOf(data.rates))
   }, [data])
@@ -145,7 +146,7 @@ export function ShopSettingsPage() {
             {data.rates.updatedAt ? <p className="text-xs text-faint">Last changed {dateTime(data.rates.updatedAt)}.</p> : null}
           </dl>
         </Section>
-        <Section title="Change rates" className="lg:col-span-3">
+        {owner ? <Section title="Change rates" className="lg:col-span-3">
           <form
             className="grid gap-4"
             onSubmit={(event) => {
@@ -194,10 +195,10 @@ export function ShopSettingsPage() {
               </Button>
             </div>
           </form>
-        </Section>
+        </Section> : null}
       </div>
 
-      <ReferralReward />
+      {owner ? <ReferralReward /> : <p className="mt-6 text-sm text-muted-foreground">Only owners can change the rates and the referral reward.</p>}
 
       <Dialog open={confirming} onOpenChange={(open) => !busy && setConfirming(open)}>
         <DialogContent className="sm:max-w-xl">
