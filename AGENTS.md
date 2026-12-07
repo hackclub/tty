@@ -268,6 +268,25 @@ First-party and cookieless. `POST /api/t` (`server/traffic.mjs`) is called by `t
 - Orders carry an encrypted fulfilment note (`fulfilment_sealed`, AES-GCM with the identity key, bound to the order and maker, `server/sealed.mjs`), a `status_note` (reason for reject/cancel) and the DM result. Only the maker (`listOrders`) and admins read the note. Fulfil, reject (reason required) and cancel DM the maker through `sendMakerDm`; the secret is never put in the DM. Rejected and cancelled orders refund because the balance only counts pending and fulfilled orders.
 - Project updates: `POST /api/projects/update` moves an approved project back into T1 with `is_update`, `baseline_hours` (hours already approved) and the maker's `update_note`. The earlier hours stay in the balance during review; T2 approval adds only the reviewed new hours (`approved_hours = baseline + new`) and its tracked hours are capped to Hackatime time since `tracked_baseline`. Rejecting an update returns the project to approved. Makers need 2 new tracked hours (`MIN_UPDATE_HOURS`, as in embassy). The review row stores `previous_hours` and `update_note`, and Unified gets a new record whose justification states it's an update, the earlier hours and what changed; the earlier record is archived in `unified_push_history`.
 
+## Ship checks and the pinned commit
+
+- `server/repo-host.mjs` talks to the GitHub, GitLab and Codeberg public APIs (fixed hosts, size-capped reads, `repoHost.fetch` is replaceable in tests). On ship, `/api/projects/status` requires a public repo on one of them, an open-source licence (host API or a LICENSE/COPYING file at the root) and a README of at least 200 bytes, and refuses with `can't ship yet, it needs ...` naming what is missing. If the host answers definitively the refusal stands; if the API is unavailable the ship goes through and the reviewer gets `NO_PINNED_COMMIT` / `SHIP_CHECKS_SKIPPED` flags. A video is still not a playable link.
+- On ship (and update ship) the default-branch head is stored in `projects.pinned_sha/pinned_url/pinned_branch/pinned_at` (null when the API failed) and `repo_check`. The admin review detail shows it linked, flags `NEW_COMMITS_SINCE_SHIP` against the live head, the Unified justification includes the link, and `get_review` returns it. T1 checklist items 15 (open-source licence) and 16 (README written by the maker) are new, so `CHECKLIST_SIZE` is 16.
+
+## Queue: fast pass and honest waits
+
+- `server/queue-config.mjs` holds `FAST_PASS_HOURS` (10) and the queue order. Projects whose `claimed_hours` (Hackatime hours at ship, null when unknown) reach it sort first in the T1 and T2 queues and show a "fast pass" badge. It is free and not purchasable.
+- `adminStore.queueStatus` computes each in-review project's position and an estimated wait (reviews ahead times the median gap between a reviewer's consecutive decisions over 7 days, 15 minutes with fewer than 5 samples). `/api/projects` returns it with `queue.busy` (25 or more in review), shown on /me/projects and in `hc projects`.
+
+## Challenges
+
+- The `challenges` table (slug, title, description, multiplier, starts_at, ends_at, active) is managed on the admin Challenges page and by the MCP tools `list_challenges`, `create_challenge`, `update_challenge`. `/api/challenges` lists the running ones; the landing page shows one line while a challenge runs.
+- A maker picks one running challenge on the project form (`challenge_slug`). At ship, `challenge_multiplier` is snapshotted only if the challenge is running; ending is never extended automatically. At T2 approval the extra shells (approved hours times (multiplier - 1)) are a separate `shell_adjustments` row of kind `challenge`, reverted with the approval. `approved_hours` and Unified always carry the real hours.
+
+## hc ideas
+
+- `hc ideas` (lazy command) prints 8 random ideas from `dist/ideas.json`, which `scripts/client-build.mjs` extracts from `guides/ideas.mdx`, and points to `hc guide ideas`.
+
 ## Environment
 
 | Variable | Purpose |
