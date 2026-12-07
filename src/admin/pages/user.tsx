@@ -6,6 +6,7 @@ import { Skeleton } from "@/admin/components/ui/skeleton"
 import { ActivityList } from "@/admin/components/activity-list"
 import { Empty, Failure, Mono, Panel, Stat, StatusBadge } from "@/admin/components/common"
 import { FulfilmentPanel } from "@/admin/components/fulfilment"
+import { AdjustmentsSection, ModerationSection } from "@/admin/components/user-moderation"
 import { OrderTable } from "@/admin/pages/orders"
 import { useResource, type Order, type UserDetail } from "@/admin/lib/api"
 import { ago, date, displayName, hours, initials } from "@/admin/lib/format"
@@ -64,6 +65,8 @@ export function UserPage({ slackId }: { slackId: string }) {
           <p className="flex flex-wrap items-center gap-x-3 text-sm text-muted-foreground">
             <Mono>{user.slackId}</Mono>
             <span>{user.joinedAt ? `joined ${date(user.joinedAt)}` : "no signup record"}</span>
+            {user.banned ? <Badge variant="outline" className="border-bad/40 bg-bad/10 text-bad">Banned</Badge> : null}
+            {data.flags.some((f) => !f.cleared) ? <Badge variant="outline" className="border-warn/40 bg-warn/10 text-warn">Flagged</Badge> : null}
             <a href={`https://hackclub.slack.com/team/${encodeURIComponent(user.slackId)}`} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 underline-offset-4 hover:text-foreground hover:underline">
               Slack
               <ExternalLinkIcon className="size-3" />
@@ -72,8 +75,9 @@ export function UserPage({ slackId }: { slackId: string }) {
         </div>
       </header>
 
-      <div className="mb-8 grid grid-cols-2 gap-3 lg:grid-cols-4">
+      <div className="mb-8 grid grid-cols-2 gap-3 lg:grid-cols-5">
         <Stat label="Approved" value={hours(balance.approved)} />
+        <Stat label="Adjustments" value={hours(balance.adjustments ?? 0)} />
         <Stat label="Spent" value={hours(balance.spent)} />
         <Stat label="Available" value={hours(balance.available)} />
         <Stat
@@ -85,6 +89,8 @@ export function UserPage({ slackId }: { slackId: string }) {
 
       <div className="grid gap-8">
         <FulfilmentPanel data={data.fulfilment} />
+        <AdjustmentsSection data={data} onChange={reload} />
+        <ModerationSection data={data} onChange={reload} />
         <Section title="Projects" count={data.projects.length}>
           <Panel>
             {data.projects.length ? (
@@ -103,6 +109,7 @@ export function UserPage({ slackId }: { slackId: string }) {
                       ) : null}
                     </div>
                     <div className="flex items-center gap-3">
+                      {project.isUpdate ? <Badge variant="outline" className="border-info/40 bg-info/10 text-warn">Update</Badge> : null}
                       {project.status === "approved" ? <span className="text-sm tabular-nums">{hours(project.approvedHours)}</span> : null}
                       <StatusBadge status={project.status} />
                     </div>

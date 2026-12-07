@@ -181,7 +181,7 @@ export function defaultRanges(project: ReviewProject, eventStart: string | null)
   return project.hackatimeProjects.map((name) => `${name} ${range}`).join(", ")
 }
 
-export function hackatimeDefaults(ev: HackatimeEvidence | undefined, eventStart: string | null) {
+export function hackatimeDefaults(ev: HackatimeEvidence | undefined, eventStart: string | null, baselineHours = 0) {
   if (!ev || ev.status !== "ok") return null
   const ranges = ev.projects
     .map((p) => {
@@ -191,7 +191,7 @@ export function hackatimeDefaults(ev: HackatimeEvidence | undefined, eventStart:
     })
     .filter(Boolean)
     .join(", ")
-  return { hours: String(round(ev.totalSeconds / 3600)), ranges }
+  return { hours: String(Math.max(0, round(ev.totalSeconds / 3600 - baselineHours))), ranges }
 }
 
 export function duplicateTemplate(related: RelatedProject | null) {

@@ -37,6 +37,7 @@ server/identity-store.mjs     the `identities` table: each maker's HCA name, ema
 server/admin-api.mjs          the admin panel's page and /api/admin routes
 server/env-check.mjs          environment check behind npm run doctor, startup and the System page
 server/unified.mjs            Unified YSWS push: field mapping, pre-send checks, the single in-process worker, admin routes
+server/mcp/                   remote MCP server for admins: Streamable HTTP at /mcp, OAuth for claude.ai, personal tokens, tool definitions (see MCP)
 server/safe-fetch.mjs         outbound fetches of user-supplied URLs: public-address checks inside the connect-time DNS lookup, https only, size and time limits
 server/unified-store.mjs      the `unified_pushes` queue table
 server/airtable.mjs           small Airtable REST client with Retry-After and backoff
@@ -72,14 +73,17 @@ src/lib/shells.mjs            shell price math shared by the server, build and b
 src/lib/shop-rate.ts          browser helpers for `/api/shop/rate`: `loadRate`, the promo line, a timer for when a promo ends
 src/lib/chat-shared.mjs       sanitize + limits, shared by browser and server/
 src/lib/terminal-theme.ts     Mellow theme, font family and size (no framework imports)
-src/lib/prizes.mjs            the prize list and `prizeCatalog()` (slug, hour cost, label), shared by the terminal, both shops and the order API
+src/lib/prizes.mjs            the original prize list, only used to seed the `prizes` table (`seedPrizes()`)
+src/lib/regions.mjs           the pricing regions and `regionForCountry()`, shared by server and browser
+server/prize-store.mjs        the `prizes` and `prize_regions` tables (seeded once when empty), `catalogFor(region)`, `priceFor`, `quoteOrder`, `makerRegion`
+server/admin-prizes.mjs       prize admin: validated, logged store functions and the /api/admin/prizes routes
 scripts/client-build.mjs      static HTML generation, esbuild bundles, TUI registry, precompression
 scripts/tui-build.mjs         compile WAT sources in tuis/ with wabt
-scripts/guide-pages.mjs       renders guides/*.mdx to /guides/<name> and the /guides/ index (marked + shiki) inside the site shell from site-layout.mjs, and the /shop/public page from src/lib/prizes.mjs
+scripts/guide-pages.mjs       renders guides/*.mdx to /guides/<name> and the /guides/ index (marked + shiki) inside the site shell from site-layout.mjs, and the /shop/public page shell (tiles are rendered by src/client/shop.ts from the catalog API)
 scripts/site-layout.mjs       shared by the landing and account pages: the terminal-style tab strip (`TABS`), account chip, Geist base CSS, head tags
 scripts/landing-page.mjs      the / landing page: the tab strip and one full-screen intro panel
 scripts/app-pages.mjs         static HTML for /me, /me/projects, /me/shop and /me/refer (`noindex`); src/client/app.ts fills in the data
-scripts/agent-files.mjs       /shop/public.json, /llms.txt, /robots.txt, /sitemap.xml and the shop JSON-LD
+scripts/agent-files.mjs       /shop/public.json, /llms.txt, /robots.txt and /sitemap.xml
 scripts/patch-ghostty-web.mjs postinstall: serve the wasm engine as a file
 tuis/                         contributed WASM TUIs, one directory per command (see tuis/README.md)
 guides/                       guides as .mdx with frontmatter (title, description) and images/; `hc guide <name>` opens the page
@@ -140,22 +144,25 @@ Anything that needs the server goes through a route handler in `server.mjs` and 
   - `POST /api/projects/status?id=` with `{ status: "submitted" }`: ships a `building` or `changes` project. Makers can't withdraw; only a reviewer moves a project out of `submitted`. Refused with 409 when Hackatime is configured but not connected, or when the AI question is unanswered
   - `GET /api/hackatime/projects`: the user's Hackatime projects as `{ projects: [{ name, seconds }], since }`, cached 60 s per user. Errors carry `reason`: `not_connected` (409), `not_configured` (503) or `unavailable` (502/504)
   - `GET /api/hackatime/connect?next=/me/...` and `GET /api/hackatime/callback`: the Hackatime OAuth flow (see Submissions), rate limited to 20 per minute per IP
-  - `GET /api/shop`: `prizeCatalog(rate)`, balance, orders and the current rate
+  - `GET /api/shop`: the catalog priced for the maker's region (`region`, `regions`, each prize with `available`, `valueCents`, `personLimit`, `ordered`), balance, orders and the current rate
+  - `GET /api/shop/catalog?region=` (public, cached 60 s): the same catalog for one region code, default `us`
   - `POST /api/orders` with `{ prize: <slug>, quantity, quoted? }`: up to `maxQuantity`. The server prices the order from the current rate; when `quoted` (the shells the page showed) is lower than that, it refuses with 409 so the page reloads prices. Refused with 402 if the balance is short (checked under a per-user advisory lock). The order stores the shells spent (`hours` column), `rate` and `value_cents`
   - `GET /api/shop/rate` (public, `cache-control: public, max-age=60`): `{ rate, baseRate, promo: { rate, startsAt, endsAt } | null }`. `/shop/public.json` and `/llms.txt` are also served by route handlers in `server/app-api.mjs` with current prices (`llms.txt` reads the guide list from `dist/guides.json`)
   - `POST /api/orders/cancel?id=`: pending orders only
   - `GET /api/refer`: the user's code (created on first request), link (`APP_URL` or the request origin plus `/?ref=<code>`), `activeHours` and referrals (`name`, `at`, `active`), active first
 - Balance: tty's currency is shells, written lowercase ("12.5 shells", "1 shell"). Every approved hour earns 1 shell, fractions included. Approved is the sum of `approved_hours` on approved projects, spent is the sum of `hours` (shells) on pending and fulfilled orders, available is the difference. "Hours" in copy only means time tracked or approved. Nothing in the app approves projects or fulfils orders; those statuses and `approved_hours` are set in the database or the admin panel.
-- Prices: a prize's dollar value is its base hours in `src/lib/prizes.mjs` times $5 (`HOUR_VALUE_CENTS`), per unit for per-$5 and per-month prizes. Its price in shells is that value divided by the current rate, rounded down to 0.01 per unit, and a quantity costs the unit price times the quantity, so rounding always favours the maker and the shown unit price times the quantity is exactly what is charged. The minimum is 0.01 shells.
+- Prizes live in the `prizes` table (slug, name, description, image URL, external link, category, `value_cents` per unit, `per_kind` none/dollar/month, `max_quantity`, nullable `person_limit`, `physical`, `active`, `sort_order`). It is seeded once from `src/lib/prizes.mjs` when empty. There is no stock tracking. Slugs never change because orders store them.
+- Regions (`src/lib/regions.mjs`, same set as embassy): `us`, `ca`, `gb`, `eu`, `in`, `au` (Australia and New Zealand), `other`. A maker's region comes from the country in their stored HCA address (`makerRegion`); a missing country gives no region, which shows base prices and blocks ordering physical prizes. Dev logins count as `us`. `prize_regions` holds per-prize overrides: `available` and an optional `price_cents` that replaces the base value in that region. Orders store the `region` used.
+- Ordering is priced only on the server (`quoteOrder` in `server/prize-store.mjs`): active prize, quantity within `max_quantity` and the person limit (units in pending or fulfilled orders, checked inside the order transaction), region availability, then `priceFor(prize, region, quantity, now)`. A prize's dollar value is `value_cents` or the region override, per unit for per-$ and per-month prizes. Its price in shells is that value divided by the current rate, rounded down to 0.01 per unit, and a quantity costs the unit price times the quantity, so rounding always favours the maker and the shown unit price times the quantity is exactly what is charged. The minimum is 0.01 shells.
 - Rates: `shop_rates` holds one row: `base_rate` (default 5), `promo_rate`, `promo_starts_at`, `promo_ends_at`. A promo applies when all three promo fields are set and `promo_starts_at <= now < promo_ends_at`; otherwise the base rate does. `setRates` validates (positive, at most 2 decimals, end after start) and clears the 10 s in-process cache. Static pages render base prices as the no-JS fallback, then `/me/shop`, `/shop/public`, the landing lede and `hc prizes` fetch the rate and recompute. During a promo they show the regular price struck through next to the promo price and one line such as "Every hour is worth $7 until Dec 14, 12:00 AM, instead of $5." Pages refresh prices when the promo ends.
 - Referrals: `GET /?ref=<code>` (8 lowercase letters or digits) sets the `tty_ref` cookie (httpOnly, path `/api/auth`, 30 days) and redirects to `/`. The login callback clears it and, when that login creates the person's `rsvps` row (first signup), records the referral. Self-referrals and unknown codes are ignored. A referral is passive once the person signs in through the link and active once their approved projects add up to at least `ACTIVE_REFERRAL_HOURS` (2, in `server/app-store.mjs`) approved hours; this is computed at query time, not stored. The referrer sees names, dates and active or passive, never the other person's hours or Slack ID.
 
 ## Public shop and crawlers
 
-- `/shop/public` (`renderShop` in `scripts/guide-pages.mjs`, script `src/client/shop.ts`) shows every prize without login, with a "Log in to order" link to `/me/shop` ("Open your shop" when signed in). Its head has a canonical link, `<link rel="alternate" type="application/json" href="/shop/public.json">` and schema.org JSON-LD: an `ItemList` of `Product`s with the cost as an `additionalProperty` `PropertyValue` in hours. There is no `Offer`, since prizes have no money price. `<` in the JSON is escaped as `\u003c`.
+- `/shop/public` (`renderShop` in `scripts/guide-pages.mjs`, script `src/client/shop.ts`) renders the tiles client-side from `/api/shop/catalog` with a region selector (the maker's region when logged in, else US) and shows every prize without login, with a "Log in to order" link to `/me/shop` ("Open your shop" when signed in). Its head has a canonical link and `<link rel="alternate" type="application/json" href="/shop/public.json">`. There is no JSON-LD because the page is built without the database; crawlers use `/shop/public.json?region=` and `/llms.txt`.
 - `scripts/agent-files.mjs` builds `/shop/public.json` (program summary, `orderUrl`, `rateUrl`, `currency` with the current dollars per shell and promo, prizes with absolute image URLs, `valueUsd`, per, `shells`, `regularShells`, label), `/llms.txt` (summary, site, guides, shop links and the full prize list), `/robots.txt` (disallows `/api/`, `/me`) and `/sitemap.xml` (`/`, `/terminal`, `/guides/`, each guide, `/shop/public`).
 - Absolute URLs use `APP_URL` at build time, falling back to https://tty.hackclub.com.
-- Prizes live in `src/lib/prizes.mjs`. Both shops, the agent files, `hc prizes` and the order API read them from there.
+- Both shops, the agent files, `hc prizes [n] [region]` and the order API read the `prizes` table. Admin changes go through `server/admin-prizes.mjs` (`createPrize`, `updatePrize`, `archivePrize`, `unarchivePrize`, `reorderPrizes`, `setPrizeRegions`, `listAdminPrizes`) and are logged as `prize.*` in `admin_log`.
 
 ## Keys
 
@@ -172,6 +179,26 @@ Anything that needs the server goes through a route handler in `server.mjs` and 
 - Fulfilment details (legal name, email, phone, address from `identityFor`) are returned only by the admin-role order and user detail endpoints, never in lists or CSV, and never logged.
 - Links built from maker data go through `safeHref` in `src/admin/lib/format.ts` (http and https only).
 - `npm run seed` (`scripts/seed-dev.mjs`) fills the local database with fake `UFAKE*` users, projects, reviews, orders and referrals (screenshots point at https://tty.hackclub.com/prizes/); `npm run seed -- --clear` removes them. Seeded accounts are never DMed, never asked of Hackatime and never pushed to Unified.
+
+## MCP
+
+A remote MCP server lets an admin or reviewer run tty from Claude without querying the database. It lives in `server/mcp/`, is mounted in `server.mjs` with `...mcpRoutes`, and reuses the admin store functions, so validation, balance checks and admin_log entries are the same as in the panel.
+
+- Endpoint: `<APP_URL>/mcp` (Streamable HTTP, stateless, JSON responses, POST only; `@modelcontextprotocol/server` + `@modelcontextprotocol/node`).
+- Connect from claude.ai: Settings, Connectors, add a custom connector with the URL `https://tty.hackclub.com/mcp`, then sign in with Hack Club Auth and approve. Choose "read only" on the consent page to hide every changing tool.
+- Connect from Claude Code with a personal token (create one on the admin MCP page, or `node --import ./scripts/load-env.mjs scripts/mcp-token.mjs create <slackId> --name=laptop`):
+
+```sh
+claude mcp add --transport http tty https://tty.hackclub.com/mcp --header "Authorization: Bearer tty_pat_..."
+```
+
+  or in `.mcp.json`: `{ "mcpServers": { "tty": { "type": "http", "url": "https://tty.hackclub.com/mcp", "headers": { "Authorization": "Bearer ${TTY_MCP_TOKEN}" } } } }`. Claude Code can also run `/mcp` and sign in through OAuth.
+- Auth: OAuth 2.1 for claude.ai (dynamic client registration, PKCE S256, public clients, `/.well-known/oauth-protected-resource/mcp`, `/.well-known/oauth-authorization-server`, `/oauth/register|authorize|continue|token|revoke`; sign-in reuses the `tty_session` login and the consent page needs an admin or reviewer role). Access tokens last 1 hour, refresh tokens 30 days (90 days per chain) and rotate; reusing an old refresh token revokes the chain. Personal tokens (`tty_pat_...`, 1 to 365 days, at most 20 active per person) are for scripts. Both are SHA-256 hashed in `mcp_tokens` / `mcp_refresh_tokens`, shown once, and revocable on the MCP admin page (`/api/mcp/tokens`, `/api/mcp/tokens/revoke`) or with `revoke_mcp_token`. Scopes are `tty:read` and `tty:write`.
+- Authorization: the token only identifies a person. On every request and every tool call the role is read live with `roleFor` (bans and removed roles stop working at once). Each tool declares `minRole` (`reviewer` or `admin`) and whether it writes; tools the caller can't use are not registered (deny by default) and are re-checked when called. Rate limits: 120 reads and 30 writes per token per minute, 600 requests per IP per minute.
+- Audit: every call is written to `admin_log` as `mcp.<tool>` with the person, token name, arguments (strings cut to 160 characters) and ok or error, in addition to the store's own entry. `get_order_fulfilment` is logged before it runs and is refused if the log write fails.
+- Personal data: no tool returns legal name, email, phone, address or birthday except `get_order_fulfilment` (admin, one order, logged). Unified push payloads and fulfilment notes are stripped from every result. Slack IDs are returned.
+- Tools. Everyone with a role: `whoami`. Reviewer: `list_review_queue`, `get_review`, `get_review_evidence`, `refresh_review_evidence`, `claim_review`, `claim_next_review`, `decide_t1_review`, `decide_t2_review`, `decide_revert_approval`. Admin read: `get_overview`, `get_analytics`, `list_signups`, `search_users`, `get_user`, `list_projects`, `list_orders`, `get_order`, `get_order_fulfilment`, `get_shop_rates`, `list_unified_pushes`, `get_referrals`, `get_referral_reward`, `get_activity_log`, `get_system_status`, `list_team`, `list_prizes`, `get_prize`, `list_mcp_tokens`. Admin write: `decide_order` (fulfil, reject, reopen), `set_order_fulfilment_note`, `set_shop_rates`, `set_referral_reward`, `retry_unified_push`, `grant_role`, `revoke_role`, `revoke_mcp_token`, `adjust_shells`, `ban_user`, `unban_user`, `flag_user`, `clear_user_flag`, `create_prize`, `update_prize`, `archive_prize`, `set_prize_regions`, `reorder_prizes`.
+- Adding a tool: add a `readTool`/`writeTool` in `server/mcp/tools/` that calls an existing store function (no SQL that duplicates business rules), set `minRole`, and optionally `target`/`userOf` for the log. Mark anything returning personal data `sensitive: true`. Keep `server/mcp/tools/*` free of auth code; `server/mcp/server.mjs` does the gating, limiting and logging.
 
 ## Chat
 

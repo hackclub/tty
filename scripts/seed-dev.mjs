@@ -24,7 +24,7 @@ const { adminStore } = await import("../server/admin-store.mjs");
 const { identityStore } = await import("../server/identity-store.mjs");
 const { hackatimeStore } = await import("../server/hackatime-store.mjs");
 const { getRates, rateAt } = await import("../server/rates.mjs");
-const { prizeCatalog } = await import("../src/lib/prizes.mjs");
+const { catalogFor } = await import("../server/prize-store.mjs");
 const { shellsFor } = await import("../src/lib/shells.mjs");
 const db = await adminStore.db();
 
@@ -251,7 +251,7 @@ for (const u of users) {
 }
 
 const rates = await getRates();
-const catalog = prizeCatalog({ rate: rates.baseRate, baseRate: rates.baseRate });
+const catalog = await catalogFor(null);
 const spent = new Map();
 let orders = 0;
 const approvedRows = (await db.query("SELECT slack_id, max(reviewed_at) AS last FROM projects WHERE status = 'approved' AND slack_id LIKE $1 GROUP BY slack_id", [LIKE])).rows;

@@ -1,5 +1,5 @@
-import { ARROW_ICON, BASE_CSS, CLOSE_ICON, escapeHtml, headTags, tabBar } from "./site-layout.mjs";
-import { BASE_RATE, HOUR_VALUE_CENTS, formatDollars, formatShells, orderShells } from "../src/lib/shells.mjs";
+import { ARROW_ICON, BASE_CSS, CLOSE_ICON, escapeHtml, headTags, siteFooter, tabBar } from "./site-layout.mjs";
+import { HOUR_VALUE_CENTS, formatDollars } from "../src/lib/shells.mjs";
 
 const APP_CSS = `.app{flex:1;width:100%;max-width:1040px;margin:0 auto;padding:clamp(36px,7vh,72px) clamp(8px,3vw,32px) 56px;min-width:0}
 .head{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:20px 32px;margin-bottom:clamp(32px,5vh,48px)}
@@ -94,6 +94,10 @@ select{cursor:pointer}
 .picker-status a{color:var(--text);text-underline-offset:3px}
 .picker-status button{border:0;background:none;padding:0;font:inherit;color:var(--text);text-decoration:underline;text-underline-offset:3px;cursor:pointer}
 .picker-status .btn{display:flex;margin-top:10px;height:36px;padding:0 16px;font-size:13.5px;text-decoration:none}
+.check{display:flex;gap:10px;align-items:flex-start;margin-top:20px;color:var(--soft);font-size:14px;cursor:pointer}
+.check input{width:16px;height:16px;margin-top:3px;flex:none;accent-color:var(--text)}
+.check a,.agree a{color:var(--text);text-underline-offset:3px}
+.agree{margin-top:16px;font-size:13px;color:var(--mute)}
 .choices{display:flex;flex-wrap:wrap;gap:8px}
 .choice{position:relative;display:inline-flex}
 .choice input{position:absolute;inset:0;width:100%;height:100%;margin:0;padding:0;border:0;opacity:0;cursor:pointer}
@@ -114,6 +118,11 @@ select{cursor:pointer}
 .meta a{color:var(--soft);text-underline-offset:3px;overflow-wrap:anywhere}
 .meta a:hover{color:var(--text)}
 .review-note{display:grid;gap:4px;margin-top:14px;padding:12px 14px;border-radius:12px;background:#1d1d20;border:1px solid var(--line);max-width:68ch;white-space:pre-line;overflow-wrap:anywhere}
+#adjustments{margin-top:40px}
+.update-form{display:grid;gap:12px;margin-top:14px;max-width:68ch}
+.order .order-note{flex-basis:100%;display:grid;gap:4px;padding:12px 14px;border-radius:12px;background:#1d1d20;border:1px solid var(--line);white-space:pre-line;overflow-wrap:anywhere;user-select:all}
+.order .order-note .review-label{user-select:none}
+.adjustment .reason{flex:1 1 20ch;overflow-wrap:anywhere}
 .review-note[data-status=changes]{border-color:#5c4a3e}
 .review-label{font-size:12.5px;font-weight:500;color:var(--soft);white-space:normal}
 .review-line{margin-top:10px;font-size:13.5px;color:var(--mute);max-width:68ch}
@@ -148,6 +157,8 @@ select{cursor:pointer}
 .prize .cost s{color:var(--mute);text-decoration-thickness:1px}
 .notice.promo{display:flex;gap:10px;align-items:baseline;color:var(--text);border-color:#4a4136}
 .notice.promo::before{content:"";flex:none;width:7px;height:7px;border-radius:50%;background:var(--warn);transform:translateY(-1px)}
+.prize .cost.unavailable{color:var(--mute);font-size:13.5px}
+.prize .limit{font-size:13px;color:var(--mute);margin-top:-4px}
 .prize .desc{font-size:13.5px;color:var(--mute);line-height:1.45;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .buy{display:flex;flex-wrap:wrap;gap:8px;margin-top:auto;padding-top:4px}
 .buy select{flex:1 1 100%;height:40px;padding:0 12px;border-radius:999px}
@@ -197,6 +208,7 @@ ${tabBar(path)}
 <div class="app">
 ${body}
 </div>
+${siteFooter()}
 </main>
 </div>
 ${TOASTS}
@@ -218,9 +230,11 @@ const ME = `<header class="head me-head">
 <h2>Shells</h2>
 <dl class="ledger">
 <div><dt>Earned from approved projects</dt><dd data-approved></dd></div>
+<div hidden data-adjustments-row><dt>Adjustments</dt><dd data-adjustments-total></dd></div>
 <div><dt>Spent in the shop</dt><dd data-spent></dd></div>
 <div class="total"><dt>Available</dt><dd data-available></dd></div>
 </dl>
+<ul class="list" data-adjustment-list hidden></ul>
 <p class="hint">You earn 1 shell for every hour a reviewer approves on a shipped project. Spend them in the <a href="/me/shop">shop</a>.</p>
 </section>
 <section>
@@ -276,11 +290,13 @@ const PROJECTS = `<header class="head">
 </div>
 <label class="field wide ai-usage" data-ai-usage hidden>How did you use it?<small>Which tools, and for which parts of the app</small><textarea name="aiUsage" maxlength="500" placeholder="Copilot autocomplete in the renderer, ChatGPT to explain ANSI escape codes"></textarea></label>
 </div>
+<label class="check wide"><input type="checkbox" name="showInGallery" checked><span>Show this project in the public <a href="/gallery" target="_blank" rel="noopener">gallery</a> once it is approved. Only its name, description, screenshot, links and your display name are shown.</span></label>
 <p class="form-error" role="alert" data-form-error hidden></p>
 <div class="actions">
 <button class="btn primary" type="submit" data-save>Save project</button>
 <button class="btn quiet" type="button" data-cancel>Cancel</button>
 </div>
+<p class="agree">By shipping you agree to the <a href="/rules" target="_blank" rel="noopener">rules</a> and the <a href="/privacy" target="_blank" rel="noopener">privacy policy</a>.</p>
 </form>
 <ul class="list" data-list></ul>
 <p class="empty" data-empty hidden>No projects yet. Add the terminal app you're working on to start tracking it.</p>`;
@@ -301,29 +317,7 @@ const REFER = `<header class="head">
 <p class="empty" data-empty hidden>Nobody yet. Your link works for anyone who hasn't signed in to tty before.</p>
 </section>`;
 
-function quantityLabel(prize, quantity) {
-  if (prize.per === "month") return `${quantity} ${quantity === 1 ? "month" : "months"}`;
-  if (prize.per) return `$${Number(prize.per.slice(1)) * quantity}`;
-  return String(quantity);
-}
-
-function prizeTile(prize) {
-  const options = prize.maxQuantity > 1
-    ? `<select aria-label="How much ${escapeHtml(prize.name)}" data-qty>${Array.from({ length: prize.maxQuantity }, (_, i) => {
-        const q = i + 1;
-        return `<option value="${q}">${escapeHtml(quantityLabel(prize, q))} (${escapeHtml(formatShells(orderShells(prize.valueCents, q, BASE_RATE)))})</option>`;
-      }).join("")}</select>`
-    : "";
-  return `<li class="prize" id="prize-${prize.slug}" data-slug="${prize.slug}" data-value-cents="${prize.valueCents}" data-per="${escapeHtml(prize.per ?? "")}">
-<div class="pic"><img src="${escapeHtml(prize.image)}" alt="" loading="lazy" decoding="async"></div>
-<h3>${escapeHtml(prize.name)}</h3>
-<p class="cost"><s data-regular hidden></s><span data-price>${escapeHtml(prize.regularLabel)}</span></p>
-<p class="desc">${escapeHtml(prize.description)}</p>
-<div class="buy">${options}<button class="btn" type="button" data-order disabled>Order</button></div>
-</li>`;
-}
-
-function shopBody(catalog) {
+function shopBody() {
   return `<header class="head">
 <div>
 <h1>Shop</h1>
@@ -333,22 +327,25 @@ function shopBody(catalog) {
 </header>
 <p class="notice promo" data-promo hidden></p>
 <p class="notice" data-zero hidden>You have 0 shells to spend. You earn them once a reviewer approves one of your <a href="/me/projects">projects</a>.</p>
-<ul class="prizes" aria-label="Prizes">
-${catalog.map(prizeTile).join("\n")}
-</ul>
+<p class="notice" data-region hidden></p>
+<ul class="prizes" data-prizes aria-label="Prizes"></ul>
 <section id="orders">
 <h2>Your orders</h2>
 <ul class="list" data-orders></ul>
 <p class="empty" data-empty hidden>No orders yet.</p>
+</section>
+<section id="adjustments" data-adjustments-section hidden>
+<h2>Adjustments</h2>
+<ul class="list" data-adjustment-list></ul>
 </section>`;
 }
 
-export function renderAppPages({ iconVersion, script, catalog }) {
+export function renderAppPages({ iconVersion, script }) {
   const common = { iconVersion, script };
   return {
     "me/index.html": appPage({ ...common, page: "me", path: "/me", title: "Account", description: "Your tty account, shells and activity.", body: ME }),
     "me/projects.html": appPage({ ...common, page: "projects", path: "/me/projects", title: "Projects", description: "Track the terminal apps you're building for tty.", body: PROJECTS }),
     "me/refer.html": appPage({ ...common, page: "refer", path: "/me/refer", title: "Refer friends", description: "Your tty referral link and the people who joined through it.", body: REFER }),
-    "me/shop.html": appPage({ ...common, page: "shop", path: "/me/shop", title: "Shop", description: "Spend your tty shells on prizes.", body: shopBody(catalog) }),
+    "me/shop.html": appPage({ ...common, page: "shop", path: "/me/shop", title: "Shop", description: "Spend your tty shells on prizes.", body: shopBody() }),
   };
 }

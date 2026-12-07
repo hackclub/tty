@@ -1,17 +1,32 @@
-import { bold, dim, green, red, yellow } from "../ansi";
+import { bold, dim, error, green, red, yellow } from "../ansi";
 import { imageToAnsi } from "../ansi-image";
 import { sanitize } from "../chat-types";
-import { prizeCatalog, type CatalogPrize } from "../prizes.mjs";
+import { REGIONS, isRegion } from "../regions.mjs";
 import type { Command, Shell } from "../shell";
-import { dollars, loadRate, untilText, type RateInfo } from "../shop-rate";
+import { dollars, untilText, type RateInfo } from "../shop-rate";
+
+type CatalogPrize = {
+  slug: string;
+  name: string;
+  description: string;
+  image: string;
+  available: boolean;
+  label: string | null;
+  regularLabel: string | null;
+  regularShells: number | null;
+  shells: number | null;
+};
+type Catalog = { region: string; prizes: CatalogPrize[]; rate: RateInfo };
+
+const short = (label: string | null) => (label ?? "n/a").replace(" per month", "/mo").replace(" per ", "/");
 
 function priceText(prize: CatalogPrize) {
-  return prize.label.replace(" per month", "/mo").replace(" per ", "/");
+  return short(prize.label);
 }
 
 function prizeLine(prize: CatalogPrize, n: number, width: number) {
-  const was = prize.regularShells !== prize.shells ? dim(` (was ${priceText({ ...prize, label: prize.regularLabel })})`) : "";
-  return `  ${yellow(`[${n}]`.padEnd(4))} ${green(priceText(prize).padEnd(width))}  ${bold(prize.name)}${was}`;
+  const was = prize.available && prize.regularShells !== prize.shells ? dim(` (was ${short(prize.regularLabel)})`) : "";
+  return `  ${yellow(`[${n}]`.padEnd(4))} ${(prize.available ? green : dim)(priceText(prize).padEnd(width))}  ${bold(prize.name)}${was}`;
 }
 
 async function showPrize(shell: Shell, prize: CatalogPrize, n: number, width: number) {
@@ -29,14 +44,19 @@ function rateLines(shell: Shell, rate: RateInfo | null) {
 
 export const prizesCommand: Command = {
   name: "prizes",
-  help: [["hc prizes [n]", "browse the prizes and their cost in shells"]],
+  help: [["hc prizes [n] [region]", "browse the prizes and their cost in shells"]],
   async run(args, { shell, signal }) {
-    const rate = await loadRate();
-    const catalog = prizeCatalog(rate ?? undefined);
-    if (args[0]) {
-      const n = Number(args[0]);
+    const regionArg = args.find((arg) => isRegion(arg.toLowerCase()));
+    const rest = args.filter((arg) => arg !== regionArg);
+    const region = regionArg?.toLowerCase() ?? "us";
+    const res = await fetch(`/api/shop/catalog?region=${region}`).catch(() => null);
+    if (!res?.ok) return shell.println(error("couldn't load the prizes"));
+    const { prizes: catalog, rate } = (await res.json()) as Catalog;
+    shell.println(dim(`prices for ${REGIONS.find((r) => r.code === region)?.label ?? region}, change with: hc prizes <${REGIONS.map((r) => r.code).join("|")}>`));
+    if (rest[0]) {
+      const n = Number(rest[0]);
       const prize = catalog[n - 1];
-      if (!prize) return shell.println(red(`no prize #${sanitize(args[0])}, pick 1-${catalog.length}`));
+      if (!prize) return shell.println(red(`no prize #${sanitize(rest[0])}, pick 1-${catalog.length}`));
       return showPrize(shell, prize, n, Math.min(64, shell.cols - 4));
     }
     const width = Math.max(...catalog.map((prize) => priceText(prize).length));

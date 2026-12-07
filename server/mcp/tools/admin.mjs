@@ -1,0 +1,243 @@
+import { z } from "zod";
+import { StoreError } from "../../app-store.mjs";
+import { ORDER_STATUSES, PROJECT_STATUSES, adminStore } from "../../admin-store.mjs";
+import { DASHBOARD_RANGES, RANGES, SIGNUP_FILTERS, SIGNUP_SORTS, analytics, dashboard, listSignups, referralOverview, referrerDetail } from "../../admin-insights.mjs";
+import { fulfilment, note, saveShopSettings, shopSettings } from "../../admin-api.mjs";
+import { report as envReport } from "../../env-check.mjs";
+import { grantRole, removeRole, team } from "../../roles.mjs";
+import { retryUnifiedPush, unifiedOverview } from "../../unified.mjs";
+import { idSchema, offsetSchema, querySchema, readTool, slackIdSchema, writeTool } from "../define.mjs";
+import { listTokens, revokeToken } from "../tokens.mjs";
+
+const ORDER_ACTION = z.enum(["fulfil", "reject", "reopen"]);
+
+const unifiedWithoutPayload = async () => {
+  const overview = await unifiedOverview();
+  return { ...overview, pushes: overview.pushes.map(({ payload, ...push }) => push) };
+};
+
+export const adminTools = [
+  readTool({
+    name: "get_overview",
+    title: "Dashboard overview",
+    description: "The admin dashboard numbers: signups, projects, review queue health, orders and shells for the last 7 or 30 days, with changes against the previous period. Read only.",
+    minRole: "admin",
+    input: { range: z.enum(Object.keys(DASHBOARD_RANGES)).default("7d") },
+    run: (_actor, a) => dashboard(a.range),
+  }),
+  readTool({
+    name: "get_analytics",
+    title: "Analytics",
+    description: "Daily series and funnels for signups, projects, reviews, orders and referrals over 7 days, 30 days or all time. Read only.",
+    minRole: "admin",
+    input: { range: z.enum(Object.keys(RANGES)).default("30d") },
+    run: (_actor, a) => analytics(a.range),
+  }),
+  readTool({
+    name: "list_signups",
+    title: "List signups",
+    description: "Lists accounts with their joined date, project counts, approved hours, furthest stage, Hackatime link and whether identity is complete (a yes/no, never the identity itself). Read only.",
+    minRole: "admin",
+    input: {
+      q: querySchema,
+      sort: z.enum(Object.keys(SIGNUP_SORTS)).default("joined"),
+      dir: z.enum(["asc", "desc"]).default("desc"),
+      source: z.enum(Object.keys(SIGNUP_FILTERS.source)).optional(),
+      project: z.enum(["yes", "no"]).optional().describe("has at least one project"),
+      approved: z.enum(["yes", "no"]).optional().describe("has approved hours"),
+      hackatime: z.enum(["yes", "no"]).optional().describe("has connected Hackatime"),
+      identity: z.enum(["yes", "no"]).optional().describe("identity is complete"),
+      offset: offsetSchema,
+    },
+    run: (_actor, a) =>
+      listSignups({
+        q: a.q ?? "",
+        sort: a.sort,
+        dir: a.dir,
+        filters: { source: a.source ?? "", project: a.project ?? "", approved: a.approved ?? "", hackatime: a.hackatime ?? "", identity: a.identity ?? "" },
+        offset: a.offset ?? 0,
+      }),
+  }),
+  readTool({
+    name: "search_users",
+    title: "Search users",
+    description: "Finds users by name or Slack ID with project count, referral count and shell balance (approved, spent, available). Read only.",
+    minRole: "admin",
+    input: { q: querySchema, sort: z.enum(["joined", "available", "approved", "projects", "referrals"]).default("joined"), offset: offsetSchema },
+    run: (_actor, a) => adminStore.listUsers({ q: a.q ?? "", sort: a.sort, offset: a.offset }),
+  }),
+  readTool({
+    name: "get_user",
+    title: "Get a user",
+    description: "One user: balance, referral code and who referred them, people they referred, all projects, all orders and the admin activity about them. No legal name, email, phone, address or birthday. Read only.",
+    minRole: "admin",
+    input: { slackId: slackIdSchema },
+    target: (a) => `user:${a.slackId}`,
+    userOf: (a) => a.slackId,
+    run: (_actor, a) => adminStore.userDetail(a.slackId),
+  }),
+  readTool({
+    name: "list_projects",
+    title: "List projects",
+    description: "Lists projects, newest activity first (oldest first when status is submitted), filterable by status and search text. Read only.",
+    minRole: "admin",
+    input: { status: z.enum(PROJECT_STATUSES).optional(), q: querySchema, offset: offsetSchema },
+    run: (_actor, a) => adminStore.listProjects({ status: a.status ?? "", q: a.q ?? "", offset: a.offset }),
+  }),
+  readTool({
+    name: "list_orders",
+    title: "List orders",
+    description: "Lists shop orders, oldest first when status is pending, filterable by status and search text (prize, name, Slack ID or order id). Read only.",
+    minRole: "admin",
+    input: { status: z.enum(ORDER_STATUSES).optional(), q: querySchema, offset: offsetSchema },
+    run: (_actor, a) => adminStore.listOrders({ status: a.status ?? "", q: a.q ?? "", offset: a.offset }),
+  }),
+  readTool({
+    name: "get_order",
+    title: "Get an order",
+    description: "One order with the buyer's balance, their other orders and the admin activity on the order. No shipping address; use get_order_fulfilment for that. Read only.",
+    minRole: "admin",
+    input: { id: idSchema.describe("order id") },
+    target: (a) => `order:${a.id}`,
+    run: (_actor, a) => adminStore.orderDetail(a.id),
+  }),
+  readTool({
+    name: "get_order_fulfilment",
+    sensitive: true,
+    title: "Get fulfilment details for one order (personal data)",
+    description:
+      "PERSONAL DATA. Returns the buyer's legal name, email, phone, birthday and shipping address for one order so it can be shipped. This is the only tool that returns identity data; every call is recorded in the activity log with your name. Call it only when you are about to fulfil that order, and don't repeat the details in summaries.",
+    minRole: "admin",
+    input: { id: idSchema.describe("order id") },
+    target: (a) => `order:${a.id}`,
+    run: async (_actor, a) => {
+      const detail = await adminStore.orderDetail(a.id);
+      return { order: detail.order, fulfilment: await fulfilment(detail.user.slackId) };
+    },
+  }),
+  writeTool({
+    name: "decide_order",
+    title: "Fulfil, reject or reopen an order",
+    description:
+      "Changes an order's status: fulfil (pending to fulfilled), reject (pending or fulfilled to rejected, refunds the shells), reopen (fulfilled, rejected or cancelled back to pending, which charges the shells again and fails if the buyer can't afford it). Checks the buyer's balance and logs the change. Users cancel their own orders; admins can't set cancelled.",
+    minRole: "admin",
+    input: { id: idSchema.describe("order id"), action: ORDER_ACTION, note: z.string().max(4000).optional().describe("optional note kept in the activity log") },
+    target: (a) => `order:${a.id}`,
+    run: (actor, a) => adminStore.decideOrder(actor, a.id, a.action, { note: note(a.note) }),
+  }),
+  readTool({
+    name: "get_shop_rates",
+    title: "Get shop rates",
+    description: "The shell exchange rates: the base rate, any scheduled or active promo rate with its window, the rate in force now and the allowed range. Read only.",
+    minRole: "admin",
+    input: {},
+    run: () => shopSettings(),
+  }),
+  writeTool({
+    name: "set_shop_rates",
+    title: "Set shop rates and promo",
+    description:
+      "Replaces the shop rates. baseRate is required (1 to 50, at most 2 decimals). Give promoRate with promoStartsAt and promoEndsAt (ISO date-times, end after start) to schedule a promo; omit promoRate to clear any promo. Affects prices of new orders immediately.",
+    minRole: "admin",
+    input: {
+      baseRate: z.number(),
+      promoRate: z.number().nullable().optional(),
+      promoStartsAt: z.string().max(40).nullable().optional(),
+      promoEndsAt: z.string().max(40).nullable().optional(),
+    },
+    target: () => "shop:rates",
+    run: (actor, a) => saveShopSettings(actor, a),
+  }),
+  readTool({
+    name: "list_unified_pushes",
+    title: "List unified pushes",
+    description: "Status of the push of approved projects to the unified YSWS database: config, and each project's state, attempts and last error. The pushed record itself (which contains personal data) is left out. Read only.",
+    minRole: "admin",
+    input: {},
+    run: unifiedWithoutPayload,
+  }),
+  writeTool({
+    name: "retry_unified_push",
+    title: "Retry a unified push",
+    description: "Requeues a failed push for one approved project so the worker sends it again. Fails if the project has nothing to retry or a push is running.",
+    minRole: "admin",
+    input: { id: idSchema.describe("project id") },
+    target: (a) => `project:${a.id}`,
+    run: async (_actor, a) => {
+      const push = await retryUnifiedPush(a.id);
+      if (!push) throw new StoreError(409, "nothing to retry: that project has no queued push, or a push is running");
+      const { payload, ...rest } = push;
+      return { push: rest };
+    },
+  }),
+  readTool({
+    name: "get_referrals",
+    title: "Referrals leaderboard or one referrer",
+    description: "Without a referrer: the referral leaderboard with totals, active referrals (2+ approved hours) and flagged accounts. With a referrer's Slack ID: everyone that person referred with their progress. Read only.",
+    minRole: "admin",
+    input: { referrer: slackIdSchema.optional(), flagged: z.boolean().optional(), q: querySchema, offset: offsetSchema },
+    target: (a) => (a.referrer ? `user:${a.referrer}` : "referrals"),
+    run: (_actor, a) => (a.referrer ? referrerDetail(a.referrer) : referralOverview({ flagged: a.flagged === true, q: a.q ?? "", offset: a.offset ?? 0 })),
+  }),
+  readTool({
+    name: "get_activity_log",
+    title: "Activity log",
+    description: "The admin activity log (reviews, orders, rates, team changes and every MCP tool call), newest first, optionally for one project or order.",
+    minRole: "admin",
+    input: { target: z.string().regex(/^(project|order):\d{1,18}$/).optional().describe("project:ID or order:ID"), offset: offsetSchema },
+    run: (_actor, a) => adminStore.activity({ offset: a.offset, target: a.target ?? "" }),
+  }),
+  readTool({
+    name: "get_system_status",
+    title: "System status",
+    description: "The environment doctor: which configuration variables are set, missing or invalid (names only, never values), and database connectivity. Read only.",
+    minRole: "admin",
+    input: {},
+    run: () => envReport(),
+  }),
+  readTool({
+    name: "list_team",
+    title: "List roles",
+    description: "Everyone with an admin or reviewer role, who granted it and whether they are an owner from ADMIN_SLACK_IDS. Read only.",
+    minRole: "admin",
+    input: {},
+    run: () => team(),
+  }),
+  writeTool({
+    name: "grant_role",
+    title: "Grant or change a role",
+    description: "Gives a Slack user the admin or reviewer role, or changes it. You can't change your own role, owners from ADMIN_SLACK_IDS can't be changed, banned users can't hold a role, and there must always be an admin. Takes effect immediately, including for their MCP tokens.",
+    minRole: "admin",
+    input: { slackId: slackIdSchema, role: z.enum(["admin", "reviewer"]) },
+    target: (a) => `user:${a.slackId}`,
+    userOf: (a) => a.slackId,
+    run: (actor, a) => grantRole(actor, a),
+  }),
+  writeTool({
+    name: "revoke_role",
+    title: "Remove a role",
+    description: "Removes a person's admin or reviewer role. Same rules as grant_role: not yourself, not owners, never the last admin. Their MCP tokens stop working immediately.",
+    minRole: "admin",
+    input: { slackId: slackIdSchema },
+    target: (a) => `user:${a.slackId}`,
+    userOf: (a) => a.slackId,
+    run: (actor, a) => removeRole(actor, a),
+  }),
+  readTool({
+    name: "list_mcp_tokens",
+    title: "List MCP tokens",
+    description: "Personal API tokens and OAuth connections for the admin MCP from the last 90 days: owner, name, scopes, expiry, last use and whether still active. Never returns token values. Read only.",
+    minRole: "admin",
+    input: {},
+    run: async () => ({ tokens: await listTokens({ all: true }) }),
+  }),
+  writeTool({
+    name: "revoke_mcp_token",
+    title: "Revoke an MCP token",
+    description: "Revokes one personal API token or OAuth connection (the whole refresh family) by id, for anyone. It stops working immediately.",
+    minRole: "admin",
+    input: { id: idSchema.describe("token id from list_mcp_tokens") },
+    target: (a) => `mcp-token:${a.id}`,
+    run: async (_actor, a) => ({ revoked: await revokeToken(a.id, { any: true }) }),
+  }),
+];

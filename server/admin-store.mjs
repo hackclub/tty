@@ -1,8 +1,14 @@
-import { ACTIVE_REFERRAL_HOURS, appStore, StoreError } from "./app-store.mjs";
+import { ACTIVE_REFERRAL_HOURS, MAX_ADJUSTMENT, appStore, balanceWith, insertAdjustment, lockBalance, StoreError } from "./app-store.mjs";
+import { setBannedLocally } from "./bans.mjs";
+import { sealFulfilment, openFulfilment } from "./sealed.mjs";
+import { getReferralReward } from "./settings.mjs";
+import { isBanned } from "./session.mjs";
+import { isSlackId } from "./slack-invite.mjs";
 import { hackatimeStartDate } from "./hackatime.mjs";
 import { hackatimeStore } from "./hackatime-store.mjs";
 import { identityStore } from "./identity-store.mjs";
-import { NOTIFY, reviewMessage, sendMakerDm } from "./maker-dm.mjs";
+import { announceShip } from "./announce.mjs";
+import { NOTIFY, orderMessage, reviewMessage, sendMakerDm } from "./maker-dm.mjs";
 import { formatShells } from "../src/lib/shells.mjs";
 import { REVIEW_SCHEMA } from "./review-schema.mjs";
 import { cachedEvidence, evidenceFlags, normaliseRepoUrl } from "./review-evidence.mjs";
@@ -39,9 +45,14 @@ const QUEUE_SCAN = 2000;
 
 const ORDER_ACTIONS = {
   fulfil: { from: ["pending"], to: "fulfilled" },
-  reject: { from: ["pending", "fulfilled"], to: "rejected" },
+  reject: { from: ["pending", "fulfilled"], to: "rejected", reason: true },
+  cancel: { from: ["pending", "fulfilled"], to: "cancelled" },
   reopen: { from: ["fulfilled", "rejected", "cancelled"], to: "pending" },
 };
+const ORDER_DM = new Set(["fulfil", "reject", "cancel"]);
+export const FULFILMENT_NOTE_MAX = 2000;
+export const BAN_REASON_MAX = 500;
+const bannedOf = (column) => `EXISTS (SELECT 1 FROM bans b WHERE b.slack_id = ${column} AND b.lifted_at IS NULL)`;
 
 const SPENDING = new Set(["pending", "fulfilled"]);
 export const SAME_REVIEWER_BOTH_STAGES = true;
@@ -77,10 +88,17 @@ const CLAIM_MS = CLAIM_MINUTES * 60_000;
 const hours = (value) => Math.round(Number(value) * 100) / 100;
 const iso = (value) => (value ? value.toISOString() : null);
 const like = (q) => `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+const ownerIds = () =>
+  new Set(
+    (process.env.ADMIN_SLACK_IDS ?? "")
+      .split(",")
+      .map((id) => id.trim())
+      .filter(Boolean),
+  );
 const isSeeded = (slackId) => /^UFAKE/.test(slackId ?? "");
 const toUser = (slackId, name) => ({ slackId, name: name ?? null });
 
-const PROJECT_SELECT = `SELECT p.*, s.name AS user_name, rv.name AS reviewer_name, cl.name AS claimer_name
+const PROJECT_SELECT = `SELECT p.*, s.name AS user_name, rv.name AS reviewer_name, cl.name AS claimer_name, ${bannedOf("p.slack_id")} AS user_banned
   FROM projects p
   LEFT JOIN rsvps s ON s.slack_id = p.slack_id
   LEFT JOIN rsvps rv ON rv.slack_id = p.reviewer_slack_id
@@ -107,6 +125,12 @@ const toProject = (r) => ({
   screenshotUrl: r.screenshot_url ?? "",
   aiUsage: r.ai_usage ?? "",
   makerNote: r.maker_note ?? "",
+  isUpdate: r.is_update === true,
+  updates: Math.max(0, (r.cycle ?? 1) - 1),
+  updateNote: r.update_note ?? "",
+  baselineHours: hours(r.baseline_hours ?? 0),
+  trackedBaseline: hours(r.tracked_baseline ?? 0),
+  userBanned: r.user_banned === true,
   submittedAt: iso(r.submitted_at),
   reviewedAt: iso(r.reviewed_at),
   reviewer: r.reviewer_slack_id ? toUser(r.reviewer_slack_id, r.reviewer_name) : null,
@@ -125,6 +149,10 @@ const toOrder = (r) => ({
   rate: r.rate === null || r.rate === undefined ? null : Number(r.rate),
   valueCents: r.value_cents ?? null,
   status: r.status,
+  statusNote: r.status_note ?? "",
+  dm: r.dm_status ? { status: r.dm_status, detail: r.dm_detail } : null,
+  hasFulfilmentNote: Boolean(r.fulfilment_sealed),
+  userBanned: r.user_banned === true,
   createdAt: iso(r.created_at),
   user: toUser(r.slack_id, r.user_name),
 });
@@ -147,6 +175,9 @@ const toReview = (r) => ({
   trackedHours: r.tracked_hours === null ? null : hours(r.tracked_hours),
   approvedHours: r.approved_hours === null ? null : hours(r.approved_hours),
   checklist: r.checklist ?? {},
+  cycle: r.cycle ?? 1,
+  previousHours: r.previous_hours === null || r.previous_hours === undefined ? null : hours(r.previous_hours),
+  updateNote: r.update_note ?? "",
   hackatimeRanges: r.hackatime_ranges,
   hackatimeUserId: r.hackatime_user_id,
   queuedSince: iso(r.queued_since),
@@ -162,18 +193,6 @@ const toReview = (r) => ({
   dm: r.dm_status ? { status: r.dm_status, detail: r.dm_detail } : null,
   createdAt: iso(r.created_at),
 });
-
-async function balanceWith(client, slackId) {
-  const { rows } = await client.query(
-    `SELECT
-      (SELECT coalesce(sum(approved_hours), 0) FROM projects WHERE slack_id = $1 AND status = 'approved') AS approved,
-      (SELECT coalesce(sum(hours), 0) FROM orders WHERE slack_id = $1 AND status IN ('pending', 'fulfilled')) AS spent`,
-    [slackId],
-  );
-  const approved = hours(rows[0].approved);
-  const spent = hours(rows[0].spent);
-  return { approved, spent, available: hours(approved - spent) };
-}
 
 async function unifiedStep(client, step) {
   await client.query("SAVEPOINT unified_step");
@@ -203,8 +222,43 @@ async function notifyMaker(db, review, message) {
   return dm;
 }
 
-async function lockBalance(client, slackId) {
-  await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`tty-orders:${slackId}`]);
+async function grantReferralReward(client, referredSlackId, actor) {
+  await client.query("SAVEPOINT referral_reward");
+  try {
+    const amount = await getReferralReward();
+    if (!(amount > 0)) {
+      await client.query("RELEASE SAVEPOINT referral_reward");
+      return null;
+    }
+    const { rows } = await client.query(
+      `SELECT r.referrer_slack_id, coalesce(s.name, r.referred_slack_id) AS name,
+         (SELECT coalesce(sum(approved_hours), 0) FROM projects WHERE slack_id = $1 AND (status = 'approved' OR is_update)) AS hours
+       FROM referrals r LEFT JOIN rsvps s ON s.slack_id = r.referred_slack_id WHERE r.referred_slack_id = $1`,
+      [referredSlackId],
+    );
+    const row = rows[0];
+    let granted = null;
+    if (row && row.referrer_slack_id !== referredSlackId && hours(row.hours) >= ACTIVE_REFERRAL_HOURS && !isBanned(row.referrer_slack_id) && !isBanned(referredSlackId)) {
+      const barred = await client.query("SELECT 1 FROM bans WHERE slack_id = ANY($1) AND lifted_at IS NULL", [[referredSlackId, row.referrer_slack_id]]);
+      if (!barred.rows.length) {
+        granted = await insertAdjustment(client, {
+          slackId: row.referrer_slack_id,
+          amount,
+          reason: `referral reward: ${row.name} reached ${ACTIVE_REFERRAL_HOURS} approved hours`,
+          kind: "referral_reward",
+          createdBy: actor.slackId,
+          ref: referredSlackId,
+        });
+        if (granted) await writeLog(client, actor, "referral.reward", `user:${row.referrer_slack_id}`, row.referrer_slack_id, { referred: referredSlackId, shells: amount });
+      }
+    }
+    await client.query("RELEASE SAVEPOINT referral_reward");
+    return granted;
+  } catch (err) {
+    await client.query("ROLLBACK TO SAVEPOINT referral_reward").catch(() => {});
+    console.error("couldn't grant a referral reward:", err?.message ?? err);
+    return null;
+  }
 }
 
 async function writeLog(client, actor, action, target, userSlackId, details) {
@@ -219,7 +273,7 @@ function page(offset) {
   return Number.isInteger(n) && n >= 0 && n <= 1_000_000 ? n : 0;
 }
 
-const REFERRED_HOURS = "WITH approved AS (SELECT slack_id, sum(approved_hours) AS hours FROM projects WHERE status = 'approved' GROUP BY slack_id)";
+const REFERRED_HOURS = "WITH approved AS (SELECT slack_id, sum(approved_hours) AS hours FROM projects WHERE status = 'approved' OR is_update GROUP BY slack_id)";
 
 const flag = (code, level, title, meaning, action, extra = {}) => ({ code, level, title, meaning, action, ...extra });
 
@@ -245,6 +299,17 @@ export function databaseFlags(project, related, viewer) {
   const screenshot = screenshotUrlProblem(project.screenshotUrl);
   if (screenshot) flags.push(flag("SCREENSHOT", "blocking", "Screenshot isn't usable", `The ${screenshot}.`, "Request changes: Unified needs a still png, jpg or webp image at a public https URL."));
   if (!project.description) flags.push(flag("NO_DESCRIPTION", "warning", "No description", "The project doesn't say what it does.", "Request changes if you can't tell what to test."));
+  if (project.isUpdate) {
+    flags.push(
+      flag(
+        "UPDATE",
+        "warning",
+        `Update to a project approved for ${project.baselineHours}h`,
+        project.updateNote || "The maker didn't say what changed.",
+        "Approve only the new work, tracked after the previous approval. Request changes if there is no real progress.",
+      ),
+    );
+  }
   if (!project.hackatimeProjects.length) flags.push(flag("NO_HACKATIME", "warning", "No Hackatime projects", "Hours can't be matched to tracked time.", "Ask which Hackatime project tracked this work."));
   if (project.usedAi === true) {
     flags.push(flag("AI_DECLARED", "warning", "Maker declared AI use", project.aiUsage || "They didn't say how.", "Time Hackatime marks as AI coding counts at a third at most. Check the commits for one-prompt output."));
@@ -623,6 +688,12 @@ class AdminStore {
         fields.trackedHours = hoursInput(body.trackedHours, "tracked hours");
         fields.approvedHours = hoursInput(body.approvedHours, "approved hours");
         if (fields.approvedHours > fields.trackedHours) throw new StoreError(400, "approved hours can't be more than the tracked hours");
+        if (project.isUpdate && evidence?.hackatime?.status === "ok") {
+          const fresh = hours(evidence.hackatime.totalSeconds / 3600 - project.trackedBaseline);
+          if (fields.trackedHours > fresh + 0.05) {
+            throw new StoreError(400, `this is an update, so only hours tracked since the last approval count (about ${Math.max(0, fresh)}h on Hackatime). enter the new hours only`);
+          }
+        }
         fields.hackatimeRanges = text(body.hackatimeRanges, 2000, "the Hackatime ranges", { required: true });
         fields.technicalNotes = text(body.technicalNotes, 2000, "the technical notes", { required: true, min: 40 });
         if (fields.technicalNotes.toLowerCase() === project.description.trim().toLowerCase()) throw new StoreError(400, "the technical notes can't just repeat the description");
@@ -654,6 +725,9 @@ class AdminStore {
         statusBefore: project.status,
         stageBefore: project.reviewStage,
         approvedHoursBefore: project.approvedHours,
+        isUpdate: project.isUpdate,
+        baselineHours: project.baselineHours,
+        updateNote: project.updateNote,
         evidenceFetchedAt: evidence?.fetchedAt ?? null,
         commitCount: evidence?.repo?.commitCount ?? null,
         firstCommit: evidence?.repo?.firstCommit ?? null,
@@ -674,8 +748,8 @@ class AdminStore {
       const inserted = await client.query(
         `INSERT INTO project_reviews (project_id, stage, reviewer_slack_id, decision, tracked_hours, approved_hours, checklist, hackatime_ranges,
            technical_notes, justification, deflation_reason, duplicate_justification, age_justification, additional_justification,
-           note_to_maker, internal_note, snapshot, hackatime_user_id, queued_since)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19) RETURNING id`,
+           note_to_maker, internal_note, snapshot, hackatime_user_id, queued_since, cycle, previous_hours, update_note)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22) RETURNING id`,
         [
           id,
           stage,
@@ -696,14 +770,34 @@ class AdminStore {
           JSON.stringify(snapshot),
           fields.hackatimeUserId,
           queued.rows[0]?.since ?? null,
+          project.updates + 1,
+          project.isUpdate ? project.baselineHours : null,
+          project.isUpdate ? project.updateNote : "",
         ],
       );
 
-      const next = TRANSITIONS[`${where}:${decision}`];
+      let next = TRANSITIONS[`${where}:${decision}`];
+      let storedHours = fields.approvedHours ?? 0;
+      let trackedBaseline = null;
+      let stillUpdate = project.isUpdate;
+      if (where === "t2" && decision === "approved") {
+        const total = evidence?.hackatime?.status === "ok" ? hours(evidence.hackatime.totalSeconds / 3600) : null;
+        trackedBaseline = total ?? hours(project.trackedBaseline + fields.trackedHours);
+        if (project.isUpdate) storedHours = hours(project.baselineHours + fields.approvedHours);
+        stillUpdate = false;
+      } else if (project.isUpdate && next.status === "rejected") {
+        next = { status: "approved", stage: null };
+        storedHours = project.baselineHours;
+        stillUpdate = false;
+      } else if (decision === "reverted") {
+        stillUpdate = false;
+      }
       const { rows } = await client.query(
         `UPDATE projects SET status = $2,
            review_stage = $3,
            approved_hours = CASE WHEN $2 = 'approved' THEN $4::numeric WHEN $2 = 'submitted' AND status = 'approved' THEN 0 ELSE approved_hours END,
+           is_update = $10,
+           tracked_baseline = coalesce($11::numeric, tracked_baseline),
            tracked_hours = coalesce($5, tracked_hours),
            maker_note = CASE WHEN $6 THEN $7 ELSE maker_note END,
            reviewed_at = now(),
@@ -716,12 +810,14 @@ class AdminStore {
           id,
           next.status,
           next.stage,
-          fields.approvedHours ?? 0,
+          storedHours,
           fields.trackedHours,
           next.status !== "submitted" || decision === "reverted",
           noteToMaker,
           actor.slackId,
           decision === "reverted" ? actor.slackId : null,
+          stillUpdate,
+          trackedBaseline,
         ],
       );
       await writeLog(client, actor, `review.${stage}.${decision}`, `project:${id}`, slackId, {
@@ -729,12 +825,14 @@ class AdminStore {
         review: String(inserted.rows[0].id),
         from: where,
         to: next.status === "submitted" ? next.stage : next.status,
+        ...(project.isUpdate && { update: true, baselineHours: project.baselineHours }),
         ...(fields.approvedHours !== null && { trackedHours: fields.trackedHours, approvedHours: fields.approvedHours }),
         ...(decision === "reverted" && { approvedHoursBefore: project.approvedHours }),
         ...(noteToMaker && { noteToMaker }),
         ...(internalNote && { note: internalNote }),
       });
-      if (stage === "t2" && decision === "approved" && !isSeeded(slackId)) await unifiedStep(client, () => enqueueUnifiedPush(id, { client }));
+      if (stage === "t2" && decision === "approved") await grantReferralReward(client, slackId, actor);
+      if (stage === "t2" && decision === "approved" && !isSeeded(slackId)) await unifiedStep(client, () => enqueueUnifiedPush(id, { client, update: project.isUpdate }));
       if (decision === "reverted") await unifiedStep(client, () => cancelUnifiedPush(id, { client, reason: "the approval was reverted in review" }));
       return {
         id: String(rows[0].id),
@@ -744,13 +842,17 @@ class AdminStore {
         name: project.name,
         noteToMaker,
         approvedHours: fields.approvedHours,
+        isUpdate: project.isUpdate,
         balance: await balanceWith(client, slackId),
       };
     });
     const db = await this.db();
-    if (stage === "t2" && decision === "approved") kickUnifiedWorker();
+    if (stage === "t2" && decision === "approved") {
+      kickUnifiedWorker();
+      await announceShip(id, { actor, isUpdate: result.isUpdate });
+    }
     const dm = NOTIFY.has(`${stage}:${decision}`)
-      ? await notifyMaker(db, result, reviewMessage({ decision, project: result.name, approvedHours: result.approvedHours, note: result.noteToMaker, appUrl }))
+      ? await notifyMaker(db, result, reviewMessage({ decision, project: result.name, approvedHours: result.approvedHours, note: result.noteToMaker, appUrl, isUpdate: result.isUpdate }))
       : null;
     const updated = await db.query(`${PROJECT_SELECT} WHERE p.id = $1`, [id]);
     return {
@@ -779,7 +881,7 @@ class AdminStore {
     const db = await this.db();
     const [rows, total] = await Promise.all([
       db.query(
-        `SELECT o.*, s.name AS user_name FROM orders o LEFT JOIN rsvps s ON s.slack_id = o.slack_id
+        `SELECT o.*, s.name AS user_name, ${bannedOf("o.slack_id")} AS user_banned FROM orders o LEFT JOIN rsvps s ON s.slack_id = o.slack_id
          ${filter} ORDER BY ${order} LIMIT ${PAGE_SIZE} OFFSET ${page(offset)}`,
         params,
       ),
@@ -790,7 +892,7 @@ class AdminStore {
 
   async orderDetail(id) {
     const db = await this.db();
-    const found = await db.query("SELECT o.*, s.name AS user_name, s.at AS joined_at FROM orders o LEFT JOIN rsvps s ON s.slack_id = o.slack_id WHERE o.id = $1", [id]);
+    const found = await db.query(`SELECT o.*, s.name AS user_name, s.at AS joined_at, ${bannedOf("o.slack_id")} AS user_banned FROM orders o LEFT JOIN rsvps s ON s.slack_id = o.slack_id WHERE o.id = $1`, [id]);
     const row = found.rows[0];
     if (!row) throw new StoreError(404, "order not found");
     const [balance, others, activity] = await Promise.all([
@@ -803,18 +905,20 @@ class AdminStore {
       ),
     ]);
     return {
-      order: toOrder(row),
-      user: { ...toUser(row.slack_id, row.user_name), joinedAt: iso(row.joined_at) },
+      order: { ...toOrder(row), fulfilmentNote: openFulfilment(row) },
+      user: { ...toUser(row.slack_id, row.user_name), joinedAt: iso(row.joined_at), banned: row.user_banned === true },
       balance,
       otherOrders: others.rows.map(toOrder),
       activity: activity.rows.map(toLog),
     };
   }
 
-  async decideOrder(actor, id, action, { note = "" } = {}) {
+  async decideOrder(actor, id, action, { note = "", fulfilmentNote, appUrl = "" } = {}) {
     const rule = ORDER_ACTIONS[action];
     if (!rule) throw new StoreError(400, "unknown action");
-    return this.transaction(async (client) => {
+    const reason = text(note, 1000, "the reason", { required: Boolean(rule.reason) });
+    const secret = fulfilmentNote === undefined ? undefined : text(fulfilmentNote, FULFILMENT_NOTE_MAX, "the fulfilment note");
+    const result = await this.transaction(async (client) => {
       const found = await client.query("SELECT slack_id FROM orders WHERE id = $1", [id]);
       if (!found.rows[0]) throw new StoreError(404, "order not found");
       const slackId = found.rows[0].slack_id;
@@ -826,7 +930,13 @@ class AdminStore {
         const cost = hours(current.hours);
         if (balance.available < cost) throw new StoreError(409, `this order costs ${formatShells(cost)} but the user only has ${formatShells(balance.available)} unspent`);
       }
-      const { rows } = await client.query("UPDATE orders SET status = $2 WHERE id = $1 RETURNING *", [id, rule.to]);
+      const sealed = secret === undefined ? current.fulfilment_sealed : sealFulfilment(id, slackId, secret);
+      const { rows } = await client.query("UPDATE orders SET status = $2, status_note = $3, fulfilment_sealed = $4, dm_status = NULL, dm_detail = '' WHERE id = $1 RETURNING *", [
+        id,
+        rule.to,
+        action === "reopen" || action === "fulfil" ? "" : reason,
+        sealed,
+      ]);
       const name = await client.query("SELECT name FROM rsvps WHERE slack_id = $1", [slackId]);
       await writeLog(client, actor, `order.${action}`, `order:${id}`, slackId, {
         prize: current.prize_name,
@@ -834,9 +944,37 @@ class AdminStore {
         shells: hours(current.hours),
         from: current.status,
         to: rule.to,
-        ...(note && { note }),
+        ...(reason && { note: reason }),
+        ...(secret !== undefined && { fulfilmentNote: secret ? "set" : "cleared" }),
       });
-      return { order: toOrder({ ...rows[0], user_name: name.rows[0]?.name }), balance: await balanceWith(client, slackId) };
+      return { row: rows[0], userName: name.rows[0]?.name, balance: await balanceWith(client, slackId) };
+    });
+    let dm = null;
+    if (ORDER_DM.has(action)) {
+      const order = toOrder({ ...result.row, user_name: result.userName });
+      try {
+        dm = await sendMakerDm(order.user.slackId, orderMessage({ action, order, note: reason, hasFulfilmentNote: Boolean(result.row.fulfilment_sealed), appUrl: appUrl || "https://tty.hackclub.com" }));
+      } catch {
+        dm = { status: "failed", detail: "couldn't send the DM" };
+      }
+      if (dm.status === "failed") console.warn(`order DM for order ${id} failed: ${dm.detail}`);
+      await (await this.db())
+        .query("UPDATE orders SET dm_status = $2, dm_detail = $3 WHERE id = $1", [id, dm.status, dm.detail])
+        .catch((err) => console.error("couldn't record the order DM result:", err?.message ?? err));
+      result.row.dm_status = dm.status;
+      result.row.dm_detail = dm.detail;
+    }
+    return { order: { ...toOrder({ ...result.row, user_name: result.userName }), fulfilmentNote: openFulfilment(result.row) }, balance: result.balance, dm };
+  }
+
+  async setFulfilmentNote(actor, id, note) {
+    const clean = text(note, FULFILMENT_NOTE_MAX, "the fulfilment note");
+    return this.transaction(async (client) => {
+      const found = (await client.query("SELECT * FROM orders WHERE id = $1 FOR UPDATE", [id])).rows[0];
+      if (!found) throw new StoreError(404, "order not found");
+      const { rows } = await client.query("UPDATE orders SET fulfilment_sealed = $2 WHERE id = $1 RETURNING *", [id, sealFulfilment(id, found.slack_id, clean)]);
+      await writeLog(client, actor, "order.fulfilment", `order:${id}`, found.slack_id, { fulfilmentNote: clean ? "set" : "cleared" });
+      return { order: { ...toOrder(rows[0]), fulfilmentNote: openFulfilment(rows[0]) } };
     });
   }
 
@@ -855,7 +993,10 @@ class AdminStore {
       referrals: "referrals DESC, u.slack_id",
     };
     const base = `WITH u AS (SELECT slack_id FROM rsvps UNION SELECT slack_id FROM projects UNION SELECT slack_id FROM orders),
-      p AS (SELECT slack_id, count(*)::int AS projects, coalesce(sum(approved_hours) FILTER (WHERE status = 'approved'), 0) AS approved FROM projects GROUP BY slack_id),
+      p AS (SELECT slack_id, count(*)::int AS projects, coalesce(sum(approved_hours) FILTER (WHERE status = 'approved' OR is_update), 0) AS approved FROM projects GROUP BY slack_id),
+      a AS (SELECT slack_id, sum(amount) AS adjustments FROM shell_adjustments GROUP BY slack_id),
+      bn AS (SELECT slack_id FROM bans WHERE lifted_at IS NULL),
+      fl AS (SELECT slack_id, count(*)::int AS flags FROM user_flags WHERE cleared_at IS NULL GROUP BY slack_id),
       o AS (SELECT slack_id, coalesce(sum(hours) FILTER (WHERE status IN ('pending', 'fulfilled')), 0) AS spent FROM orders GROUP BY slack_id),
       r AS (SELECT referrer_slack_id AS slack_id, count(*)::int AS referrals FROM referrals GROUP BY referrer_slack_id)`;
     const db = await this.db();
@@ -863,9 +1004,10 @@ class AdminStore {
       db.query(
         `${base}
          SELECT u.slack_id, s.name, s.at, coalesce(p.projects, 0) AS projects, coalesce(p.approved, 0) AS approved,
-           coalesce(o.spent, 0) AS spent, coalesce(p.approved, 0) - coalesce(o.spent, 0) AS available, coalesce(r.referrals, 0) AS referrals
+           coalesce(o.spent, 0) AS spent, coalesce(a.adjustments, 0) AS adjustments, coalesce(p.approved, 0) + coalesce(a.adjustments, 0) - coalesce(o.spent, 0) AS available,
+           coalesce(r.referrals, 0) AS referrals, EXISTS (SELECT 1 FROM bn WHERE bn.slack_id = u.slack_id) AS banned, coalesce(fl.flags, 0) AS flags
          FROM u LEFT JOIN rsvps s ON s.slack_id = u.slack_id LEFT JOIN p ON p.slack_id = u.slack_id
-           LEFT JOIN o ON o.slack_id = u.slack_id LEFT JOIN r ON r.slack_id = u.slack_id
+           LEFT JOIN o ON o.slack_id = u.slack_id LEFT JOIN r ON r.slack_id = u.slack_id LEFT JOIN a ON a.slack_id = u.slack_id LEFT JOIN fl ON fl.slack_id = u.slack_id
          ${filter} ORDER BY ${orders[sort] ?? orders.joined} LIMIT ${PAGE_SIZE} OFFSET ${page(offset)}`,
         params,
       ),
@@ -878,7 +1020,9 @@ class AdminStore {
         joinedAt: iso(r.at),
         projects: r.projects,
         referrals: r.referrals,
-        balance: { approved: hours(r.approved), spent: hours(r.spent), available: hours(r.available) },
+        balance: { approved: hours(r.approved), adjustments: hours(r.adjustments), spent: hours(r.spent), available: hours(r.available) },
+        banned: r.banned === true,
+        flags: r.flags,
       })),
       total: total.rows[0].n,
       pageSize: PAGE_SIZE,
@@ -887,7 +1031,7 @@ class AdminStore {
 
   async userDetail(slackId) {
     const db = await this.db();
-    const [signup, projects, orders, referred, referrer, code, activity, balance] = await Promise.all([
+    const [signup, projects, orders, referred, referrer, code, activity, balance, adjustments, bans, flags] = await Promise.all([
       db.query("SELECT * FROM rsvps WHERE slack_id = $1", [slackId]),
       db.query(`${PROJECT_SELECT} WHERE p.slack_id = $1 ORDER BY p.created_at DESC`, [slackId]),
       db.query("SELECT o.*, s.name AS user_name FROM orders o LEFT JOIN rsvps s ON s.slack_id = o.slack_id WHERE o.slack_id = $1 ORDER BY o.created_at DESC", [slackId]),
@@ -910,13 +1054,45 @@ class AdminStore {
         [slackId],
       ),
       balanceWith(db, slackId),
+      db.query(
+        `SELECT a.*, g.name AS by_name FROM shell_adjustments a LEFT JOIN rsvps g ON g.slack_id = a.created_by
+         WHERE a.slack_id = $1 ORDER BY a.created_at DESC, a.id DESC LIMIT 100`,
+        [slackId],
+      ),
+      db.query(
+        `SELECT b.*, g.name AS by_name, l.name AS lifted_by_name FROM bans b LEFT JOIN rsvps g ON g.slack_id = b.banned_by LEFT JOIN rsvps l ON l.slack_id = b.lifted_by
+         WHERE b.slack_id = $1 ORDER BY b.at DESC, b.id DESC LIMIT 20`,
+        [slackId],
+      ),
+      db.query(
+        `SELECT f.*, g.name AS by_name FROM user_flags f LEFT JOIN rsvps g ON g.slack_id = f.created_by
+         WHERE f.slack_id = $1 ORDER BY f.created_at DESC, f.id DESC LIMIT 50`,
+        [slackId],
+      ),
     ]);
     const s = signup.rows[0];
     if (!s && !projects.rows.length && !orders.rows.length) throw new StoreError(404, "user not found");
     const by = referrer.rows[0];
     return {
-      user: { slackId, name: s?.name ?? null, joinedAt: iso(s?.at) },
+      user: { slackId, name: s?.name ?? null, joinedAt: iso(s?.at), banned: bans.rows.some((b) => !b.lifted_at) || isBanned(slackId) },
       balance,
+      adjustments: adjustments.rows.map((r) => ({
+        id: String(r.id),
+        amount: hours(r.amount),
+        reason: r.reason,
+        kind: r.kind,
+        by: toUser(r.created_by, r.by_name),
+        createdAt: iso(r.created_at),
+      })),
+      bans: bans.rows.map((r) => ({
+        id: String(r.id),
+        reason: r.reason,
+        bannedBy: toUser(r.banned_by, r.by_name),
+        at: iso(r.at),
+        liftedAt: iso(r.lifted_at),
+        liftedBy: r.lifted_by ? toUser(r.lifted_by, r.lifted_by_name) : null,
+      })),
+      flags: flags.rows.map((r) => ({ id: String(r.id), note: r.note, by: toUser(r.created_by, r.by_name), createdAt: iso(r.created_at), cleared: Boolean(r.cleared_at), clearedAt: iso(r.cleared_at) })),
       referralCode: code.rows[0]?.code ?? null,
       referredBy: by ? { ...toUser(by.referrer_slack_id, by.name), at: iso(by.at) } : null,
       referrals: referred.rows.map((r) => ({ ...toUser(r.referred_slack_id, r.name), at: iso(r.at), approvedHours: hours(r.approved), active: hours(r.approved) >= ACTIVE_REFERRAL_HOURS })),
@@ -924,6 +1100,89 @@ class AdminStore {
       orders: orders.rows.map(toOrder),
       activity: activity.rows.map(toLog),
     };
+  }
+
+  async adjustShells(actor, slackId, { amount, reason, kind = "manual" }) {
+    const n = typeof amount === "string" && amount.trim() ? Number(amount) : amount;
+    if (typeof n !== "number" || !Number.isFinite(n) || n === 0 || Math.abs(n) > MAX_ADJUSTMENT || Math.round(n * 100) / 100 !== n) {
+      throw new StoreError(400, `the amount must be a non-zero number of shells up to ${MAX_ADJUSTMENT}, with at most 2 decimals`);
+    }
+    if (kind !== "manual" && kind !== "correction") throw new StoreError(400, "kind must be manual or correction");
+    const why = text(reason, 500, "the reason", { required: true, min: 3 });
+    return this.transaction(async (client) => {
+      const known = await client.query(
+        "SELECT 1 FROM rsvps WHERE slack_id = $1 UNION ALL SELECT 1 FROM projects WHERE slack_id = $1 UNION ALL SELECT 1 FROM orders WHERE slack_id = $1 LIMIT 1",
+        [slackId],
+      );
+      if (!known.rows[0]) throw new StoreError(404, "user not found");
+      await lockBalance(client, slackId);
+      const before = await balanceWith(client, slackId);
+      if (hours(before.available + n) < 0) {
+        throw new StoreError(409, `this would leave the balance at ${formatShells(hours(before.available + n))}. it has ${formatShells(before.available)} unspent`);
+      }
+      const row = await insertAdjustment(client, { slackId, amount: n, reason: why, kind, createdBy: actor.slackId });
+      await writeLog(client, actor, "shells.adjust", `user:${slackId}`, slackId, { shells: n, reason: why, kind });
+      return {
+        adjustment: { id: String(row.id), amount: hours(row.amount), reason: row.reason, kind: row.kind, createdAt: iso(row.created_at) },
+        balance: await balanceWith(client, slackId),
+      };
+    });
+  }
+
+  async banUser(actor, slackId, reason) {
+    if (!isSlackId(slackId)) throw new StoreError(400, "that isn't a Slack user ID");
+    if (slackId === actor.slackId) throw new StoreError(409, "you can't ban yourself");
+    if (ownerIds().has(slackId)) throw new StoreError(409, "this person is an owner from ADMIN_SLACK_IDS and can't be banned here");
+    const why = text(reason, BAN_REASON_MAX, "the reason", { required: true, min: 3 });
+    await this.transaction(async (client) => {
+      const inserted = await client.query(
+        "INSERT INTO bans (slack_id, reason, banned_by) VALUES ($1, $2, $3) ON CONFLICT (slack_id) WHERE lifted_at IS NULL DO NOTHING RETURNING id",
+        [slackId, why, actor.slackId],
+      );
+      if (!inserted.rows[0]) throw new StoreError(409, "this person is already banned");
+      await client.query("SAVEPOINT drop_role");
+      const removed = await client
+        .query("DELETE FROM roles WHERE slack_id = $1 RETURNING role", [slackId])
+        .then((r) => r.rows[0]?.role ?? null)
+        .catch(async (err) => {
+          await client.query("ROLLBACK TO SAVEPOINT drop_role");
+          if (err?.code !== "42P01") throw err;
+          return null;
+        });
+      await writeLog(client, actor, "user.ban", `user:${slackId}`, slackId, { reason: why, ...(removed && { roleRemoved: removed }) });
+    });
+    setBannedLocally(slackId, true);
+    return this.userDetail(slackId);
+  }
+
+  async unbanUser(actor, slackId) {
+    if (!isSlackId(slackId)) throw new StoreError(400, "that isn't a Slack user ID");
+    await this.transaction(async (client) => {
+      const lifted = await client.query("UPDATE bans SET lifted_at = now(), lifted_by = $2 WHERE slack_id = $1 AND lifted_at IS NULL RETURNING reason", [slackId, actor.slackId]);
+      if (!lifted.rows[0]) throw new StoreError(409, "this person isn't banned here");
+      await writeLog(client, actor, "user.unban", `user:${slackId}`, slackId, { reason: lifted.rows[0].reason });
+    });
+    setBannedLocally(slackId, false);
+    return this.userDetail(slackId);
+  }
+
+  async flagUser(actor, slackId, note) {
+    if (!isSlackId(slackId)) throw new StoreError(400, "that isn't a Slack user ID");
+    const clean = text(note, 500, "the note", { required: true, min: 3 });
+    await this.transaction(async (client) => {
+      const { rows } = await client.query("INSERT INTO user_flags (slack_id, note, created_by) VALUES ($1, $2, $3) RETURNING id", [slackId, clean, actor.slackId]);
+      await writeLog(client, actor, "user.flag", `user:${slackId}`, slackId, { flag: String(rows[0].id), note: clean });
+    });
+    return this.userDetail(slackId);
+  }
+
+  async clearFlag(actor, slackId, flagId) {
+    await this.transaction(async (client) => {
+      const { rows } = await client.query("UPDATE user_flags SET cleared_at = now(), cleared_by = $3 WHERE id = $1 AND slack_id = $2 AND cleared_at IS NULL RETURNING note", [flagId, slackId, actor.slackId]);
+      if (!rows[0]) throw new StoreError(404, "that flag doesn't exist or was already cleared");
+      await writeLog(client, actor, "user.unflag", `user:${slackId}`, slackId, { flag: flagId, note: rows[0].note });
+    });
+    return this.userDetail(slackId);
   }
 
   async activity({ offset, target }) {

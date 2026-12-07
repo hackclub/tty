@@ -1,4 +1,4 @@
-import { ARROW_ICON, BASE_CSS, escapeHtml, headTags, tabBar } from "./site-layout.mjs";
+import { ARROW_ICON, BASE_CSS, escapeHtml, headTags, siteFooter, tabBar } from "./site-layout.mjs";
 import { HOUR_VALUE_CENTS, formatDollars } from "../src/lib/shells.mjs";
 
 const css = `${BASE_CSS}
@@ -70,6 +70,7 @@ ${tabBar("/")}
 </div>
 <img class="art" src="${assets.sticker}" width="1100" height="1100" alt="A dinosaur and a penguin at a computer, with a speech bubble saying TTY!">
 </div>
+${siteFooter()}
 </main>
 </div>
 <script type="module" src="${script}"></script>

@@ -1,7 +1,7 @@
 import * as React from "react"
 
 export type UserRef = { slackId: string; name: string | null }
-export type Balance = { approved: number; spent: number; available: number }
+export type Balance = { approved: number; adjustments?: number; spent: number; available: number }
 
 export type ProjectStatus = "building" | "submitted" | "changes" | "approved" | "rejected"
 export type OrderStatus = "pending" | "fulfilled" | "cancelled" | "rejected"
@@ -21,6 +21,12 @@ export type Project = {
   aiUsage: string
   screenshotUrl: string
   makerNote: string
+  isUpdate?: boolean
+  updates?: number
+  updateNote?: string
+  baselineHours?: number
+  trackedBaseline?: number
+  userBanned?: boolean
   submittedAt: string | null
   reviewedAt: string | null
   reviewer: UserRef | null
@@ -39,6 +45,11 @@ export type Order = {
   rate: number | null
   valueCents: number | null
   status: OrderStatus
+  statusNote?: string
+  dm?: { status: "sent" | "failed" | "skipped"; detail: string } | null
+  hasFulfilmentNote?: boolean
+  fulfilmentNote?: string
+  userBanned?: boolean
   createdAt: string
   user: UserRef
 }
@@ -112,7 +123,7 @@ export type IdentityFields = Record<
 
 export type Identity = { identity: IdentityFields | null; complete?: boolean; missing: string[] }
 
-export type OrderDetail = { order: Order; user: UserRef & { joinedAt: string | null }; balance: Balance; otherOrders: Order[]; activity: LogEntry[] }
+export type OrderDetail = { order: Order; user: UserRef & { joinedAt: string | null; banned?: boolean }; balance: Balance; otherOrders: Order[]; activity: LogEntry[] }
 
 export type ReferralFlag = { code: string; title: string; detail: string }
 
@@ -156,6 +167,7 @@ export type ShopSettings = {
   rates: Rates
   current: { rate: number; baseRate: number; promo: { rate: number; startsAt: string; endsAt: string } | null }
   limits: { min: number; max: number }
+  prizes: { slug: string; name: string; valueCents: number }[]
 }
 
 export type UserRow = {
@@ -169,8 +181,11 @@ export type UserRow = {
 
 export type UserDetail = {
   fulfilment: Identity
-  user: { slackId: string; name: string | null; sub: string | null; joinedAt: string | null }
+  user: { slackId: string; name: string | null; sub: string | null; joinedAt: string | null; banned?: boolean }
   balance: Balance
+  adjustments: Adjustment[]
+  bans: BanRecord[]
+  flags: UserFlag[]
   referralCode: string | null
   referredBy: (UserRef & { at: string }) | null
   referrals: (UserRef & { at: string; approvedHours: number; active: boolean })[]
@@ -178,6 +193,10 @@ export type UserDetail = {
   orders: Order[]
   activity: LogEntry[]
 }
+
+export type Adjustment = { id: string; amount: number; reason: string; kind: "manual" | "referral_reward" | "correction"; by: UserRef; createdAt: string }
+export type BanRecord = { id: string; reason: string; bannedBy: UserRef; at: string; liftedAt: string | null; liftedBy: UserRef | null }
+export type UserFlag = { id: string; note: string; by: UserRef; createdAt: string; cleared: boolean; clearedAt: string | null }
 
 export type Leader = UserRef & { referrals: number; active: number; passive: number; latest: string; code: string | null }
 
@@ -203,6 +222,14 @@ export function get<T>(path: string) {
 export function post<T>(path: string, data: unknown) {
   return request<T>(path, {
     method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(data),
+  })
+}
+
+export function put<T>(path: string, data: unknown) {
+  return request<T>(path, {
+    method: "PUT",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(data),
   })

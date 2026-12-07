@@ -1,6 +1,6 @@
 import { Marked } from "marked";
 import { createHighlighter } from "shiki";
-import { shopJsonLd } from "./agent-files.mjs";
+import { REGIONS } from "../src/lib/regions.mjs";
 import { HOUR_VALUE_CENTS, formatDollars } from "../src/lib/shells.mjs";
 import { ARROW_ICON, BASE_CSS, headTags, tabBar } from "./site-layout.mjs";
 
@@ -298,11 +298,6 @@ ${list}
   return { renderGuide, renderIndex };
 }
 
-const SECTIONS = [(p) => p.category !== "game", (p) => p.category === "game"];
-
-const priceTag = (item) =>
-  `<s data-regular hidden></s><span data-price data-value-cents="${item.valueCents}" data-per="${escapeHtml(item.per ?? "")}">${escapeHtml(item.regularLabel)}</span>`;
-
 const SHOP_CSS = `@font-face{font-family:"Departure Mono";src:url("/fonts/departure-mono.woff2") format("woff2");font-display:swap}
 .shop{--accent:#f5a191;--link:#e6b99d;--pixel:"Departure Mono",ui-monospace,monospace;flex:1;display:flex;flex-direction:column;width:100%;max-width:800px;min-width:0;margin:0 auto;padding:clamp(36px,7vh,72px) clamp(8px,3vw,32px) 56px}
 .shop:has(.stage:not([hidden])){padding-block:16px}
@@ -310,6 +305,11 @@ const SHOP_CSS = `@font-face{font-family:"Departure Mono";src:url("/fonts/depart
 .shop:has(.stage:not([hidden])) .shop-head{display:none}
 .shop-head h1{font-size:clamp(34px,5.2vw,52px);font-weight:600;line-height:1.02;letter-spacing:-.04em}
 .shop-head .lede{margin-top:12px;color:var(--soft);max-width:46ch;text-wrap:pretty}
+.head-end{display:flex;flex-wrap:wrap;align-items:center;gap:12px 16px}
+.region{display:inline-flex;align-items:center;gap:10px;font:12px/1 var(--pixel);color:var(--soft)}
+.region select{height:44px;padding:0 14px;border-radius:999px;border:1px solid var(--line);background:var(--raise);color:var(--text);font:14px/1 inherit;font-family:inherit}
+.loading{color:var(--mute);font:12px/1.4 var(--pixel)}
+.tile .cost.na{color:var(--mute)}
 .cta{display:inline-flex;align-items:center;gap:10px;height:44px;padding:0 20px;border-radius:999px;background:var(--text);color:#141416;font-size:15px;font-weight:600;letter-spacing:-.01em;text-decoration:none;white-space:nowrap;transition:background-color .15s}
 .cta:hover{background:#fff}
 .cta svg{width:14px;height:14px;flex:none}
@@ -355,50 +355,13 @@ img[data-px]:not(.px-done){visibility:hidden}
 @media (max-width:599px){.tiles{grid-template-columns:repeat(6,1fr);gap:6px 4px}.tiles li{grid-column:span 2}.tile{padding:12px 4px}.tile .pic{height:64px}.tile h3{font-size:13px}.detail .art{height:220px}.detail h2{font-size:24px}.shop-head .cta{width:100%;justify-content:center}}
 @media (prefers-reduced-motion:reduce){.tile img,.tiles li,.cta{transition:none}.detail .reveal{animation:none;opacity:1;transform:none}}`;
 
-const lower = (text) => text.toLowerCase().replace(/hack club/g, "Hack Club");
-
-const domain = (url) => new URL(url).hostname.replace(/^www\./, "");
-
 const FONT_PRELOADS = ["departure-mono"]
   .map((name) => `<link rel="preload" href="/fonts/${name}.woff2" as="font" type="font/woff2" crossorigin>\n`)
   .join("");
 
-const jsonLdScript = (data) => `<script type="application/ld+json">${JSON.stringify(data).replace(/</g, "\\u003c")}</script>\n`;
-
-export function renderShop({ prizes, catalog, origin, iconVersion, script }) {
+export function renderShop({ origin, iconVersion, script }) {
   const description = "everything you can get for the shells you earn in tty";
-  const tile = (p) => {
-    const n = prizes.indexOf(p) + 1;
-    const item = catalog[n - 1];
-    return `<li style="--i:${prizes.indexOf(p) % 16}"><button type="button" class="tile" data-prize="${n}">
-<span class="pic"><img src="${escapeHtml(p.image)}" alt="" data-px="56" decoding="async"></span>
-<h3>${escapeHtml(lower(p.name))}</h3>
-<span class="cost">${priceTag(item)}</span>
-</button></li>`;
-  };
-  const detail = (p, i) => {
-    const n = i + 1;
-    const item = catalog[i];
-    const link = p.url
-      ? `<p class="link reveal" style="--d:.08s">check it out on <a href="${escapeHtml(p.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(domain(p.url))}</a></p>`
-      : "";
-    return `<article class="detail" id="prize-${n}" aria-labelledby="prize-${n}-name" hidden>
-<div class="art"><img src="${escapeHtml(p.image)}" alt="${escapeHtml(p.name)}" loading="lazy" decoding="async"></div>
-<h2 id="prize-${n}-name">${escapeHtml(lower(p.name))}</h2>
-${link}
-<p class="desc reveal" style="--d:.14s">${escapeHtml(lower(p.description))}</p>
-<p class="meta reveal" style="--d:.2s"><b>${priceTag(item)}</b></p>
-</article>`;
-  };
-  const sections = SECTIONS.map((match) => {
-    const list = prizes.filter(match);
-    if (!list.length) return "";
-    return `<section class="section">
-<ul class="tiles">
-${list.map(tile).join("\n")}
-</ul>
-</section>`;
-  }).join("\n");
+  const regions = REGIONS.map((r) => `<option value="${r.code}"${r.code === "us" ? " selected" : ""}>${escapeHtml(r.label)}</option>`).join("");
   const body = `<div class="shop">
 <header class="shop-head">
 <div>
@@ -406,19 +369,21 @@ ${list.map(tile).join("\n")}
 <p class="lede">Everything you can get for the shells you earn in tty. Every approved hour earns 1 shell, worth <span data-rate>${formatDollars(HOUR_VALUE_CENTS)}</span> in prizes.</p>
 <p class="promo" data-promo hidden></p>
 </div>
+<div class="head-end">
+<label class="region"><span>Prices for</span><select data-region aria-label="Region">${regions}</select></label>
 <a class="cta" href="/me/shop"><span data-order-label>Log in to order</span>${ARROW_ICON}</a>
-</header>
-<div class="grid">
-${sections}
 </div>
+</header>
+<div class="grid" data-grid><p class="loading" data-loading>loading prizes...</p></div>
 <div class="stage" hidden>
 <button type="button" class="back">back</button>
-${prizes.map(detail).join("\n")}
+<div data-details></div>
 </div>
+<noscript><p class="loading">The shop needs JavaScript. The same list is at <a href="/shop/public.json">/shop/public.json</a>.</p></noscript>
 </div>`;
   const head = `${FONT_PRELOADS}<link rel="canonical" href="${escapeHtml(`${origin}/shop/public`)}">
 <link rel="alternate" type="application/json" href="/shop/public.json">
-${jsonLdScript(shopJsonLd({ origin, catalog }))}<noscript><style>img[data-px]:not(.px-done){visibility:visible}</style></noscript>
+<noscript><style>img[data-px]:not(.px-done){visibility:visible}</style></noscript>
 `;
   return layout({ title: "Shop", description, current: "/shop/public", body, iconVersion, css: SHOP_CSS, script, head });
 }

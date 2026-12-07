@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { WebSocketServer } from "ws";
 import { CHAT_PATH, MAX_MESSAGE_LENGTH, sanitize } from "../src/lib/chat-shared.mjs";
 import { sameOrigin } from "./http.mjs";
-import { chatId, getSession } from "./session.mjs";
+import { chatId, getSession, isBanned } from "./session.mjs";
 import { createSlackBridge } from "./slack.mjs";
 
 const MAX_CONNECTIONS = 500;
@@ -73,6 +73,7 @@ export function createChat() {
     ws.on("message", (data, isBinary) => {
       if (isBinary) return;
       if (expired(conn)) return ws.close(CLOSE_NORMAL, "session expired");
+      if (isBanned(conn.user.slackId)) return ws.close(CLOSE_UNAUTHORIZED, "not logged in");
       let msg;
       try {
         msg = JSON.parse(data.toString());
@@ -114,6 +115,10 @@ export function createChat() {
     }
   }, HEARTBEAT_MS);
   heartbeat.unref();
+  const banSweep = setInterval(() => {
+    for (const c of connections.values()) if (isBanned(c.user.slackId)) c.ws.close(CLOSE_UNAUTHORIZED, "not logged in");
+  }, 5000);
+  banSweep.unref();
 
   return {
     path: CHAT_PATH,

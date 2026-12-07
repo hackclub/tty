@@ -1,12 +1,15 @@
 import { sanitize } from "../src/lib/chat-shared.mjs";
 import { StoreError } from "./app-store.mjs";
 import { DASHBOARD_RANGES, RANGES, SIGNUP_FILTERS, SIGNUP_SORTS, analytics, dashboard, listSignups, referralOverview, referrerDetail, signupsCsv } from "./admin-insights.mjs";
+import { adminPrizeRoutes } from "./admin-prizes.mjs";
+import { listPrizes } from "./prize-store.mjs";
 import { ORDER_STATUSES, PROJECT_STATUSES, QUEUE_TABS, adminStore } from "./admin-store.mjs";
 import { report as envReport } from "./env-check.mjs";
 import { hackatimeStartDate } from "./hackatime.mjs";
 import { createRateLimiter, json, origin, send, sameOrigin } from "./http.mjs";
 import { IDENTITY_KEYS, identityFor, identityStatus } from "./identity-store.mjs";
 import { getRates, rateInfo, setRates } from "./rates.mjs";
+import { MAX_REFERRAL_REWARD, getReferralReward, setReferralReward } from "./settings.mjs";
 import { evidenceFlags, evidenceFor, fetchImage } from "./review-evidence.mjs";
 import { unifiedAdminRoutes } from "./unified.mjs";
 import { allows, grantRole, removeRole, roleFor, team } from "./roles.mjs";
@@ -61,7 +64,7 @@ function readJson(req) {
   });
 }
 
-function note(value) {
+export function note(value) {
   if (typeof value !== "string") return "";
   return value.slice(0, 4000).split(/\r?\n/).map(sanitize).join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
@@ -87,13 +90,13 @@ function search(url) {
   return sanitize(url.searchParams.get("q") ?? "").trim().slice(0, 100);
 }
 
-async function evidence(id, refresh) {
+export async function evidence(id, refresh) {
   const project = await adminStore.projectForEvidence(id);
   const found = await evidenceFor(project, { refresh });
   return { evidence: found, flags: evidenceFlags(project, found, { eventStart: hackatimeStartDate() }) };
 }
 
-async function fulfilment(slackId) {
+export async function fulfilment(slackId) {
   const [identity, status] = await Promise.all([identityFor(slackId), identityStatus(slackId)]);
   if (!identity) return { identity: null, missing: status.missing };
   const fields = Object.fromEntries(IDENTITY_KEYS.map((key) => [key, typeof identity[key] === "string" ? identity[key] : ""]));
@@ -142,12 +145,17 @@ const ratesJson = (r) => ({
   updatedAt: r.updatedAt ? new Date(r.updatedAt).toISOString() : null,
 });
 
-async function shopSettings() {
-  const [rates, info] = await Promise.all([getRates(), rateInfo()]);
-  return { rates: ratesJson(rates), current: info, limits: { min: MIN_RATE, max: MAX_RATE } };
+export async function shopSettings() {
+  const [rates, info, prizes] = await Promise.all([getRates(), rateInfo(), listPrizes()]);
+  return {
+    rates: ratesJson(rates),
+    current: info,
+    limits: { min: MIN_RATE, max: MAX_RATE },
+    prizes: prizes.map(({ slug, name, valueCents }) => ({ slug, name, valueCents })),
+  };
 }
 
-async function saveShopSettings(admin, body) {
+export async function saveShopSettings(admin, body) {
   const baseRate = rateValue(body.baseRate, "the base rate");
   const promo = body.promoRate === null || body.promoRate === "" || body.promoRate === undefined;
   const changes = promo
@@ -270,6 +278,7 @@ function adminCsv(handler) {
 
 export const adminRoutes = {
   ...unifiedRoutes,
+  ...adminPrizeRoutes({ adminEndpoint, readJson }),
   "/api/admin/review/screenshot": screenshot,
   "/api/admin/me": adminEndpoint(
     {
@@ -361,7 +370,41 @@ export const adminRoutes = {
   "/api/admin/orders/decide": adminEndpoint({
     POST: async (admin, req, url) => {
       const body = await readJson(req);
-      return adminStore.decideOrder(admin, idParam(url), String(body.action ?? ""), { note: note(body.note) });
+      return adminStore.decideOrder(admin, idParam(url), String(body.action ?? ""), {
+        note: note(body.note),
+        fulfilmentNote: typeof body.fulfilmentNote === "string" ? note(body.fulfilmentNote) : undefined,
+        appUrl: process.env.APP_URL || origin(req),
+      });
+    },
+  }),
+  "/api/admin/orders/fulfilment": adminEndpoint({
+    POST: async (admin, req, url) => adminStore.setFulfilmentNote(admin, idParam(url), note((await readJson(req)).note)),
+  }),
+  "/api/admin/users/adjust": adminEndpoint({
+    POST: async (admin, req, url) => {
+      const body = await readJson(req);
+      return adminStore.adjustShells(admin, slackParam(url), { amount: body.amount, reason: note(body.reason), kind: body.kind === "correction" ? "correction" : "manual" });
+    },
+  }),
+  "/api/admin/users/ban": adminEndpoint({
+    POST: async (admin, req, url) => adminStore.banUser(admin, slackParam(url), note((await readJson(req)).reason)),
+  }),
+  "/api/admin/users/unban": adminEndpoint({
+    POST: async (admin, _req, url) => adminStore.unbanUser(admin, slackParam(url)),
+  }),
+  "/api/admin/users/flag": adminEndpoint({
+    POST: async (admin, req, url) => adminStore.flagUser(admin, slackParam(url), note((await readJson(req)).note)),
+  }),
+  "/api/admin/users/unflag": adminEndpoint({
+    POST: async (admin, _req, url) => adminStore.clearFlag(admin, slackParam(url), idParam(url)),
+  }),
+  "/api/admin/referral-reward": adminEndpoint({
+    GET: async () => ({ shells: await getReferralReward(), max: MAX_REFERRAL_REWARD }),
+    POST: async (admin, req) => {
+      const before = await getReferralReward();
+      const shells = await setReferralReward((await readJson(req)).shells);
+      await adminStore.log(admin, "shop.referral_reward", "shop:referral_reward", null, { before, after: shells });
+      return { shells, max: MAX_REFERRAL_REWARD };
     },
   }),
   "/api/admin/users": adminEndpoint({

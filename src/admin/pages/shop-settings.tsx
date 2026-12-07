@@ -8,9 +8,10 @@ import { Label } from "@/admin/components/ui/label"
 import { Skeleton } from "@/admin/components/ui/skeleton"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/admin/components/ui/table"
 import { Failure, PageHeader, Panel, Section } from "@/admin/components/common"
+import { ReferralReward } from "@/admin/components/referral-reward"
 import { post, useResource, type Rates, type ShopSettings } from "@/admin/lib/api"
 import { dateTime, dollars, shells } from "@/admin/lib/format"
-import { prizeCatalog } from "@/lib/prizes.mjs"
+import { shellsFor } from "@/lib/shells.mjs"
 
 type Draft = { baseRate: string; promo: boolean; promoRate: string; promoStartsAt: string; promoEndsAt: string }
 
@@ -52,8 +53,11 @@ function promoState(rates: Rates) {
   return `Ended: $${rates.promoRate} per shell ran ${window}.`
 }
 
-function examples(rate: number) {
-  const all = prizeCatalog({ rate, baseRate: rate })
+type Example = { slug: string; name: string; valueCents: number; shells: number }
+
+function examples(prizes: ShopSettings["prizes"], rate: number): Example[] {
+  if (!Number.isFinite(rate) || rate <= 0) return []
+  const all = prizes.map((prize) => ({ ...prize, shells: shellsFor(prize.valueCents, rate) }))
   const step = Math.max(1, Math.floor(all.length / EXAMPLES))
   return all.filter((_, i) => i % step === 0).slice(0, EXAMPLES)
 }
@@ -118,9 +122,9 @@ export function ShopSettingsPage() {
     }
   }
 
-  const now = examples(data.current.rate)
-  const nextBase = examples(Number(draft.baseRate))
-  const nextPromo = draft.promo ? examples(Number(draft.promoRate)) : null
+  const now = examples(data.prizes, data.current.rate)
+  const nextBase = examples(data.prizes, Number(draft.baseRate))
+  const nextPromo = draft.promo ? examples(data.prizes, Number(draft.promoRate)) : null
 
   return (
     <>
@@ -192,6 +196,8 @@ export function ShopSettingsPage() {
           </form>
         </Section>
       </div>
+
+      <ReferralReward />
 
       <Dialog open={confirming} onOpenChange={(open) => !busy && setConfirming(open)}>
         <DialogContent className="sm:max-w-xl">

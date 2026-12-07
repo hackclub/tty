@@ -1,12 +1,13 @@
 import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { findPrize, prizeCatalog, prizeCost, prizeSlug, prizeValueCents } from "../src/lib/prizes.mjs";
-import { formatShells, orderShells } from "../src/lib/shells.mjs";
+import { DEFAULT_REGION, REGIONS, isRegion } from "../src/lib/regions.mjs";
+import { formatShells } from "../src/lib/shells.mjs";
 import { llmsTxt, shopCatalogJson } from "../scripts/agent-files.mjs";
-import { getRates, rateAt, rateInfo } from "./rates.mjs";
+import { rateInfo } from "./rates.mjs";
+import { catalogFor, makerRegion, orderedUnitsBySlug, quoteOrder } from "./prize-store.mjs";
 import { sanitize } from "../src/lib/chat-shared.mjs";
 import { ACTIVE_REFERRAL_HOURS, appStore, StoreError } from "./app-store.mjs";
-import { HackatimeError, assertOwnHackatimeProjects, connectHackatime, hackatimeAuthorizeUrl, hackatimeConfigured, hackatimeConnected, hackatimeProjects } from "./hackatime.mjs";
+import { HackatimeError, assertOwnHackatimeProjects, connectHackatime, hackatimeAuthorizeUrl, hackatimeConfigured, hackatimeConnected, hackatimeHours, hackatimeProjects } from "./hackatime.mjs";
 import { clientIp, createRateLimiter, json, origin, parseCookies, sameOrigin, send, serializeCookie } from "./http.mjs";
 import { identityProblem, identityStale, identityStatus } from "./identity-store.mjs";
 
@@ -16,7 +17,7 @@ function identityReason(status) {
   return status.stored && status.complete ? "stale" : "missing";
 }
 import { getSession } from "./session.mjs";
-import { screenshotUrlProblem } from "./unified.mjs";
+import { screenshotUrlProblem, unifiedConfig, unifiedPushFor } from "./unified.mjs";
 
 const ACCOUNT_ROOT = "/me";
 export const isAccountPage = (path) => path === ACCOUNT_ROOT || path.startsWith(`${ACCOUNT_ROOT}/`);
@@ -27,6 +28,8 @@ export const MOVED_PAGES = new Map([
 ]);
 
 const MAX_BODY = 16 * 1024;
+export const MIN_UPDATE_HOURS = 2;
+const UNSENT_PUSH = new Set(["pending", "sending", "failed"]);
 const writeLimit = createRateLimiter({ limit: 60, windowMs: 60_000 });
 const hackatimeLimit = createRateLimiter({ limit: 20, windowMs: 60_000 });
 const HACKATIME_STATE_COOKIE = "tty_hackatime_state";
@@ -120,6 +123,7 @@ function projectFields(body) {
     demoUrl: link(body.demoUrl, "demo URL"),
     hackatimeProjects: hackatimeNames(body.hackatimeProjects),
     screenshotUrl: screenshotLink(body.screenshotUrl),
+    showInGallery: body.showInGallery !== false,
     ...aiFields(body),
   };
 }
@@ -239,9 +243,23 @@ function publicGet(handler) {
 
 const shopRate = publicGet(async (_req, res) => json(res, 200, await rateInfo(), PUBLIC_CACHE));
 
-const shopJson = publicGet(async (_req, res) => {
+function regionParam(url) {
+  const value = (url.searchParams.get("region") ?? "").toLowerCase();
+  if (!value) return DEFAULT_REGION;
+  if (!isRegion(value)) throw new BadRequest(`region must be one of ${REGIONS.map((r) => r.code).join(", ")}`);
+  return value;
+}
+
+const shopCatalog = publicGet(async (_req, res, url) => {
+  const region = regionParam(url);
+  const [prizes, rate] = await Promise.all([catalogFor(region), rateInfo()]);
+  return json(res, 200, { region, regions: REGIONS, prizes, rate }, PUBLIC_CACHE);
+});
+
+const shopJson = publicGet(async (_req, res, url) => {
   const rate = await rateInfo();
-  send(res, 200, `${JSON.stringify(shopCatalogJson({ origin: siteOrigin(), catalog: prizeCatalog(rate), rate }), null, 2)}\n`, {
+  const region = regionParam(url);
+  send(res, 200, `${JSON.stringify(shopCatalogJson({ origin: siteOrigin(), catalog: await catalogFor(region), rate, region }), null, 2)}\n`, {
     "content-type": "application/json; charset=utf-8",
     ...PUBLIC_CACHE,
   });
@@ -250,11 +268,12 @@ const shopJson = publicGet(async (_req, res) => {
 const llms = publicGet(async (_req, res) => {
   const guides = JSON.parse(await readFile(GUIDES_FILE, "utf8").catch(() => "[]"));
   const rate = await rateInfo();
-  send(res, 200, llmsTxt({ origin: siteOrigin(), catalog: prizeCatalog(rate), guides, rate }), { "content-type": "text/plain; charset=utf-8", ...PUBLIC_CACHE });
+  send(res, 200, llmsTxt({ origin: siteOrigin(), catalog: await catalogFor(DEFAULT_REGION), guides, rate }), { "content-type": "text/plain; charset=utf-8", ...PUBLIC_CACHE });
 });
 
 export const appRoutes = {
   "/api/shop/rate": shopRate,
+  "/api/shop/catalog": shopCatalog,
   "/shop/public.json": shopJson,
   "/llms.txt": llms,
   "/api/account": endpoint({
@@ -281,6 +300,29 @@ export const appRoutes = {
       return { ok: true };
     },
   }),
+  "/api/projects/update": endpoint({
+    POST: async (user, req, url) => {
+      const body = await readJson(req);
+      const note = text(body.note, 500, "what changed", { required: true, multiline: true });
+      if (note.length < 20) throw new BadRequest("say what changed in at least 20 characters");
+      const id = idParam(url);
+      const project = (await appStore.listProjects(user.slackId)).find((p) => p.id === id);
+      if (!project) throw new StoreError(404, "that project doesn't exist");
+      if (project.status !== "approved" || project.isUpdate) throw new StoreError(409, "only an approved project can get an update");
+      if (hackatimeConfigured() && !(await hackatimeConnected(user.slackId))) throw new StoreError(409, "connect your Hackatime account before shipping");
+      await assertOwnHackatimeProjects(user.slackId, project.hackatimeProjects, { shipping: true });
+      const identityMissing = user.dev ? null : await identityProblem(user.slackId, { requireVerified: true });
+      if (identityMissing) throw new StoreError(409, identityMissing);
+      const push = await unifiedPushFor(id).catch(() => null);
+      if (push && UNSENT_PUSH.has(push.status) && unifiedConfig().sync) throw new StoreError(409, "your last approval is still being sent to Hack Club, try again in a few minutes");
+      if (hackatimeConfigured() && !user.dev && !user.slackId.startsWith("UFAKE") && project.hackatimeProjects.length) {
+        const found = await hackatimeHours(user.slackId, project.hackatimeProjects);
+        const fresh = Math.round((found.totalSeconds / 3600 - project.trackedBaselineHours) * 10) / 10;
+        if (fresh < MIN_UPDATE_HOURS) throw new StoreError(409, `you need at least ${MIN_UPDATE_HOURS} new hours tracked on Hackatime since your last approval to ship an update, you have ${Math.max(0, fresh)} so far`);
+      }
+      return { project: await appStore.shipUpdate(user.slackId, id, note) };
+    },
+  }),
   "/api/projects/status": endpoint({
     POST: async (user, req, url) => {
       const { status } = await readJson(req);
@@ -297,30 +339,40 @@ export const appRoutes = {
   }),
   "/api/shop": endpoint({
     GET: async (user) => {
-      const [balance, orders, rate] = await Promise.all([appStore.balance(user.slackId), appStore.listOrders(user.slackId), rateInfo()]);
-      return { prizes: prizeCatalog(rate), balance, orders, rate };
+      const region = await makerRegion(user);
+      const [balance, orders, rate, prizes, ordered, adjustments] = await Promise.all([
+        appStore.balance(user.slackId),
+        appStore.listOrders(user.slackId),
+        rateInfo(),
+        catalogFor(region),
+        orderedUnitsBySlug(user.slackId),
+        appStore.listAdjustments(user.slackId),
+      ]);
+      return { prizes: prizes.map((prize) => ({ ...prize, ordered: ordered[prize.slug] ?? 0 })), region, regions: REGIONS, balance, adjustments, orders, rate };
     },
   }),
   "/api/orders": endpoint({
     POST: async (user, req) => {
       const body = await readJson(req);
-      const prize = typeof body.prize === "string" ? findPrize(body.prize) : null;
-      if (!prize) throw new BadRequest("unknown prize");
-      const cost = prizeCost(prize);
       const quantity = Number(body.quantity ?? 1);
-      if (!Number.isInteger(quantity) || quantity < 1 || quantity > cost.maxQuantity) {
-        throw new BadRequest(cost.maxQuantity === 1 ? "you can order one of these at a time" : `quantity must be 1 to ${cost.maxQuantity}`);
-      }
+      if (typeof body.prize !== "string") throw new BadRequest("unknown prize");
       const identityMissing = user.dev ? null : await identityProblem(user.slackId);
       if (identityMissing) throw new StoreError(409, identityMissing);
-      const rate = rateAt(await getRates());
-      const unitValueCents = prizeValueCents(cost);
-      const shells = orderShells(unitValueCents, quantity, rate);
+      const quote = await quoteOrder(user, body.prize, quantity);
       const quoted = Number(body.quoted);
-      if (body.quoted !== undefined && (!Number.isFinite(quoted) || Math.round(quoted * 100) < Math.round(shells * 100))) {
-        throw new StoreError(409, `the price changed to ${formatShells(shells)}, check it and order again`);
+      if (body.quoted !== undefined && (!Number.isFinite(quoted) || Math.round(quoted * 100) < Math.round(quote.shells * 100))) {
+        throw new StoreError(409, `the price changed to ${formatShells(quote.shells)}, check it and order again`);
       }
-      return appStore.placeOrder(user.slackId, { prize: prizeSlug(prize), prizeName: prize.name, quantity, shells, rate, valueCents: unitValueCents * quantity });
+      return appStore.placeOrder(user.slackId, {
+        prize: quote.prize.slug,
+        prizeName: quote.prize.name,
+        quantity,
+        shells: quote.shells,
+        rate: quote.rate,
+        valueCents: quote.valueCents,
+        region: quote.region,
+        personLimit: quote.prize.personLimit,
+      });
     },
   }),
   "/api/orders/cancel": endpoint({

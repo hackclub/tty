@@ -16,10 +16,11 @@ import path from "node:path";
 import { buildTuiWat } from "./tui-build.mjs";
 import { createGuideRenderer, renderShop } from "./guide-pages.mjs";
 import { renderLanding } from "./landing-page.mjs";
+import { renderLegalPages } from "./legal-pages.mjs";
+import { renderGallery } from "./gallery-page.mjs";
 import { renderAppPages } from "./app-pages.mjs";
 import { buildAdmin } from "./admin-build.mjs";
-import { llmsTxt, robotsTxt, shopCatalogJson, sitemapXml } from "./agent-files.mjs";
-import { PRIZES, prizeCatalog } from "../src/lib/prizes.mjs";
+import { robotsTxt, sitemapXml } from "./agent-files.mjs";
 import { assertNoSymlinks, assertRegularFile, readRegularFile } from "./safe-fs.mjs";
 
 const root = new URL("../", import.meta.url);
@@ -31,6 +32,8 @@ const shopEntry = new URL("../src/client/shop.ts", import.meta.url);
 const guidesEntry = new URL("../src/client/guides.ts", import.meta.url);
 const landingEntry = new URL("../src/client/landing.ts", import.meta.url);
 const appPagesEntry = new URL("../src/client/app.ts", import.meta.url);
+const legalEntry = new URL("../src/client/legal.ts", import.meta.url);
+const galleryEntry = new URL("../src/client/gallery.ts", import.meta.url);
 const tuisDir = new URL("../tuis/", import.meta.url);
 const registryFile = new URL(
   "../src/client/tui-registry.generated.ts",
@@ -52,6 +55,10 @@ const RESERVED = new Set([
   "prizes",
   "shop",
   "store",
+  "balance",
+  "projects",
+  "orders",
+  "refer",
   "login",
   "logout",
   "whoami",
@@ -339,14 +346,13 @@ async function writeDist(rel, content) {
   await writeFile(target, content);
 }
 
-async function writeSitePages({ origin, iconVersion, guides, shopScript, appPagesScript }) {
-  const catalog = prizeCatalog();
-  for (const [rel, page] of Object.entries(renderAppPages({ iconVersion, script: appPagesScript, catalog }))) {
+async function writeSitePages({ origin, iconVersion, guides, shopScript, appPagesScript, legalScript, galleryScript }) {
+  for (const [rel, page] of Object.entries(renderAppPages({ iconVersion, script: appPagesScript }))) {
     await writeDist(rel, page);
   }
-  await writeDist("shop/public.html", renderShop({ prizes: PRIZES, catalog, origin, iconVersion, script: shopScript }));
-  await writeDist("shop/public.json", `${JSON.stringify(shopCatalogJson({ origin, catalog }), null, 2)}\n`);
-  await writeDist("llms.txt", llmsTxt({ origin, catalog, guides }));
+  for (const [rel, page] of Object.entries(renderLegalPages({ iconVersion, script: legalScript }))) await writeDist(rel, page);
+  await writeDist("gallery.html", renderGallery({ iconVersion, script: galleryScript }));
+  await writeDist("shop/public.html", renderShop({ origin, iconVersion, script: shopScript }));
   await writeDist("guides.json", `${JSON.stringify(guides.map(({ title, url, description }) => ({ title, url, description })))}\n`);
   await writeDist("robots.txt", robotsTxt(origin));
   await writeDist("sitemap.xml", sitemapXml({ origin, guides }));
@@ -367,6 +373,8 @@ export async function buildClient() {
   const shopScript = await bundlePage(shopEntry, "shop");
   const landingScript = await bundlePage(landingEntry, "landing");
   const appPagesScript = await bundlePage(appPagesEntry, "app-pages");
+  const legalScript = await bundlePage(legalEntry, "legal");
+  const galleryScript = await bundlePage(galleryEntry, "gallery");
   const versioned = async (rel) =>
     `/${rel}?v=${createHash("sha256").update(await readFile(new URL(rel, publicDir))).digest("hex").slice(0, 8)}`;
   const landingAssets = {
@@ -427,7 +435,7 @@ export async function buildClient() {
     new URL("terminal.html", distDir),
     html(art, cols, ghosttyChunk, iconVersion, appVersion),
   );
-  await writeSitePages({ origin, iconVersion, guides, shopScript, appPagesScript });
+  await writeSitePages({ origin, iconVersion, guides, shopScript, appPagesScript, legalScript, galleryScript });
   await buildAdmin({ distDir, iconVersion });
 
   for (const rel of await walk(distDir)) {

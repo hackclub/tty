@@ -4,6 +4,7 @@ export const escapeHtml = (s) =>
 export const TABS = [
   ["/", "tty"],
   ["/terminal", "Terminal"],
+  ["/gallery", "Gallery"],
   ["/me/projects", "Projects"],
   ["/me/shop", "Shop"],
   ["/me/refer", "Refer"],
@@ -49,7 +50,13 @@ a{color:inherit}
 @media (max-width:599px),(hover:none){.tab:not([data-current]) .close{display:none}.tab:not([data-current]) a{padding-right:14px}}
 @media (max-width:599px){.me-chip{padding-right:4px}.me-chip .me-name{display:none}
   .tabs{padding-right:28px;-webkit-mask-image:linear-gradient(to right,#000 calc(100% - 32px),transparent);mask-image:linear-gradient(to right,#000 calc(100% - 32px),transparent)}}
+.legal{display:flex;flex-wrap:wrap;gap:6px 20px;justify-content:center;padding:20px 12px 8px;font-size:13px;color:var(--mute)}
+.legal a{color:var(--mute);text-underline-offset:3px}
+.legal a:hover{color:var(--text)}
 @media (prefers-reduced-motion:reduce){.tab,.me-chip{transition:none}}`;
+
+export const siteFooter = () =>
+  `<footer class="legal"><a href="/rules">Rules</a><a href="/privacy">Privacy</a><a href="/gallery">Gallery</a></footer>`;
 
 export function tabBar(current) {
   const items = TABS.map(([href, label]) => {

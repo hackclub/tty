@@ -2,7 +2,7 @@ import { initial, setUpSite } from "./site";
 import { formatShells, orderShells, perLabel, shellsFor } from "../lib/shells.mjs";
 import { dollars, promoText, whenPromoEnds, type RateInfo } from "../lib/shop-rate";
 
-type Balance = { approved: number; spent: number; available: number };
+type Balance = { approved: number; adjustments?: number; spent: number; available: number };
 type ProjectStatus = "building" | "submitted" | "changes" | "approved" | "rejected";
 type Project = {
   id: string;
@@ -14,15 +14,34 @@ type Project = {
   status: ProjectStatus;
   approvedHours: number;
   makerNote?: string;
+  isUpdate?: boolean;
+  updateNote?: string;
+  baselineHours?: number;
   usedAi?: boolean | null;
   aiUsage?: string;
   screenshotUrl?: string;
+  showInGallery?: boolean;
   createdAt: string;
   updatedAt: string;
 };
 type OrderStatus = "pending" | "fulfilled" | "cancelled" | "rejected";
-type Order = { id: string; prize: string; prizeName: string; quantity: number; hours: number; shells?: number; status: OrderStatus; createdAt: string };
-type Prize = { slug: string; name: string; valueCents: number; per: string | null; maxQuantity: number; label: string };
+type Order = { id: string; prize: string; prizeName: string; quantity: number; hours: number; shells?: number; status: OrderStatus; statusNote?: string; fulfilmentNote?: string; createdAt: string };
+type Adjustment = { id: string; amount: number; reason: string; kind: string; createdAt: string };
+type Prize = {
+  slug: string;
+  name: string;
+  description: string;
+  image: string;
+  url: string | null;
+  per: string | null;
+  maxQuantity: number;
+  personLimit: number | null;
+  ordered?: number;
+  physical: boolean;
+  available: boolean;
+  valueCents: number | null;
+};
+type RegionInfo = { code: string; label: string };
 type Account = {
   user: { name: string; slackId: string; dev?: boolean };
   joinedAt: string | null;
@@ -32,11 +51,12 @@ type Account = {
   referrals: number;
   activeReferrals?: number;
   balance: Balance;
+  adjustments?: Adjustment[];
   identityReason?: "missing" | "unverified" | "stale" | null;
 };
 type Referral = { name: string; at: string; active?: boolean };
 type Referrals = { code: string; link: string; activeHours?: number; referrals: Referral[] };
-type Shop = { prizes: Prize[]; balance: Balance; orders: Order[]; rate?: RateInfo };
+type Shop = { prizes: Prize[]; region: string | null; regions: RegionInfo[]; balance: Balance; adjustments?: Adjustment[]; orders: Order[]; rate?: RateInfo };
 type OrderResult = { order: Order; balance: Balance };
 type Child = Node | string | null | undefined | false;
 type HackatimeProject = { name: string; seconds: number };
@@ -209,11 +229,28 @@ async function mePage() {
   showIdentityNotice(account);
   const name = account.user.name.trim();
   const { approved, spent, available } = account.balance;
+  const adjustments = account.adjustments ?? [];
   fill("[data-name]", name);
   fill("[data-avatar]", initial(name));
   const via = account.user.dev ? "Signed in with DEV_USER, local only." : "Signed in with Hack Club.";
   fill("[data-joined]", account.joinedAt ? `Joined tty on ${date(account.joinedAt)}. ${via}` : via);
   fill("[data-approved]", formatShells(approved));
+  const adjusted = account.balance.adjustments ?? 0;
+  $("[data-adjustments-row]").hidden = adjustments.length === 0;
+  fill("[data-adjustments-total]", adjusted < 0 ? `−${formatShells(-adjusted)}` : formatShells(adjusted));
+  const adjustmentList = $("[data-adjustment-list]");
+  adjustmentList.replaceChildren(
+    ...adjustments.map((a) =>
+      h(
+        "li",
+        { class: "order adjustment" },
+        h("span", { class: "reason" }, a.reason),
+        h("span", { class: "when" }, date(a.createdAt)),
+        h("span", { class: "hours" }, `${a.amount > 0 ? "+" : "−"}${formatShells(Math.abs(a.amount))}`),
+      ),
+    ),
+  );
+  adjustmentList.hidden = adjustments.length === 0;
   fill("[data-spent]", spent > 0 ? `−${formatShells(spent)}` : formatShells(spent));
   fill("[data-available]", formatShells(available));
   fill("[data-projects]", account.projects ? `${account.projects} tracked, ${account.approvedProjects} approved` : "None yet");
@@ -233,7 +270,7 @@ const HACKATIME_RESULT: Record<string, ["ok" | "error", string]> = {
   failed: ["error", "Couldn't connect Hackatime. Try again in a minute."],
   unavailable: ["error", "Hackatime connections aren't set up on this server."],
 };
-type ProjectDraft = { id: string; name: string; description: string; codeUrl: string; demoUrl: string; screenshotUrl: string; hackatimeProjects: string[]; usedAi: string; aiUsage: string };
+type ProjectDraft = { id: string; name: string; description: string; codeUrl: string; demoUrl: string; screenshotUrl: string; hackatimeProjects: string[]; usedAi: string; aiUsage: string; showInGallery: boolean };
 
 function takeDraft(): ProjectDraft | null {
   try {
@@ -253,6 +290,7 @@ function takeDraft(): ProjectDraft | null {
       hackatimeProjects: names.slice(0, MAX_HACKATIME_PROJECTS),
       usedAi: text(draft.usedAi),
       aiUsage: text(draft.aiUsage),
+      showInGallery: draft.showInGallery !== false,
     };
   } catch {
     return null;
@@ -621,6 +659,7 @@ async function projectsPage() {
   const save = $<HTMLButtonElement>("[data-save]");
   const formError = $("[data-form-error]");
   const field = (name: string) => editor.elements.namedItem(name) as HTMLInputElement | HTMLTextAreaElement;
+  const showInGallery = () => editor.elements.namedItem("showInGallery") as HTMLInputElement;
   const aiUsageField = $("[data-ai-usage]");
   const aiChoice = () => (editor.elements.namedItem("usedAi") as RadioNodeList).value;
   const syncAi = () => {
@@ -643,6 +682,7 @@ async function projectsPage() {
       hackatimeProjects: picker.names(),
       usedAi: aiChoice(),
       aiUsage: field("aiUsage").value,
+      showInGallery: showInGallery().checked,
     };
   }
 
@@ -657,6 +697,7 @@ async function projectsPage() {
       hackatimeProjects: project.hackatimeProjects,
       usedAi: project.usedAi === true ? "yes" : project.usedAi === false ? "no" : "",
       aiUsage: project.aiUsage ?? "",
+      showInGallery: project.showInGallery !== false,
     };
   }
 
@@ -714,6 +755,7 @@ async function projectsPage() {
       field("aiUsage").value = source.aiUsage;
       if (source.usedAi === "yes" || source.usedAi === "no") (editor.elements.namedItem("usedAi") as RadioNodeList).value = source.usedAi;
     }
+    showInGallery().checked = source?.showInGallery ?? true;
     syncAi();
     editor.hidden = false;
     newButton.hidden = true;
@@ -736,7 +778,7 @@ async function projectsPage() {
   }
 
   function row(project: Project) {
-    const label = project.status === "approved" ? `${PROJECT_STATUS.approved}, ${hours(project.approvedHours)}` : PROJECT_STATUS[project.status] ?? project.status;
+    const label = project.status === "approved" ? `${PROJECT_STATUS.approved}, ${hours(project.approvedHours)}` : project.isUpdate && project.status === "submitted" ? "Update in review" : PROJECT_STATUS[project.status] ?? project.status;
     const info = h(
       "div",
       {},
@@ -756,6 +798,9 @@ async function projectsPage() {
     );
     const note = project.makerNote?.trim();
     if (note) info.append(h("div", { class: "review-note", "data-status": project.status }, h("p", { class: "review-label" }, "Note from your reviewer"), h("p", {}, note)));
+    if (project.isUpdate && project.updateNote) {
+      info.append(h("p", { class: "review-line" }, `Update in review (${hours(project.baselineHours ?? 0)} already approved stay in your balance): ${project.updateNote}`));
+    }
     const line = REVIEW_LINE[project.status];
     if (line) info.append(h("p", { class: "review-line" }, line));
     if (EDITABLE.includes(project.status) && typeof project.usedAi !== "boolean") info.append(h("p", { class: "review-line" }, "Edit it to say whether you used AI before you ship it."));
@@ -782,10 +827,53 @@ async function projectsPage() {
           flash("ok", `Deleted ${project.name}.`);
         }),
       );
-      actions.append(shipButton, edit, remove);
+      actions.append(shipButton, edit);
+      if (!project.isUpdate) actions.append(remove);
+    }
+    let updateForm: HTMLFormElement | null = null;
+    if (project.status === "approved" && !project.isUpdate) {
+      const updateButton = button("Ship an update", "btn quiet");
+      const note = h("textarea", { name: "note", rows: "3", maxlength: "500", required: "", placeholder: "Added a multiplayer mode and three new levels" });
+      const error = h("p", { class: "form-error", role: "alert", hidden: "" });
+      const send = h("button", { class: "btn primary", type: "submit" }, "Ship update");
+      const cancel = button("Cancel", "btn quiet");
+      updateForm = h(
+        "form",
+        { class: "update-form", hidden: "" },
+        h("label", { class: "field wide" }, "What changed", h("small", {}, "Say what you added since this was approved. Only hours tracked since then count, and you need at least 2."), note),
+        error,
+        h("div", { class: "actions" }, send, cancel),
+      );
+      updateButton.addEventListener("click", () => {
+        updateForm!.hidden = false;
+        updateButton.hidden = true;
+        note.focus();
+      });
+      cancel.addEventListener("click", () => {
+        updateForm!.hidden = true;
+        updateButton.hidden = false;
+      });
+      updateForm.addEventListener("submit", (event) => {
+        event.preventDefault();
+        error.hidden = true;
+        void busy(
+          send,
+          async () => {
+            const { project: updated } = await api<{ project: Project }>(`/api/projects/update?id=${encodeURIComponent(project.id)}`, "POST", { note: note.value.trim() });
+            put(updated);
+            flash("ok", `Shipped an update to ${updated.name}. It's locked until a reviewer responds.`);
+          },
+          (err) => {
+            if (err instanceof ApiError && err.status === 401) return;
+            error.textContent = err instanceof Error ? err.message : "something went wrong";
+            error.hidden = false;
+          },
+        );
+      });
+      actions.append(updateButton);
     }
 
-    return h("li", { class: "project", "data-status": project.status }, info, actions.childElementCount > 0 && actions);
+    return h("li", { class: "project", "data-status": project.status }, info, actions.childElementCount > 0 && actions, updateForm);
   }
 
   newButton.addEventListener("click", () => open(null));
@@ -805,6 +893,7 @@ async function projectsPage() {
       hackatimeProjects: picker.value(),
       usedAi: aiChoice() === "yes",
       aiUsage: aiChoice() === "yes" ? value("aiUsage") : "",
+      showInGallery: showInGallery().checked,
     };
     formError.hidden = true;
     void busy(
@@ -894,29 +983,38 @@ async function shopPage() {
   const zeroNotice = $("[data-zero]");
   const promoNotice = $("[data-promo]");
   const rateText = $("[data-rate]");
-  const tiles = [...document.querySelectorAll<HTMLElement>("li.prize[data-slug]")].map((tile) => ({
-    slug: tile.dataset.slug ?? "",
-    valueCents: Number(tile.dataset.valueCents),
-    per: tile.dataset.per || null,
-    price: tile.querySelector<HTMLElement>("[data-price]"),
-    regular: tile.querySelector<HTMLElement>("[data-regular]"),
-    qty: tile.querySelector<HTMLSelectElement>("select[data-qty]"),
-    button: tile.querySelector<HTMLButtonElement>("button[data-order]"),
-  }));
-  type Tile = (typeof tiles)[number];
+  const regionNotice = $("[data-region]");
+  const grid = $("ul[data-prizes]");
+  type Tile = {
+    prize: Prize;
+    price: HTMLElement | null;
+    regular: HTMLElement | null;
+    qty: HTMLSelectElement | null;
+    button: HTMLButtonElement | null;
+    blocked: string;
+  };
+  let tiles: Tile[] = [];
   let prizes = new Map<string, Prize>();
   let orders: Order[] = [];
   let available = 0;
+  let region: string | null = null;
   let rate: RateInfo = { rate: 5, baseRate: 5, promo: null };
 
+  const quantityLabel = (prize: Prize, q: number) => {
+    if (prize.per === "month") return plural(q, "month");
+    return prize.per ? `$${Number(prize.per.slice(1)) * q}` : String(q);
+  };
+  const unitCents = (tile: Tile) => tile.prize.valueCents ?? 0;
   const quantity = (tile: Tile) => Number(tile.qty?.value ?? 1);
-  const cost = (tile: Tile) => orderShells(tile.valueCents, quantity(tile), rate.rate);
+  const cost = (tile: Tile) => orderShells(unitCents(tile), quantity(tile), rate.rate);
+  const remaining = (prize: Prize) => (prize.personLimit === null ? prize.maxQuantity : Math.max(0, Math.min(prize.maxQuantity, prize.personLimit - (prize.ordered ?? 0))));
 
   function refreshTile(tile: Tile) {
     if (!tile.button) return;
     const short = round(cost(tile) - available);
-    tile.button.disabled = short > 0 || tile.button.hasAttribute("aria-busy");
-    if (short > 0) tile.button.title = `You need ${formatShells(short)} more`;
+    tile.button.disabled = Boolean(tile.blocked) || short > 0 || tile.button.hasAttribute("aria-busy");
+    if (tile.blocked) tile.button.title = tile.blocked;
+    else if (short > 0) tile.button.title = `You need ${formatShells(short)} more`;
     else tile.button.removeAttribute("title");
   }
 
@@ -926,24 +1024,80 @@ async function shopPage() {
     tiles.forEach(refreshTile);
   }
 
+  function priceLabel(tile: Tile, r: number) {
+    return `${formatShells(shellsFor(unitCents(tile), r))}${perLabel(tile.prize.per)}`;
+  }
+
+  function showPrices() {
+    for (const tile of tiles) {
+      if (!tile.price) continue;
+      tile.price.textContent = priceLabel(tile, rate.rate);
+      if (tile.regular) {
+        tile.regular.textContent = priceLabel(tile, rate.baseRate);
+        tile.regular.hidden = rate.rate === rate.baseRate;
+      }
+      for (const option of tile.qty?.options ?? []) {
+        option.textContent = option.textContent!.replace(/\([^)]*\)$/, `(${formatShells(orderShells(unitCents(tile), Number(option.value), rate.rate))})`);
+      }
+      refreshTile(tile);
+    }
+  }
+
   function applyRate(next: RateInfo) {
     rate = next;
     rateText.textContent = dollars(rate.rate);
     promoNotice.textContent = promoText(rate);
     promoNotice.hidden = !rate.promo;
-    for (const tile of tiles) {
-      if (!tile.valueCents) continue;
-      const label = (r: number) => `${formatShells(shellsFor(tile.valueCents, r))}${perLabel(tile.per)}`;
-      if (tile.price) tile.price.textContent = label(rate.rate);
-      if (tile.regular) {
-        tile.regular.textContent = label(rate.baseRate);
-        tile.regular.hidden = rate.rate === rate.baseRate;
-      }
-      for (const option of tile.qty?.options ?? []) {
-        option.textContent = option.textContent!.replace(/\([^)]*\)$/, `(${formatShells(orderShells(tile.valueCents, Number(option.value), rate.rate))})`);
-      }
-      refreshTile(tile);
+    showPrices();
+  }
+
+  function prizeTile(prize: Prize): { li: HTMLElement; tile: Tile } {
+    const tile: Tile = { prize, price: null, regular: null, qty: null, button: null, blocked: "" };
+    const left = remaining(prize);
+    const children: Node[] = [
+      h("div", { class: "pic" }, h("img", { src: prize.image, alt: "", loading: "lazy", decoding: "async" })),
+      h("h3", {}, prize.name),
+    ];
+    if (prize.available) {
+      tile.regular = h("s", { hidden: "" });
+      tile.price = h("span", {});
+      children.push(h("p", { class: "cost" }, tile.regular, tile.price));
+    } else {
+      children.push(h("p", { class: "cost unavailable" }, "Not available in your region"));
     }
+    children.push(h("p", { class: "desc" }, prize.description));
+    if (prize.personLimit !== null) {
+      children.push(h("p", { class: "limit" }, prize.ordered ? `Limit ${prize.personLimit} per person, you've ordered ${prize.ordered}` : `Limit ${prize.personLimit} per person`));
+    }
+    if (prize.available) {
+      const buy = h("div", { class: "buy" });
+      if (left > 1) {
+        tile.qty = h("select", { "aria-label": `How much ${prize.name}`, "data-qty": "" });
+        for (let q = 1; q <= left; q++) tile.qty.append(h("option", { value: String(q) }, `${quantityLabel(prize, q)} ()`));
+        buy.append(tile.qty);
+      }
+      tile.button = h("button", { class: "btn", type: "button" }, left ? "Order" : "Limit reached");
+      tile.blocked = !left ? "You've ordered the most you can" : prize.physical && !region ? "Log in again to share your address first" : "";
+      buy.append(tile.button);
+      children.push(buy);
+    }
+    return { li: h("li", { class: "prize", id: `prize-${prize.slug}` }, ...children), tile };
+  }
+
+  function renderPrizes() {
+    const built = prizes.size ? [...prizes.values()].map(prizeTile) : [];
+    tiles = built.map((b) => b.tile);
+    grid.replaceChildren(...built.map((b) => b.li));
+    for (const tile of tiles) wire(tile);
+    showPrices();
+  }
+
+  function renderRegion(regions: RegionInfo[]) {
+    const label = regions.find((r) => r.code === region)?.label;
+    regionNotice.textContent = label
+      ? `Prices and availability shown for ${label}, based on your Hack Club address.`
+      : "tty doesn't know your country yet, so you're seeing standard prices and can't order physical prizes. Log in again to share your address.";
+    regionNotice.hidden = false;
   }
 
   function orderLabel(order: Order) {
@@ -977,7 +1131,32 @@ async function shopPage() {
       );
       end.append(cancel);
     }
-    return h("li", { class: "order" }, h("span", { class: "what" }, orderLabel(order)), h("span", { class: "when" }, date(order.createdAt)), end);
+    const reason = order.statusNote?.trim();
+    return h(
+      "li",
+      { class: "order" },
+      h("span", { class: "what" }, orderLabel(order)),
+      h("span", { class: "when" }, date(order.createdAt)),
+      end,
+      order.fulfilmentNote && h("div", { class: "order-note" }, h("p", { class: "review-label" }, "Note from Hack Club"), h("p", {}, order.fulfilmentNote)),
+      reason && (order.status === "rejected" || order.status === "cancelled") && h("div", { class: "order-note" }, h("p", { class: "review-label" }, "Reason"), h("p", {}, reason)),
+    );
+  }
+
+  function renderAdjustments(list: Adjustment[]) {
+    const section = $("[data-adjustments-section]");
+    $("[data-adjustment-list]").replaceChildren(
+      ...list.map((a) =>
+        h(
+          "li",
+          { class: "order adjustment" },
+          h("span", { class: "reason" }, a.reason),
+          h("span", { class: "when" }, date(a.createdAt)),
+          h("span", { class: "hours" }, `${a.amount > 0 ? "+" : "−"}${formatShells(Math.abs(a.amount))}`),
+        ),
+      ),
+    );
+    section.hidden = list.length === 0;
   }
 
   function renderOrders() {
@@ -990,9 +1169,13 @@ async function shopPage() {
     const shop = await api<Shop>("/api/shop");
     prizes = new Map(shop.prizes.map((prize) => [prize.slug, prize]));
     orders = shop.orders;
+    region = shop.region;
+    renderRegion(shop.regions);
+    renderPrizes();
     if (shop.rate) applyRate(shop.rate);
     setBalance(shop.balance);
     renderOrders();
+    renderAdjustments(shop.adjustments ?? []);
     zeroNotice.hidden = shop.balance.approved > 0 || shop.balance.available > 0;
   }
 
@@ -1008,17 +1191,18 @@ async function shopPage() {
   await load();
   whenPromoEnds(rate, () => void load().catch(() => {}));
 
-  for (const tile of tiles) {
+  function wire(tile: Tile) {
     const orderButton = tile.button;
-    if (!orderButton) continue;
+    if (!orderButton) return;
     const disarm = confirmable(
       orderButton,
       () => `Confirm ${formatShells(cost(tile))}`,
       () =>
         resyncOnConflict(async () => {
-          const result = await api<OrderResult>("/api/orders", "POST", { prize: tile.slug, quantity: quantity(tile), quoted: cost(tile) });
+          const result = await api<OrderResult>("/api/orders", "POST", { prize: tile.prize.slug, quantity: quantity(tile), quoted: cost(tile) });
           settle(result);
           flash("ok", `Ordered ${orderLabel(result.order)}. It stays pending until Hack Club sends it.`);
+          await load().catch(() => {});
         }),
       () => refreshTile(tile),
     );
@@ -1028,6 +1212,8 @@ async function shopPage() {
     });
   }
 
+  await load();
+  whenPromoEnds(rate, () => void load().catch(() => {}));
 }
 
 const pages: Record<string, () => Promise<void>> = { me: mePage, projects: projectsPage, refer: referPage, shop: shopPage };

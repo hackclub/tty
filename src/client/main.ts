@@ -119,6 +119,18 @@ async function boot() {
     shell.register(
       lazyCommand("guide", [["hc guide [name]", "open the guides in your browser"]], async () => (await import("../lib/features/guide")).guideCommand),
     );
+    shell.register(
+      lazyCommand("balance", [["hc balance", "your shells: approved, spent, available"]], async () => (await import("../lib/features/balance")).balanceCommand),
+    );
+    shell.register(
+      lazyCommand("projects", [["hc projects [n]", "your projects and reviewer notes"]], async () => (await import("../lib/features/projects")).projectsCommand),
+    );
+    shell.register(
+      lazyCommand("orders", [["hc orders", "your shop orders and their status"]], async () => (await import("../lib/features/orders")).ordersCommand),
+    );
+    shell.register(
+      lazyCommand("refer", [["hc refer", "your referral link and counts"]], async () => (await import("../lib/features/refer")).referCommand),
+    );
     for (const tui of TUIS) {
       shell.register(
         lazyCommand(tui.name, [[tui.name, tui.summary]], async () => (await import("../lib/tui-runner")).wasmTuiCommand(tui)),

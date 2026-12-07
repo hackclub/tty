@@ -65,5 +65,10 @@ CREATE TABLE IF NOT EXISTS project_reviews (
   CHECK (decision NOT IN ('changes', 'rejected') OR note_to_maker <> ''),
   CHECK (decision NOT IN ('returned', 'reverted') OR internal_note <> '')
 );
+ALTER TABLE project_reviews
+  ADD COLUMN IF NOT EXISTS cycle integer NOT NULL DEFAULT 1,
+  ADD COLUMN IF NOT EXISTS previous_hours numeric(8, 2),
+  ADD COLUMN IF NOT EXISTS update_note text NOT NULL DEFAULT '';
+UPDATE projects SET tracked_baseline = tracked_hours WHERE tracked_baseline = 0 AND status = 'approved' AND tracked_hours > 0;
 CREATE INDEX IF NOT EXISTS project_reviews_project ON project_reviews (project_id, created_at DESC);
 `;

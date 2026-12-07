@@ -22,6 +22,8 @@ const STATUS_TONE: Record<string, string> = {
   sent: "bg-ok",
   sending: "bg-warn",
   dry_run: "bg-faint",
+  active: "bg-ok",
+  archived: "bg-faint",
 }
 
 const STATUS_LABEL: Record<string, string> = {
@@ -37,6 +39,8 @@ const STATUS_LABEL: Record<string, string> = {
   sent: "Sent",
   sending: "Sending",
   dry_run: "Dry run",
+  active: "Active",
+  archived: "Archived",
 }
 
 export function StatusBadge({ status, stage, className }: { status: string; stage?: string | null; className?: string }) {

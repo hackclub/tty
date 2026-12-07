@@ -10,13 +10,16 @@ import { buildClient } from "./scripts/client-build.mjs";
 import { authPage, authPageHeaders } from "./server/auth-page.mjs";
 import { baseUrl, clientIp, createRateLimiter, html, json, origin, parseCookies, sameOrigin, send, serializeCookie, withSecurityHeaders } from "./server/http.mjs";
 import { HCA, SCOPES, STATE_COOKIE, exchangeCode, hcaConfig, redirectUri, slackDisplayName, userInfo } from "./server/hca.mjs";
-import { clearSession, getSession, isBanned, isLocalRequest, setSession } from "./server/session.mjs";
+import { clearSession, getSession, isBannedNow, isLocalRequest, setSession } from "./server/session.mjs";
 import { inviteToChannel, isSlackId, slackConfig } from "./server/slack-invite.mjs";
 import { rsvpStore } from "./server/rsvp-store.mjs";
 import { appStore, REFERRAL_CODE } from "./server/app-store.mjs";
 import { MOVED_PAGES, appRoutes, isAccountPage } from "./server/app-api.mjs";
 import { adminPage, adminRoutes, isAdminPage } from "./server/admin-api.mjs";
+import { mcpRoutes } from "./server/mcp/routes.mjs";
+import { galleryRoutes } from "./server/gallery.mjs";
 import { refreshIdentity } from "./server/identity-store.mjs";
+import { refreshBans } from "./server/bans.mjs";
 import { startUnifiedWorker } from "./server/unified.mjs";
 import { checkHackatimeStartDate } from "./server/hackatime.mjs";
 import { assertSecureForProduction, report as envReport, summary as envSummary } from "./server/env-check.mjs";
@@ -274,7 +277,7 @@ async function callback(req, res, url) {
     }
 
     if (!isSlackId(info.slack_id)) return fail("no Slack account linked", "the Slack account on your Hack Club Auth profile isn't valid.");
-    if (isBanned(info.slack_id)) return fail("this account can't sign in", "contact the organizers if you think this is a mistake.", 403);
+    if (await isBannedNow(info.slack_id)) return fail("this account can't sign in", "contact the organizers if you think this is a mistake.", 403);
 
     const raw = (await slackDisplayName(info.slack_id)) ?? info.nickname ?? info.name ?? info.slack_id;
     const name = sanitize(raw).slice(0, MAX_NAME) || info.slack_id;
@@ -337,7 +340,9 @@ const routes = {
   "/api/auth/me": (req, res) => (req.method === "GET" ? me(req, res) : json(res, 405, { error: "method not allowed" })),
   "/api/auth/logout": (req, res) => (req.method === "POST" ? logout(req, res) : json(res, 405, { error: "method not allowed" })),
   ...appRoutes,
+  ...galleryRoutes,
   ...adminRoutes,
+  ...mcpRoutes,
 };
 
 if (dev) {
@@ -437,4 +442,5 @@ if (dev) {
 }
 
 startUnifiedWorker();
+void refreshBans();
 server.listen(port, host, () => console.log(`> ready on http://localhost:${port} (${dev ? "dev" : "production"}, listening on ${host ?? "all interfaces"})`));

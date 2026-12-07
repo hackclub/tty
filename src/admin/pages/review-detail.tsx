@@ -623,7 +623,7 @@ export function ReviewDetailPage({ id }: { id: string }) {
   const liveHackatime = evidence.data?.evidence.hackatime
   React.useEffect(() => {
     if (!data || data.project.id !== id) return
-    const found = hackatimeDefaults(liveHackatime, data.config.eventStart)
+    const found = hackatimeDefaults(liveHackatime, data.config.eventStart, data.project.isUpdate ? data.project.trackedBaseline : 0)
     if (!found) return
     const last = autofilled.current
     setForm((f) => ({
@@ -861,6 +861,16 @@ export function ReviewDetailPage({ id }: { id: string }) {
               update of #{data.updateOf.id}
             </Badge>
           ) : null}
+          {project.isUpdate ? (
+            <Badge variant="outline" className="h-6 border-info/40 bg-info/10 text-warn">
+              Update, {project.baselineHours}h already approved
+            </Badge>
+          ) : null}
+          {project.userBanned ? (
+            <Badge variant="outline" className="h-6 border-bad/40 bg-bad/10 text-bad">
+              Maker is banned
+            </Badge>
+          ) : null}
         </div>
         <p className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm text-muted-foreground">
           <span>
@@ -925,6 +935,15 @@ export function ReviewDetailPage({ id }: { id: string }) {
               </Button>
             }
           >
+            {project.isUpdate && project.updateNote ? (
+              <div className="mb-4 rounded-lg border border-info/40 bg-info/10 px-3 py-2 text-sm">
+                <p className="font-medium">What changed, from the maker</p>
+                <p className="mt-1 whitespace-pre-line text-pretty">{project.updateNote}</p>
+                <p className="mt-2 text-xs text-muted-foreground">
+                  Approved for {project.baselineHours}h earlier. Enter only the hours tracked since then.
+                </p>
+              </div>
+            ) : null}
             {project.description ? (
               <p className="mb-4 text-sm whitespace-pre-line text-pretty">{project.description}</p>
             ) : (

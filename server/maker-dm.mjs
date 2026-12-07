@@ -45,16 +45,31 @@ export async function sendMakerDm(slackId, text) {
 
 export const NOTIFY = new Set(["t1:changes", "t1:rejected", "t2:approved", "t2:changes", "t2:rejected"]);
 
-export function reviewMessage({ decision, project, approvedHours, note, appUrl }) {
+export function reviewMessage({ decision, project, approvedHours, note, appUrl, isUpdate = false }) {
   const name = `"${escape(project)}"`;
   const link = `${appUrl.replace(/\/+$/, "")}/me/projects`;
+  const what = isUpdate ? "update to your tty project" : "tty project";
   const lines =
     decision === "approved"
-      ? [`Your tty project ${name} was approved for ${approvedHours} hours. They're added to your balance.`]
+      ? [isUpdate ? `Your update to your tty project ${name} was approved for ${approvedHours} more hours. They're added to your balance.` : `Your tty project ${name} was approved for ${approvedHours} hours. They're added to your balance.`]
       : decision === "changes"
-        ? [`A reviewer asked for changes to your tty project ${name} before it can be approved.`]
-        : [`Your tty project ${name} was rejected. Rejected projects can't be shipped again.`];
+        ? [`A reviewer asked for changes to your ${what} ${name} before it can be approved.`]
+        : [isUpdate ? `Your update to your tty project ${name} was rejected. The project stays approved with the hours it already earned.` : `Your tty project ${name} was rejected. Rejected projects can't be shipped again.`];
   if (note) lines.push("", "Note from the reviewer:", quote(note));
   lines.push("", decision === "changes" ? `Update it and ship it again: ${link}` : `Your projects: ${link}`);
+  return lines.join("\n");
+}
+
+export function orderMessage({ action, order, note, hasFulfilmentNote, appUrl }) {
+  const name = `"${escape(order.prizeName)}"${order.quantity > 1 ? ` x${order.quantity}` : ""}`;
+  const link = `${appUrl.replace(/\/+$/, "")}/me/shop`;
+  const lines =
+    action === "fulfil"
+      ? [`Your tty order #${order.id} for ${name} was fulfilled.`, ...(hasFulfilmentNote ? ["", `The details for it (a code, key or tracking number) are on your shop page: ${link}`] : [])]
+      : action === "reject"
+        ? [`Your tty order #${order.id} for ${name} was rejected. The shells are back in your balance.`]
+        : [`Your tty order #${order.id} for ${name} was cancelled by a reviewer. The shells are back in your balance.`];
+  if (note && action !== "fulfil") lines.push("", "Reason:", quote(note));
+  if (action !== "fulfil" || !hasFulfilmentNote) lines.push("", `Your orders: ${link}`);
   return lines.join("\n");
 }

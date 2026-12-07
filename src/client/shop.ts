@@ -1,7 +1,50 @@
 import { pixelate } from "../lib/ansi-image";
 import { loadMe, setUpSite } from "./site";
 import { formatShells, perLabel, shellsFor } from "../lib/shells.mjs";
-import { dollars, loadRate, promoText, whenPromoEnds, type RateInfo } from "../lib/shop-rate";
+import { dollars, promoText, whenPromoEnds, type RateInfo } from "../lib/shop-rate";
+
+type ShopPrize = {
+  slug: string;
+  name: string;
+  description: string;
+  image: string;
+  url: string | null;
+  category: string;
+  per: string | null;
+  available: boolean;
+  valueCents: number | null;
+  regularLabel: string | null;
+};
+type Catalog = { region: string; prizes: ShopPrize[]; rate: RateInfo };
+
+const esc = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+const lower = (text: string) => text.toLowerCase().replace(/hack club/g, "Hack Club");
+const domain = (url: string) => new URL(url).hostname.replace(/^www\./, "");
+const SECTIONS = [(p: ShopPrize) => p.category !== "game", (p: ShopPrize) => p.category === "game"];
+
+const priceTag = (p: ShopPrize, cls = "") =>
+  p.available
+    ? `<s data-regular hidden></s><span data-price data-value-cents="${p.valueCents}" data-per="${esc(p.per ?? "")}">${esc(p.regularLabel ?? "")}</span>`
+    : `<span class="na${cls}">not available in your region</span>`;
+
+function tileHtml(p: ShopPrize, index: number) {
+  return `<li style="--i:${index % 16}"><button type="button" class="tile" data-prize="${esc(p.slug)}">
+<span class="pic"><img src="${esc(p.image)}" alt="" data-px="56" decoding="async"></span>
+<h3>${esc(lower(p.name))}</h3>
+<span class="cost">${priceTag(p)}</span>
+</button></li>`;
+}
+
+function detailHtml(p: ShopPrize) {
+  const link = p.url ? `<p class="link reveal" style="--d:.08s">check it out on <a href="${esc(p.url)}" target="_blank" rel="noopener noreferrer">${esc(domain(p.url))}</a></p>` : "";
+  return `<article class="detail" id="prize-${esc(p.slug)}" aria-labelledby="prize-${esc(p.slug)}-name" hidden>
+<div class="art"><img src="${esc(p.image)}" alt="${esc(p.name)}" loading="lazy" decoding="async"></div>
+<h2 id="prize-${esc(p.slug)}-name">${esc(lower(p.name))}</h2>
+${link}
+<p class="desc reveal" style="--d:.14s">${esc(lower(p.description))}</p>
+<p class="meta reveal" style="--d:.2s"><b>${priceTag(p)}</b></p>
+</article>`;
+}
 
 const DISSOLVE = [32, 18, 10];
 const SHARPEN = [14, 20, 28, 40, 56, 80, 112, 150, 190];
@@ -9,6 +52,8 @@ const STEP_MS = 55;
 
 const grid = document.querySelector<HTMLElement>(".grid");
 const stage = document.querySelector<HTMLElement>(".stage");
+const details = document.querySelector<HTMLElement>("[data-details]");
+const regionSelect = document.querySelector<HTMLSelectElement>("select[data-region]");
 const back = document.querySelector<HTMLButtonElement>(".back");
 const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -134,25 +179,37 @@ function close() {
   }
 }
 
-for (const img of document.querySelectorAll<HTMLImageElement>("img[data-px]")) {
-  if (!img.getAttribute("src")) continue;
-  pixelate(original(img), Number(img.dataset.px))
-    .then((url) => {
-      img.dataset.pixel = url;
-      img.src = url;
-    })
-    .catch(() => {})
-    .finally(() => img.classList.add("px-done"));
+function pixelateTiles() {
+  for (const img of document.querySelectorAll<HTMLImageElement>("img[data-px]:not([data-started])")) {
+    img.dataset.started = "1";
+    if (!img.getAttribute("src")) continue;
+    pixelate(original(img), Number(img.dataset.px))
+      .then((url) => {
+        img.dataset.pixel = url;
+        img.src = url;
+      })
+      .catch(() => {})
+      .finally(() => img.classList.add("px-done"));
+  }
 }
 
-for (const tile of document.querySelectorAll<HTMLButtonElement>(".tile[data-prize]")) {
-  tile.addEventListener("click", () => {
-    if (opened || busy) return;
-    const n = tile.dataset.prize!;
-    history.pushState({ prize: n }, "", `#${n}`);
-    void show(n, true);
-  });
+function render(prizes: ShopPrize[]) {
+  if (!grid || !details) return;
+  const sections = SECTIONS.map((match) => prizes.filter(match))
+    .filter((list) => list.length)
+    .map((list) => `<section class="section"><ul class="tiles">${list.map((p) => tileHtml(p, prizes.indexOf(p))).join("\n")}</ul></section>`);
+  grid.innerHTML = sections.join("\n") || '<p class="loading">no prizes right now</p>';
+  details.innerHTML = prizes.map(detailHtml).join("\n");
+  pixelateTiles();
 }
+
+grid?.addEventListener("click", (event) => {
+  const tile = (event.target as Element).closest<HTMLButtonElement>(".tile[data-prize]");
+  if (!tile || opened || busy) return;
+  const n = tile.dataset.prize!;
+  history.pushState({ prize: n }, "", `#${n}`);
+  void show(n, true);
+});
 
 back?.addEventListener("click", close);
 stage?.addEventListener("click", (event) => {
@@ -166,9 +223,6 @@ addEventListener("popstate", () => {
   if (opened) void hide();
   else if (n) void show(n, true);
 });
-
-const initial = location.hash.slice(1);
-if (initial) void show(initial, false);
 
 setUpSite();
 
@@ -200,11 +254,34 @@ function applyRate(rate: RateInfo) {
   }
 }
 
-async function refreshRate() {
-  const rate = await loadRate();
-  if (!rate) return;
-  applyRate(rate);
-  whenPromoEnds(rate, () => void refreshRate());
+let loaded = 0;
+
+async function load(region: string) {
+  const id = ++loaded;
+  const res = await fetch(`/api/shop/catalog?region=${encodeURIComponent(region)}`).catch(() => null);
+  if (id !== loaded) return;
+  if (!res?.ok) {
+    if (grid && !grid.querySelector(".tile")) grid.innerHTML = '<p class="loading">couldn\'t load the prizes, try again later</p>';
+    return;
+  }
+  const catalog = (await res.json()) as Catalog;
+  render(catalog.prizes);
+  applyRate(catalog.rate);
+  whenPromoEnds(catalog.rate, () => void load(region));
+  const hash = location.hash.slice(1);
+  if (hash && !opened) void show(hash, false);
 }
 
-void refreshRate();
+async function homeRegion() {
+  const { user } = await loadMe();
+  if (!user) return "us";
+  const shop = await fetch("/api/shop", { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  return typeof shop?.region === "string" ? shop.region : "us";
+}
+
+regionSelect?.addEventListener("change", () => void load(regionSelect.value));
+
+void homeRegion().then((region) => {
+  if (regionSelect && [...regionSelect.options].some((o) => o.value === region)) regionSelect.value = region;
+  return load(regionSelect?.value ?? region);
+});

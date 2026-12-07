@@ -207,6 +207,8 @@ export function ReviewQueuePage() {
                       #{row.id}
                       {!inQueue ? <StatusBadge status={row.status} stage={row.reviewStage} className="h-5 border-0 bg-transparent px-0 text-xs" /> : null}
                       {row.updateOf ? <span className="text-info">update of #{row.updateOf}</span> : null}
+                      {row.isUpdate ? <span className="text-info">update, {row.baselineHours}h before</span> : null}
+                      {row.userBanned ? <span className="text-bad">banned maker</span> : null}
                       {row.dmFailed ? <span className="text-bad">DM failed</span> : null}
                       <span className="md:hidden">{displayName(row.user)}</span>
                     </span>

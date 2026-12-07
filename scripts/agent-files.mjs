@@ -24,13 +24,16 @@ function costText(prize) {
   return `${prize.label}${regular}${worth}`;
 }
 
-export function shopCatalogJson({ origin, catalog, rate = BASE }) {
+export function shopCatalogJson({ origin, catalog, rate = BASE, region = "us" }) {
   return {
     name: NAME,
     description: `${summary(rate)} ${ORDERING}`,
     url: `${origin}/shop/public`,
     orderUrl: `${origin}/me/shop`,
     rateUrl: `${origin}/api/shop/rate`,
+    catalogUrl: `${origin}/api/shop/catalog`,
+    region,
+    regionNote: "Prices and availability depend on the maker's region (us, ca, gb, eu, in, au, other). Pass ?region= to see another.",
     currency: {
       name: "shell",
       earned: "1 shell per approved Hackatime hour",
@@ -44,7 +47,10 @@ export function shopCatalogJson({ origin, catalog, rate = BASE }) {
       category: prize.category,
       description: prize.description,
       image: absolute(origin, prize.image),
-      valueUsd: prize.valueCents / 100,
+      available: prize.available,
+      physical: prize.physical,
+      perPersonLimit: prize.personLimit,
+      valueUsd: prize.valueCents === null ? null : prize.valueCents / 100,
       per: prize.per,
       shells: prize.shells,
       regularShells: prize.regularShells,
@@ -55,49 +61,9 @@ export function shopCatalogJson({ origin, catalog, rate = BASE }) {
   };
 }
 
-export function shopJsonLd({ origin, catalog }) {
-  return {
-    "@context": "https://schema.org",
-    "@type": "ItemList",
-    name: NAME,
-    description: summary(BASE),
-    url: `${origin}/shop/public`,
-    numberOfItems: catalog.length,
-    itemListElement: catalog.map((prize, index) => ({
-      "@type": "ListItem",
-      position: index + 1,
-      item: {
-        "@type": "Product",
-        productID: prize.slug,
-        name: prize.name,
-        description: prize.description,
-        category: prize.category,
-        image: absolute(origin, prize.image),
-        ...(prize.url && { url: prize.url }),
-        additionalProperty: [
-          {
-            "@type": "PropertyValue",
-            name: "prize value",
-            value: prize.valueCents / 100,
-            unitCode: "USD",
-            unitText: prize.per ? `USD per ${prize.per}` : "USD",
-          },
-          {
-            "@type": "PropertyValue",
-            name: "regular cost in shells",
-            value: prize.regularShells,
-            unitText: prize.per ? `shells per ${prize.per}` : "shells",
-            description: `${prize.regularLabel}. 1 shell is earned per approved Hackatime hour; promos can lower the cost, see /api/shop/rate.`,
-          },
-        ],
-      },
-    })),
-  };
-}
-
 export function llmsTxt({ origin, catalog, guides, rate = BASE }) {
   const guideLinks = guides.map((g) => `- [${linkText(g.title)}](${origin}${g.url}): ${g.description}`);
-  const prizes = catalog.map((prize) => {
+  const prizes = catalog.filter((prize) => prize.available).map((prize) => {
     const name = prize.url ? `[${linkText(prize.name)}](${prize.url})` : prize.name;
     return `- ${name}: ${costText(prize)}, ${prize.category}. ${prize.description}`;
   });
@@ -111,6 +77,9 @@ ${ORDERING} Orders, projects and referrals live behind the login at ${origin}/me
 
 - [tty](${origin}/): the landing page, what tty is and how to log in
 - [Terminal](${origin}/terminal): the site as a web terminal running Ghostty's VT engine; type \`help\` for commands
+- [Gallery](${origin}/gallery): approved projects shipped by makers, also as JSON at ${origin}/api/gallery
+- [Rules](${origin}/rules): who can take part, what counts as shipped, AI use, review, shells and referrals
+- [Privacy](${origin}/privacy): what tty collects from Hack Club Auth, why, who can see it and how to ask for deletion
 
 ## Guides
 
@@ -120,7 +89,7 @@ ${guideLinks.join("\n")}
 ## Shop
 
 - [Prize shop](${origin}/shop/public): every prize and its cost in shells, no login needed
-- [Prize catalog JSON](${origin}/shop/public.json): the same catalog as JSON, with absolute image URLs
+- [Prize catalog JSON](${origin}/shop/public.json): the same catalog as JSON, with absolute image URLs. Prices below are for the US; add \`?region=\` (us, ca, gb, eu, in, au, other) for another region
 
 ## Prizes
 
@@ -137,7 +106,7 @@ Sitemap: ${origin}/sitemap.xml
 }
 
 export function sitemapXml({ origin, guides }) {
-  const paths = ["/", "/terminal", "/guides/", ...guides.map((g) => g.url), "/shop/public"];
+  const paths = ["/", "/terminal", "/gallery", "/rules", "/privacy", "/guides/", ...guides.map((g) => g.url), "/shop/public"];
   return `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
 ${paths.map((p) => `<url><loc>${escapeXml(absolute(origin, p))}</loc></url>`).join("\n")}

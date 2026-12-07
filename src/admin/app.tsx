@@ -12,11 +12,13 @@ import { Link, RouterProvider, useLocation } from "@/admin/lib/router"
 import { ActivityPage } from "@/admin/pages/activity"
 import { AnalyticsPage } from "@/admin/pages/analytics"
 import { OrderPage } from "@/admin/pages/order"
+import { PrizesPage } from "@/admin/pages/prizes"
 import { ShopSettingsPage } from "@/admin/pages/shop-settings"
 import { SignupsPage } from "@/admin/pages/signups"
 import { SystemPage } from "@/admin/pages/system"
 import { TeamPage } from "@/admin/pages/team"
 import { UnifiedPage } from "@/admin/pages/unified"
+import { McpPage } from "@/admin/pages/mcp"
 import { OrdersPage } from "@/admin/pages/orders"
 import { OverviewPage } from "@/admin/pages/overview"
 import { ProjectsPage } from "@/admin/pages/projects"
@@ -53,8 +55,10 @@ const NAV: { label: string | null; items: NavItem[] }[] = [
     label: "Operations",
     items: [
       { to: "/unified", label: "Unified", badge: null },
+      { to: "/prizes", label: "Prizes", badge: null },
       { to: "/shop-settings", label: "Shop settings", badge: null },
       { to: "/team", label: "Team", badge: null },
+      { to: "/mcp", label: "MCP", badge: null },
       { to: "/activity", label: "Activity", badge: null },
       { to: "/system", label: "System", badge: null },
     ],
@@ -85,9 +89,11 @@ function route(path: string, role: Role | null): { title: string; page: React.Re
   if (head === "referrals") return { title: "Referrals", page: <ReferralsPage /> }
   if (head === "analytics") return { title: "Analytics", page: <AnalyticsPage /> }
   if (head === "unified") return { title: "Unified", page: <UnifiedPage /> }
+  if (head === "prizes") return { title: "Prizes", page: <PrizesPage /> }
   if (head === "shop-settings") return { title: "Shop settings", page: <ShopSettingsPage /> }
   if (head === "system") return { title: "System", page: <SystemPage /> }
   if (head === "team") return { title: "Team", page: <TeamPage /> }
+  if (head === "mcp") return { title: "MCP", page: <McpPage /> }
   if (head === "activity") return { title: "Activity", page: <ActivityPage /> }
   return { title: "Not found", page: <Empty title="There's no admin page here" /> }
 }

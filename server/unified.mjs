@@ -49,6 +49,8 @@ export const REVIEW_COLUMNS = {
   duplicateJustification: ["duplicate_justification"],
   ageJustification: ["age_justification"],
   additionalJustification: ["additional_justification"],
+  previousHours: ["previous_hours"],
+  updateNote: ["update_note"],
 };
 
 const MAX_ATTEMPTS = 6;
@@ -260,6 +262,7 @@ export async function loadFinalReview(db, projectId) {
     ...review,
     approvedHours: toNumber(review.approvedHours),
     trackedHours: toNumber(review.trackedHours),
+    previousHours: toNumber(review.previousHours),
     reviewedAt: row.created_at instanceof Date ? row.created_at : new Date(),
   };
 }
@@ -278,9 +281,15 @@ export function aiDeclaration(project) {
   return details;
 }
 
+export function updateStatement(input) {
+  if (input.previousHours === null || input.previousHours === undefined) return "";
+  const earlier = input.previousRecordId ? ` (the earlier Unified record is ${input.previousRecordId})` : "";
+  return `This is an update to a project previously submitted to the same program${earlier}. It was previously approved for ${formatHours(input.previousHours)} hours. The submitter has since: ${clean(input.updateNote)} Approving ${formatHours(input.approvedHours)} hours for the update only, tracked after the previous approval.`;
+}
+
 export function additionalJustification(input) {
   const approved = `${formatHours(input.approvedHours)} hours approved.`;
-  const sections = [`Hours: ${input.trackedHours === null ? approved : `Hackatime tracked ${formatHours(input.trackedHours)} hours; ${approved}`}`];
+  const sections = [updateStatement(input), `Hours: ${input.trackedHours === null ? approved : `Hackatime tracked ${formatHours(input.trackedHours)} hours; ${approved}`}`];
   if (input.aiDeclaration) sections.push(`AI usage (declared by the maker): ${input.aiDeclaration}`);
   if (input.justification) sections.push(`Hours reasoning: ${input.justification}`);
   if (input.additionalJustification) sections.push(input.additionalJustification);
@@ -291,7 +300,7 @@ export function additionalJustification(input) {
   return body.join("\n\n");
 }
 
-export function buildUnifiedFields({ project, review, identity, hackatimeRanges: ranges, hackatimeUserId: fetchedHackatimeId = "", duplicateOf = [], recordKey, now = new Date() }) {
+export function buildUnifiedFields({ project, review, identity, hackatimeRanges: ranges, hackatimeUserId: fetchedHackatimeId = "", duplicateOf = [], previousRecordId = null, recordKey, now = new Date() }) {
   const errors = [];
   if (!RECORD_KEY.test(String(recordKey ?? ""))) errors.push("the push has no record key; retry it");
   for (const problem of [publicUrlProblem(project.code_url, "code URL"), publicUrlProblem(project.demo_url, "playable URL"), screenshotUrlProblem(project.screenshot_url)]) {
@@ -318,6 +327,7 @@ export function buildUnifiedFields({ project, review, identity, hackatimeRanges:
   }
   const approvedHours = review.approvedHours === null ? null : unifiedHours(review.approvedHours);
   if (approvedHours === null || approvedHours <= 0) errors.push("the final review has no approved hours of at least 0.1");
+  if (review.previousHours !== null && review.previousHours !== undefined && !clean(review.updateNote)) errors.push("this is an update but the maker's note about what changed is missing");
   const technicalNotes = clean(review.technicalNotes);
   if (!technicalNotes) errors.push("the final review has no technical notes (Specific Technical Features is required)");
   else if (technicalNotes.toLowerCase() === clean(project.description).toLowerCase()) errors.push("the technical notes repeat the description; they must name specific technical features");
@@ -368,6 +378,9 @@ export function buildUnifiedFields({ project, review, identity, hackatimeRanges:
       justification: clean(review.justification),
       additionalJustification: clean(review.additionalJustification),
       reviewedAt: review.reviewedAt,
+      previousHours: review.previousHours,
+      updateNote: review.updateNote,
+      previousRecordId,
     }),
     ...(age > 18 && { [UNIFIED_FIELDS.ageJustification]: ageJustification }),
     ...(duplicateJustification && { [UNIFIED_FIELDS.duplicateJustification]: duplicateJustification }),
@@ -425,7 +438,8 @@ export async function preparePush(projectId, { recordKey, now = new Date() } = {
     }
   }
   const duplicateOf = await earlierApprovals(db, project);
-  const built = buildUnifiedFields({ project, review, identity, hackatimeRanges: ranges, hackatimeUserId, duplicateOf, recordKey, now });
+  const previousRecordId = review?.previousHours !== null && review?.previousHours !== undefined ? await unifiedStore.previousRecordId(String(projectId)) : null;
+  const built = buildUnifiedFields({ project, review, identity, hackatimeRanges: ranges, hackatimeUserId, duplicateOf, previousRecordId, recordKey, now });
   if (built.errors.length) throw new PushError(scrub(`not ready for Unified: ${built.errors.join("; ")}`, identity));
   const screenshot = await probeScreenshot(project.screenshot_url);
   if (screenshot) throw new PushError(`not ready for Unified: ${screenshot}`);
@@ -568,9 +582,9 @@ export function stopUnifiedWorker() {
   return running ?? Promise.resolve();
 }
 
-export async function enqueueUnifiedPush(projectId, { client = null } = {}) {
+export async function enqueueUnifiedPush(projectId, { client = null, update = false } = {}) {
   try {
-    const row = await unifiedStore.enqueue(String(projectId), waitingReason(), client);
+    const row = await unifiedStore.enqueue(String(projectId), waitingReason(), client, { update });
     if (!client) void kickUnifiedWorker();
     return row;
   } catch (err) {

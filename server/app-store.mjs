@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { formatShells } from "../src/lib/shells.mjs";
+import { openFulfilment } from "./sealed.mjs";
 import { rsvpStore } from "./rsvp-store.mjs";
 
 const SCHEMA = `
@@ -20,6 +21,7 @@ CREATE INDEX IF NOT EXISTS projects_slack_id ON projects (slack_id);
 ALTER TABLE projects ADD COLUMN IF NOT EXISTS used_ai boolean;
 ALTER TABLE projects ADD COLUMN IF NOT EXISTS ai_usage text NOT NULL DEFAULT '';
 ALTER TABLE projects ADD COLUMN IF NOT EXISTS screenshot_url text NOT NULL DEFAULT '';
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS show_in_gallery boolean NOT NULL DEFAULT true;
 CREATE TABLE IF NOT EXISTS orders (
   id bigserial PRIMARY KEY,
   slack_id text NOT NULL,
@@ -33,6 +35,7 @@ CREATE TABLE IF NOT EXISTS orders (
 CREATE INDEX IF NOT EXISTS orders_slack_id ON orders (slack_id);
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS rate numeric(8, 2);
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS value_cents integer;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS region text;
 CREATE TABLE IF NOT EXISTS referral_codes (
   code text PRIMARY KEY,
   slack_id text NOT NULL UNIQUE
@@ -43,6 +46,54 @@ CREATE TABLE IF NOT EXISTS referrals (
   at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS referrals_referrer ON referrals (referrer_slack_id);
+ALTER TABLE projects
+  ADD COLUMN IF NOT EXISTS is_update boolean NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS baseline_hours numeric(8, 2) NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS tracked_baseline numeric(8, 2) NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS cycle integer NOT NULL DEFAULT 1,
+  ADD COLUMN IF NOT EXISTS update_note text NOT NULL DEFAULT '';
+ALTER TABLE orders
+  ADD COLUMN IF NOT EXISTS fulfilment_sealed text,
+  ADD COLUMN IF NOT EXISTS status_note text NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS dm_status text,
+  ADD COLUMN IF NOT EXISTS dm_detail text NOT NULL DEFAULT '';
+CREATE TABLE IF NOT EXISTS shell_adjustments (
+  id bigserial PRIMARY KEY,
+  slack_id text NOT NULL,
+  amount numeric(8, 2) NOT NULL CHECK (amount <> 0),
+  reason text NOT NULL CHECK (reason <> ''),
+  kind text NOT NULL DEFAULT 'manual' CHECK (kind IN ('manual', 'referral_reward', 'correction')),
+  created_by text NOT NULL,
+  ref text,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS shell_adjustments_user ON shell_adjustments (slack_id, created_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS shell_adjustments_ref ON shell_adjustments (kind, ref) WHERE ref IS NOT NULL;
+CREATE TABLE IF NOT EXISTS bans (
+  id bigserial PRIMARY KEY,
+  slack_id text NOT NULL,
+  reason text NOT NULL,
+  banned_by text NOT NULL,
+  at timestamptz NOT NULL DEFAULT now(),
+  lifted_at timestamptz,
+  lifted_by text
+);
+CREATE UNIQUE INDEX IF NOT EXISTS bans_active ON bans (slack_id) WHERE lifted_at IS NULL;
+CREATE TABLE IF NOT EXISTS user_flags (
+  id bigserial PRIMARY KEY,
+  slack_id text NOT NULL,
+  note text NOT NULL,
+  created_by text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  cleared_at timestamptz,
+  cleared_by text
+);
+CREATE INDEX IF NOT EXISTS user_flags_user ON user_flags (slack_id, created_at DESC);
+CREATE TABLE IF NOT EXISTS app_settings (
+  key text PRIMARY KEY,
+  value text NOT NULL,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
 `;
 
 export const MAX_PROJECTS = 50;
@@ -67,7 +118,18 @@ export class StoreError extends Error {
 const hours = (value) => Math.round(Number(value) * 100) / 100;
 
 const REFERRAL_IS_ACTIVE = `(SELECT coalesce(sum(p.approved_hours), 0) FROM projects p
-  WHERE p.slack_id = r.referred_slack_id AND p.status = 'approved') >= $2`;
+  WHERE p.slack_id = r.referred_slack_id AND (p.status = 'approved' OR p.is_update)) >= $2`;
+
+export const MAX_ADJUSTMENT = 1000;
+export const ADJUSTMENT_KINDS = ["manual", "referral_reward", "correction"];
+
+const toAdjustment = (r) => ({
+  id: String(r.id),
+  amount: hours(r.amount),
+  reason: r.reason,
+  kind: r.kind,
+  createdAt: r.created_at.toISOString(),
+});
 
 const toProject = (r) => ({
   id: String(r.id),
@@ -81,6 +143,12 @@ const toProject = (r) => ({
   usedAi: typeof r.used_ai === "boolean" ? r.used_ai : null,
   aiUsage: r.ai_usage ?? "",
   screenshotUrl: r.screenshot_url ?? "",
+  showInGallery: r.show_in_gallery !== false,
+  isUpdate: r.is_update === true,
+  updates: Math.max(0, (r.cycle ?? 1) - 1),
+  updateNote: r.update_note ?? "",
+  baselineHours: hours(r.baseline_hours ?? 0),
+  trackedBaselineHours: hours(r.tracked_baseline ?? 0),
   createdAt: r.created_at.toISOString(),
   updatedAt: r.updated_at.toISOString(),
   ...(typeof r.maker_note === "string" && r.maker_note && { makerNote: r.maker_note }),
@@ -95,7 +163,9 @@ const toOrder = (r) => ({
   shells: hours(r.hours),
   rate: r.rate === null || r.rate === undefined ? null : Number(r.rate),
   valueCents: r.value_cents ?? null,
+  region: r.region ?? null,
   status: r.status,
+  statusNote: r.status_note ?? "",
   createdAt: r.created_at.toISOString(),
 });
 
@@ -112,16 +182,31 @@ async function lockedError(db, slackId, id) {
   return new StoreError(409, LOCKED_MESSAGES[status] ?? "this project can't be changed right now");
 }
 
-async function balanceWith(client, slackId) {
+export async function balanceWith(client, slackId) {
   const { rows } = await client.query(
     `SELECT
-      (SELECT coalesce(sum(approved_hours), 0) FROM projects WHERE slack_id = $1 AND status = 'approved') AS approved,
+      (SELECT coalesce(sum(approved_hours), 0) FROM projects WHERE slack_id = $1 AND (status = 'approved' OR is_update)) AS approved,
+      (SELECT coalesce(sum(amount), 0) FROM shell_adjustments WHERE slack_id = $1) AS adjustments,
       (SELECT coalesce(sum(hours), 0) FROM orders WHERE slack_id = $1 AND status IN ('pending', 'fulfilled')) AS spent`,
     [slackId],
   );
   const approved = hours(rows[0].approved);
+  const adjustments = hours(rows[0].adjustments);
   const spent = hours(rows[0].spent);
-  return { approved, spent, available: hours(approved - spent) };
+  return { approved, adjustments, spent, available: hours(approved + adjustments - spent) };
+}
+
+export async function lockBalance(client, slackId) {
+  await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`tty-orders:${slackId}`]);
+}
+
+export async function insertAdjustment(client, { slackId, amount, reason, kind, createdBy, ref = null }) {
+  const { rows } = await client.query(
+    `INSERT INTO shell_adjustments (slack_id, amount, reason, kind, created_by, ref) VALUES ($1, $2, $3, $4, $5, $6)
+     ON CONFLICT DO NOTHING RETURNING *`,
+    [slackId, amount, reason, kind, createdBy, ref],
+  );
+  return rows[0] ?? null;
 }
 
 class AppStore {
@@ -148,11 +233,11 @@ class AppStore {
   async createProject(slackId, fields) {
     const db = await this.db();
     const { rows } = await db.query(
-      `INSERT INTO projects (slack_id, name, description, code_url, demo_url, hackatime_projects, used_ai, ai_usage, screenshot_url)
-       SELECT $1, $2, $3, $4, $5, $6, $8, $9, $10
+      `INSERT INTO projects (slack_id, name, description, code_url, demo_url, hackatime_projects, used_ai, ai_usage, screenshot_url, show_in_gallery)
+       SELECT $1, $2, $3, $4, $5, $6, $8, $9, $10, $11
        WHERE (SELECT count(*) FROM projects WHERE slack_id = $1) < $7
        RETURNING *`,
-      [slackId, fields.name, fields.description, fields.codeUrl, fields.demoUrl, fields.hackatimeProjects, MAX_PROJECTS, fields.usedAi, fields.aiUsage, fields.screenshotUrl ?? ""],
+      [slackId, fields.name, fields.description, fields.codeUrl, fields.demoUrl, fields.hackatimeProjects, MAX_PROJECTS, fields.usedAi, fields.aiUsage, fields.screenshotUrl ?? "", fields.showInGallery !== false],
     );
     if (!rows[0]) throw new StoreError(409, `you can have at most ${MAX_PROJECTS} projects`);
     return toProject(rows[0]);
@@ -161,9 +246,9 @@ class AppStore {
   async updateProject(slackId, id, fields) {
     const db = await this.db();
     const { rows } = await db.query(
-      `UPDATE projects SET name = $3, description = $4, code_url = $5, demo_url = $6, hackatime_projects = $7, used_ai = $9, ai_usage = $10, screenshot_url = $11, updated_at = now()
+      `UPDATE projects SET name = $3, description = $4, code_url = $5, demo_url = $6, hackatime_projects = $7, used_ai = $9, ai_usage = $10, screenshot_url = $11, show_in_gallery = $12, updated_at = now()
        WHERE id = $1 AND slack_id = $2 AND status = ANY($8) RETURNING *`,
-      [id, slackId, fields.name, fields.description, fields.codeUrl, fields.demoUrl, fields.hackatimeProjects, EDITABLE_STATUSES, fields.usedAi, fields.aiUsage, fields.screenshotUrl ?? ""],
+      [id, slackId, fields.name, fields.description, fields.codeUrl, fields.demoUrl, fields.hackatimeProjects, EDITABLE_STATUSES, fields.usedAi, fields.aiUsage, fields.screenshotUrl ?? "", fields.showInGallery !== false],
     );
     if (!rows[0]) throw await lockedError(db, slackId, id);
     return toProject(rows[0]);
@@ -182,8 +267,36 @@ class AppStore {
 
   async deleteProject(slackId, id) {
     const db = await this.db();
-    const { rowCount } = await db.query("DELETE FROM projects WHERE id = $1 AND slack_id = $2 AND status = ANY($3)", [id, slackId, EDITABLE_STATUSES]);
-    if (!rowCount) throw await lockedError(db, slackId, id);
+    const { rowCount } = await db.query("DELETE FROM projects WHERE id = $1 AND slack_id = $2 AND status = ANY($3) AND NOT is_update", [id, slackId, EDITABLE_STATUSES]);
+    if (rowCount) return;
+    const held = await db.query("SELECT 1 FROM projects WHERE id = $1 AND slack_id = $2 AND is_update", [id, slackId]);
+    if (held.rows[0]) throw new StoreError(409, "this project has an update in review, so it can't be deleted");
+    throw await lockedError(db, slackId, id);
+  }
+
+  async shipUpdate(slackId, id, note) {
+    const client = await (await this.db()).connect();
+    try {
+      await client.query("BEGIN");
+      await lockBalance(client, slackId);
+      const { rows } = await client.query("SELECT * FROM projects WHERE id = $1 AND slack_id = $2 FOR UPDATE", [id, slackId]);
+      const project = rows[0];
+      if (!project) throw new StoreError(404, "that project doesn't exist");
+      if (project.status !== "approved" || project.is_update) throw new StoreError(409, "only an approved project can get an update");
+      const updated = await client.query(
+        `UPDATE projects SET status = 'submitted', review_stage = 't1', submitted_at = now(), maker_note = '', review_claimed_by = NULL, review_claimed_at = NULL,
+           is_update = true, baseline_hours = approved_hours, cycle = cycle + 1, update_note = $3, updated_at = now()
+         WHERE id = $1 AND slack_id = $2 RETURNING *`,
+        [id, slackId, note],
+      );
+      await client.query("COMMIT");
+      return toProject(updated.rows[0]);
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
   }
 
   async balance(slackId) {
@@ -192,19 +305,34 @@ class AppStore {
 
   async listOrders(slackId) {
     const { rows } = await (await this.db()).query("SELECT * FROM orders WHERE slack_id = $1 ORDER BY created_at DESC", [slackId]);
-    return rows.map(toOrder);
+    return rows.map((r) => ({ ...toOrder(r), fulfilmentNote: openFulfilment(r) }));
+  }
+
+  async listAdjustments(slackId) {
+    const { rows } = await (await this.db()).query("SELECT * FROM shell_adjustments WHERE slack_id = $1 ORDER BY created_at DESC, id DESC LIMIT 200", [slackId]);
+    return rows.map(toAdjustment);
   }
 
   async placeOrder(slackId, order) {
     const client = await (await this.db()).connect();
     try {
       await client.query("BEGIN");
-      await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`tty-orders:${slackId}`]);
+      await lockBalance(client, slackId);
       const balance = await balanceWith(client, slackId);
+      if (order.personLimit != null) {
+        const { rows: used } = await client.query(
+          "SELECT coalesce(sum(quantity), 0)::int AS n FROM orders WHERE slack_id = $1 AND prize = $2 AND status IN ('pending', 'fulfilled')",
+          [slackId, order.prize],
+        );
+        if (used[0].n + order.quantity > order.personLimit) {
+          const left = Math.max(0, order.personLimit - used[0].n);
+          throw new StoreError(409, left ? `you can order ${left} more of this` : "you have reached the limit for this prize");
+        }
+      }
       if (balance.available < order.shells) throw new StoreError(402, `this costs ${formatShells(order.shells)} and you have ${formatShells(balance.available)}`);
       const { rows } = await client.query(
-        "INSERT INTO orders (slack_id, prize, prize_name, quantity, hours, rate, value_cents) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *",
-        [slackId, order.prize, order.prizeName, order.quantity, order.shells, order.rate, order.valueCents],
+        "INSERT INTO orders (slack_id, prize, prize_name, quantity, hours, rate, value_cents, region) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *",
+        [slackId, order.prize, order.prizeName, order.quantity, order.shells, order.rate, order.valueCents, order.region ?? null],
       );
       await client.query("COMMIT");
       return { order: toOrder(rows[0]), balance: { ...balance, spent: hours(balance.spent + order.shells), available: hours(balance.available - order.shells) } };
@@ -258,7 +386,7 @@ class AppStore {
 
   async account(slackId) {
     const db = await this.db();
-    const [joined, counts, balance] = await Promise.all([
+    const [joined, counts, balance, adjustments] = await Promise.all([
       db.query("SELECT at FROM rsvps WHERE slack_id = $1", [slackId]),
       db.query(
         `SELECT
@@ -270,6 +398,7 @@ class AppStore {
         [slackId, ACTIVE_REFERRAL_HOURS],
       ),
       balanceWith(db, slackId),
+      this.listAdjustments(slackId),
     ]);
     const c = counts.rows[0];
     return {
@@ -280,6 +409,7 @@ class AppStore {
       referrals: c.referrals,
       activeReferrals: c.active_referrals,
       balance,
+      adjustments,
     };
   }
 }

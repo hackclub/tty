@@ -3,6 +3,7 @@ import { isSlackId } from "./slack-invite.mjs";
 import { SESSION_COOKIE, SESSION_MAX_AGE_S, signSession, verifySession } from "../src/lib/session-token.mjs";
 import { sanitize } from "../src/lib/chat-shared.mjs";
 import { chatIdKey, hmacHex } from "./keys.mjs";
+import { assertNotBanned, isBannedInDb } from "./bans.mjs";
 
 const options = {
   httpOnly: true,
@@ -11,12 +12,19 @@ const options = {
   path: "/",
 };
 
-export function isBanned(slackId) {
-  return (process.env.BANNED_SLACK_IDS ?? "")
+const bannedByEnv = (slackId) =>
+  (process.env.BANNED_SLACK_IDS ?? "")
     .split(",")
     .map((id) => id.trim())
     .filter(Boolean)
     .includes(slackId);
+
+export function isBanned(slackId) {
+  return bannedByEnv(slackId) || isBannedInDb(slackId);
+}
+
+export async function isBannedNow(slackId) {
+  return bannedByEnv(slackId) || (await assertNotBanned(slackId));
 }
 
 const LOOPBACK = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);

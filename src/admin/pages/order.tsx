@@ -4,6 +4,7 @@ import { Button } from "@/admin/components/ui/button"
 import { Skeleton } from "@/admin/components/ui/skeleton"
 import { ActivityList } from "@/admin/components/activity-list"
 import { Failure, Panel, Section, StatusBadge, UserLink } from "@/admin/components/common"
+import { FulfilmentNote } from "@/admin/components/fulfilment-note"
 import { FulfilmentPanel } from "@/admin/components/fulfilment"
 import { OrderActions } from "@/admin/components/order-actions"
 import { OrderTable } from "@/admin/pages/orders"
@@ -62,6 +63,8 @@ export function OrderPage({ id }: { id: string }) {
           <div className="mt-2 flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
             <StatusBadge status={order.status} />
             <span>placed {ago(order.createdAt)}</span>
+            {data.user.banned ? <span className="text-bad">buyer is banned</span> : null}
+            {order.dm ? <span className={order.dm.status === "failed" ? "text-bad" : undefined}>DM {order.dm.status}{order.dm.detail ? `: ${order.dm.detail}` : ""}</span> : null}
           </div>
         </div>
         <OrderActions
@@ -84,6 +87,12 @@ export function OrderPage({ id }: { id: string }) {
               <Row label="Placed">{dateTime(order.createdAt)}</Row>
             </dl>
           </Section>
+          {order.statusNote ? (
+            <Section title={order.status === "rejected" ? "Rejection reason" : "Reason"}>
+              <p className="text-sm whitespace-pre-line text-pretty">{order.statusNote}</p>
+            </Section>
+          ) : null}
+          <FulfilmentNote order={order} onSaved={(next) => setOrder(next)} />
           <Section title="Buyer">
             <div className="mb-3">
               <UserLink user={data.user} showId />

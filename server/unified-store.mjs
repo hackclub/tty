@@ -16,6 +16,16 @@ CREATE TABLE IF NOT EXISTS unified_pushes (
 );
 CREATE INDEX IF NOT EXISTS unified_pushes_due ON unified_pushes (status, next_attempt_at);
 ALTER TABLE unified_pushes ADD COLUMN IF NOT EXISTS record_key text;
+CREATE TABLE IF NOT EXISTS unified_push_history (
+  id bigserial PRIMARY KEY,
+  project_id bigint NOT NULL,
+  airtable_record_id text,
+  record_key text,
+  status text NOT NULL,
+  sent_at timestamptz,
+  archived_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS unified_push_history_project ON unified_push_history (project_id, archived_at DESC);
 `;
 
 const STALE_CLAIM = "10 minutes";
@@ -56,9 +66,28 @@ class UnifiedStore {
     return pool;
   }
 
-  async enqueue(projectId, note = "", client = null) {
+  async previousRecordId(projectId) {
+    const { rows } = await (await this.db()).query(
+      "SELECT airtable_record_id FROM unified_push_history WHERE project_id = $1 AND airtable_record_id IS NOT NULL ORDER BY archived_at DESC, id DESC LIMIT 1",
+      [projectId],
+    );
+    return rows[0]?.airtable_record_id ?? null;
+  }
+
+  async enqueue(projectId, note = "", client = null, { update = false } = {}) {
     const db = client ?? (await this.db());
     if (client) await this.db();
+    if (update) {
+      const archived = await db.query(
+        `WITH moved AS (
+           INSERT INTO unified_push_history (project_id, airtable_record_id, record_key, status, sent_at)
+           SELECT project_id, airtable_record_id, record_key, status, sent_at FROM unified_pushes WHERE project_id = $1 AND status IN ('sent', 'dry_run')
+           RETURNING 1
+         ) SELECT count(*)::int AS n FROM moved`,
+        [projectId],
+      );
+      if (archived.rows[0].n) await db.query("UPDATE unified_pushes SET airtable_record_id = NULL, record_key = NULL, payload = '{}', sent_at = NULL, status = 'cancelled' WHERE project_id = $1", [projectId]);
+    }
     const { rows } = await db.query(
       `INSERT INTO unified_pushes (project_id, last_error) VALUES ($1, $2)
        ON CONFLICT (project_id) DO UPDATE SET status = 'pending', attempts = 0, next_attempt_at = now(), claimed_at = NULL,

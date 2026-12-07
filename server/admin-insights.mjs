@@ -47,7 +47,7 @@ const FURTHEST = `max(CASE
 export const FURTHEST_LABELS = ["none", "building", "rejected", "changes", "t1", "t2", "approved"];
 
 const PROJECT_TOTALS = `SELECT slack_id, count(*)::int AS projects,
-  coalesce(sum(approved_hours) FILTER (WHERE status = 'approved'), 0) AS approved,
+  coalesce(sum(approved_hours) FILTER (WHERE status = 'approved' OR is_update), 0) AS approved,
   ${FURTHEST} AS furthest
   FROM projects GROUP BY slack_id`;
 
@@ -422,7 +422,7 @@ export async function signupsCsv(actor, { q, sort, dir, filters }) {
 
 async function referralLeaders(db) {
   const { rows } = await db.query(
-    `WITH approved AS (SELECT slack_id, sum(approved_hours) AS hours FROM projects WHERE status = 'approved' GROUP BY slack_id),
+    `WITH approved AS (SELECT slack_id, sum(approved_hours) AS hours FROM projects WHERE status = 'approved' OR is_update GROUP BY slack_id),
        made AS (SELECT slack_id, count(*)::int AS n FROM projects GROUP BY slack_id),
        ref AS (
          SELECT r.referrer_slack_id, r.referred_slack_id, r.at, lower(trim(coalesce(s.name, ''))) AS name,
@@ -472,7 +472,7 @@ export function referralOverview({ flagged = false, q = "", offset = 0 } = {}) {
     const [all, totals, daily] = await Promise.all([
       referralLeaders(db),
       db.query(
-        `WITH approved AS (SELECT slack_id, sum(approved_hours) AS hours FROM projects WHERE status = 'approved' GROUP BY slack_id)
+        `WITH approved AS (SELECT slack_id, sum(approved_hours) AS hours FROM projects WHERE status = 'approved' OR is_update GROUP BY slack_id)
          SELECT (SELECT count(*) FROM referral_codes)::int AS codes,
            (SELECT count(*) FROM referrals)::int AS referrals,
            (SELECT count(DISTINCT referrer_slack_id) FROM referrals)::int AS referrers,
