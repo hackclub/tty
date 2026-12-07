@@ -1,0 +1,1019 @@
+import { initial, setUpSite } from "./site";
+import { formatShells, orderShells, perLabel, shellsFor } from "../lib/shells.mjs";
+import { dollars, promoText, whenPromoEnds, type RateInfo } from "../lib/shop-rate";
+
+type Balance = { approved: number; spent: number; available: number };
+type ProjectStatus = "building" | "submitted" | "changes" | "approved" | "rejected";
+type Project = {
+  id: string;
+  name: string;
+  description: string;
+  codeUrl: string;
+  demoUrl: string;
+  hackatimeProjects: string[];
+  status: ProjectStatus;
+  approvedHours: number;
+  makerNote?: string;
+  usedAi?: boolean | null;
+  aiUsage?: string;
+  screenshotUrl?: string;
+  createdAt: string;
+  updatedAt: string;
+};
+type OrderStatus = "pending" | "fulfilled" | "cancelled" | "rejected";
+type Order = { id: string; prize: string; prizeName: string; quantity: number; hours: number; shells?: number; status: OrderStatus; createdAt: string };
+type Prize = { slug: string; name: string; valueCents: number; per: string | null; maxQuantity: number; label: string };
+type Account = {
+  user: { name: string; slackId: string; dev?: boolean };
+  joinedAt: string | null;
+  projects: number;
+  approvedProjects: number;
+  orders: number;
+  referrals: number;
+  activeReferrals?: number;
+  balance: Balance;
+};
+type Referral = { name: string; at: string; active?: boolean };
+type Referrals = { code: string; link: string; activeHours?: number; referrals: Referral[] };
+type Shop = { prizes: Prize[]; balance: Balance; orders: Order[]; rate?: RateInfo };
+type OrderResult = { order: Order; balance: Balance };
+type Child = Node | string | null | undefined | false;
+type HackatimeProject = { name: string; seconds: number };
+type HackatimeList = { projects: HackatimeProject[]; since: string | null };
+type PickerState = "loading" | "ok" | "not_connected" | "not_configured" | "unavailable";
+type PickerOption = { name: string; seconds: number | null; kind: "project" | "saved" | "add" };
+
+class ApiError extends Error {
+  status: number;
+  reason: string;
+  constructor(status: number, message: string, reason = "") {
+    super(message);
+    this.status = status;
+    this.reason = reason;
+  }
+}
+
+const PROJECT_STATUS: Record<ProjectStatus, string> = { building: "Building", submitted: "In review", changes: "Changes requested", approved: "Approved", rejected: "Rejected" };
+const REVIEW_LINE: Partial<Record<ProjectStatus, string>> = {
+  submitted: "Shipped and waiting for a reviewer. It stays locked until they respond.",
+  changes: "A reviewer asked for changes. Update it, then ship it again.",
+  rejected: "A reviewer rejected this project, so tty won't accept it.",
+};
+const ORDER_STATUS: Record<OrderStatus, string> = { pending: "Pending", fulfilled: "Sent", cancelled: "Cancelled", rejected: "Rejected" };
+const toasts = document.querySelector<HTMLElement>("[data-flash]");
+const toastTemplate = document.querySelector<HTMLTemplateElement>("template[data-toast]");
+const TOAST_MS = { ok: 5000, error: 9000 };
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+
+async function api<T>(path: string, method = "GET", body?: unknown): Promise<T> {
+  const res = await fetch(path, {
+    method,
+    cache: "no-store",
+    headers: body === undefined ? undefined : { "content-type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  }).catch(() => {
+    throw new ApiError(0, "couldn't reach the server, check your connection");
+  });
+  if (res.status === 401) {
+    location.href = `/api/auth/login?next=${encodeURIComponent(location.pathname)}`;
+    throw new ApiError(401, "log in first");
+  }
+  const data = await res.json().catch(() => null);
+  if (!res.ok) {
+    const message = typeof data?.error === "string" ? data.error : `request failed with status ${res.status}`;
+    throw new ApiError(res.status, message, typeof data?.reason === "string" ? data.reason : "");
+  }
+  return data as T;
+}
+
+function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, string> = {}, ...children: Child[]) {
+  const el = document.createElement(tag);
+  for (const [name, value] of Object.entries(attrs)) el.setAttribute(name, value);
+  el.append(...children.filter((child): child is Node | string => child !== null && child !== undefined && child !== false));
+  return el;
+}
+
+function $<T extends HTMLElement = HTMLElement>(selector: string) {
+  const el = document.querySelector<T>(selector);
+  if (!el) throw new Error(`missing ${selector} on this page`);
+  return el;
+}
+
+const fill = (selector: string, text: string) => ($(selector).textContent = text);
+const round = (n: number) => Math.round(n * 100) / 100;
+const hours = (n: number) => `${round(n)}h`;
+const date = (iso: string) => new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+const safeLink = (url: string, label: string) =>
+  /^https?:\/\//i.test(url) ? h("a", { href: url, target: "_blank", rel: "noopener noreferrer" }, label) : null;
+
+function sentence(message: string) {
+  const text = message.trim();
+  if (!text) return "Something went wrong.";
+  const capped = text[0].toUpperCase() + text.slice(1);
+  return /[.?!]$/.test(capped) ? capped : `${capped}.`;
+}
+
+function dismiss(toast: HTMLElement) {
+  if (!toast.isConnected || toast.hasAttribute("data-leaving")) return;
+  if (reducedMotion.matches) return toast.remove();
+  toast.setAttribute("data-leaving", "");
+  window.setTimeout(() => toast.remove(), 160);
+}
+
+function flash(kind: "ok" | "error", ...content: (Node | string)[]) {
+  const toast = toastTemplate?.content.firstElementChild?.cloneNode(true);
+  if (!toasts || !(toast instanceof HTMLElement)) return;
+  toast.dataset.kind = kind;
+  toast.querySelector("p")!.replaceChildren(...content);
+  toast.querySelector("button")!.addEventListener("click", () => dismiss(toast));
+  let timer = 0;
+  const schedule = () => {
+    clearTimeout(timer);
+    timer = window.setTimeout(() => dismiss(toast), TOAST_MS[kind]);
+  };
+  toast.addEventListener("pointerenter", () => clearTimeout(timer));
+  toast.addEventListener("pointerleave", schedule);
+  toast.addEventListener("focusin", () => clearTimeout(timer));
+  toast.addEventListener("focusout", schedule);
+  toasts.replaceChildren(toast);
+  schedule();
+}
+
+const errorText = (err: unknown) => sentence(err instanceof Error ? err.message : String(err));
+
+function fail(err: unknown) {
+  if (err instanceof ApiError && err.status === 401) return;
+  flash("error", errorText(err));
+}
+
+async function busy(button: HTMLButtonElement, action: () => Promise<void>, onError: (err: unknown) => void = fail) {
+  button.disabled = true;
+  button.setAttribute("aria-busy", "true");
+  try {
+    await action();
+  } catch (err) {
+    onError(err);
+  } finally {
+    button.removeAttribute("aria-busy");
+    button.disabled = false;
+  }
+}
+
+function confirmable(button: HTMLButtonElement, confirmText: string | (() => string), action: () => Promise<void>, settled?: () => void) {
+  const label = button.textContent ?? "";
+  let timer = 0;
+  const disarm = () => {
+    clearTimeout(timer);
+    button.removeAttribute("data-armed");
+    button.textContent = label;
+  };
+  button.addEventListener("click", async () => {
+    if (!button.hasAttribute("data-armed")) {
+      button.setAttribute("data-armed", "");
+      button.textContent = typeof confirmText === "function" ? confirmText() : confirmText;
+      timer = window.setTimeout(disarm, 4000);
+      return;
+    }
+    disarm();
+    await busy(button, action);
+    settled?.();
+  });
+  return disarm;
+}
+
+async function mePage() {
+  const logout = $<HTMLButtonElement>("[data-logout]");
+  logout.addEventListener("click", () =>
+    busy(logout, async () => {
+      await api("/api/auth/logout", "POST");
+      location.href = "/";
+    }),
+  );
+  const account = await api<Account>("/api/account");
+  const name = account.user.name.trim();
+  const { approved, spent, available } = account.balance;
+  fill("[data-name]", name);
+  fill("[data-avatar]", initial(name));
+  const via = account.user.dev ? "Signed in with DEV_USER, local only." : "Signed in with Hack Club.";
+  fill("[data-joined]", account.joinedAt ? `Joined tty on ${date(account.joinedAt)}. ${via}` : via);
+  fill("[data-approved]", formatShells(approved));
+  fill("[data-spent]", spent > 0 ? `−${formatShells(spent)}` : formatShells(spent));
+  fill("[data-available]", formatShells(available));
+  fill("[data-projects]", account.projects ? `${account.projects} tracked, ${account.approvedProjects} approved` : "None yet");
+  fill("[data-orders]", account.orders ? plural(account.orders, "order") : "None yet");
+  fill("[data-referrals]", account.referrals ? `${plural(account.referrals, "person", "people")} joined, ${account.activeReferrals ?? 0} active` : "None yet");
+}
+
+const MAX_HACKATIME_PROJECTS = 10;
+const HACKATIME_URL = "https://hackatime.hackclub.com";
+const DRAFT_KEY = "tty:project-draft";
+const EDITABLE: ProjectStatus[] = ["building", "changes"];
+const HACKATIME_RESULT: Record<string, ["ok" | "error", string]> = {
+  connected: ["ok", "Connected your Hackatime account."],
+  denied: ["error", "Hackatime wasn't connected because the request was declined."],
+  mismatch: ["error", "That Hackatime account uses a different Slack account. Log in to Hackatime with the Slack account you use for tty, then connect again."],
+  expired: ["error", "The Hackatime connection timed out. Try connecting again."],
+  failed: ["error", "Couldn't connect Hackatime. Try again in a minute."],
+  unavailable: ["error", "Hackatime connections aren't set up on this server."],
+};
+type ProjectDraft = { id: string; name: string; description: string; codeUrl: string; demoUrl: string; screenshotUrl: string; hackatimeProjects: string[]; usedAi: string; aiUsage: string };
+
+function takeDraft(): ProjectDraft | null {
+  try {
+    const raw = sessionStorage.getItem(DRAFT_KEY);
+    sessionStorage.removeItem(DRAFT_KEY);
+    const draft = raw ? JSON.parse(raw) : null;
+    if (!draft || typeof draft !== "object") return null;
+    const text = (value: unknown) => (typeof value === "string" ? value : "");
+    const names = Array.isArray(draft.hackatimeProjects) ? draft.hackatimeProjects.filter((name: unknown): name is string => typeof name === "string") : [];
+    return {
+      id: text(draft.id),
+      name: text(draft.name),
+      description: text(draft.description),
+      codeUrl: text(draft.codeUrl),
+      demoUrl: text(draft.demoUrl),
+      screenshotUrl: text(draft.screenshotUrl),
+      hackatimeProjects: names.slice(0, MAX_HACKATIME_PROJECTS),
+      usedAi: text(draft.usedAi),
+      aiUsage: text(draft.aiUsage),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function keepDraft(draft: ProjectDraft) {
+  try {
+    sessionStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
+  } catch {}
+}
+const PICKER_NOTE: Record<PickerState, string> = {
+  loading: "",
+  ok: "No Hackatime projects yet.",
+  not_connected: "Connect Hackatime to pick from your projects.",
+  not_configured: "Type a project name and press Enter.",
+  unavailable: "Couldn't load your Hackatime projects.",
+};
+
+function duration(seconds: number) {
+  const minutes = Math.floor(seconds / 60);
+  const h = Math.floor(minutes / 60);
+  return h ? `${h}h ${minutes % 60}m` : `${minutes}m`;
+}
+
+function hackatimePicker(onConnect: () => void) {
+  const root = $("[data-picker]");
+  const box = $("[data-picker-box]");
+  const chips = $("[data-chips]");
+  const input = $<HTMLInputElement>("[data-picker-input]");
+  const toggleButton = $("[data-picker-toggle]");
+  const pop = $("[data-picker-pop]");
+  const head = $("[data-picker-head]");
+  const list = $("[data-picker-options]");
+  const status = $("[data-picker-status]");
+  const chipTemplate = $<HTMLTemplateElement>("template[data-chip]");
+  const note = h("p", { class: "picker-note" });
+  pop.append(note);
+
+  let selected: string[] = [];
+  let saved: string[] = [];
+  let projects: HackatimeProject[] = [];
+  let since: string | null = null;
+  let state: PickerState = "loading";
+  let options: PickerOption[] = [];
+  let active = -1;
+  let navigated = false;
+  let expanded = false;
+  let request = 0;
+
+  const hackatimeLink = (label: string, path = "") => h("a", { href: `${HACKATIME_URL}${path}`, target: "_blank", rel: "noopener noreferrer" }, label);
+  const retryButton = () => {
+    const retry = h("button", { type: "button" }, "try again");
+    retry.addEventListener("click", () => void load());
+    return retry;
+  };
+  const full = () => selected.length >= MAX_HACKATIME_PROJECTS;
+  const manual = () => state === "not_configured";
+  const connectButton = () => {
+    const connect = h("button", { class: "btn primary", type: "button" }, "Connect Hackatime");
+    connect.addEventListener("click", onConnect);
+    return connect;
+  };
+
+  function renderStatus(err?: unknown) {
+    const message: Child[] =
+      state === "ok" && projects.length === 0
+        ? ["No Hackatime projects yet. Install Hackatime from ", hackatimeLink("hackatime.hackclub.com"), " and code for a bit, and they'll show up here."]
+        : state === "not_connected"
+          ? ["Connect your Hackatime account so tty can list your projects and count their hours. You need it before you can ship."]
+          : state === "not_configured"
+            ? ["Hackatime isn't connected on this server, so type your project names the way they appear in Hackatime."]
+            : state === "unavailable"
+              ? [`Couldn't load your Hackatime projects, ${err instanceof Error ? err.message : "something went wrong"}. You can `, retryButton(), "."]
+              : [];
+    status.replaceChildren(...(message.length ? [h("p", {}, ...message)] : []), ...(state === "not_connected" ? [connectButton()] : []));
+    status.hidden = message.length === 0;
+  }
+
+  function renderPlaceholder() {
+    input.placeholder = full()
+      ? ""
+      : selected.length
+        ? "Add another"
+        : manual()
+          ? "Type a project name and press Enter"
+          : state === "not_connected"
+            ? "Connect Hackatime first"
+            : "Search your Hackatime projects";
+  }
+
+  function renderChips() {
+    chips.replaceChildren(
+      ...selected.map((name) => {
+        const chip = chipTemplate.content.firstElementChild!.cloneNode(true) as HTMLElement;
+        chip.querySelector("span")!.textContent = name;
+        chip.title = name;
+        const remove = chip.querySelector("button")!;
+        remove.setAttribute("aria-label", `Remove ${name}`);
+        remove.addEventListener("click", (event) => {
+          event.stopPropagation();
+          unselect(name);
+          input.focus();
+        });
+        return chip;
+      }),
+    );
+    renderPlaceholder();
+  }
+
+  function computeOptions(): PickerOption[] {
+    const query = input.value.trim();
+    const needle = query.toLowerCase();
+    const matches = (name: string) => !needle || name.toLowerCase().includes(needle);
+    const known = new Set(projects.map((project) => project.name));
+    const extra = [...new Set([...saved, ...selected])].filter((name) => !known.has(name));
+    const found: PickerOption[] = [
+      ...extra.filter(matches).map((name): PickerOption => ({ name, seconds: null, kind: "saved" })),
+      ...projects.filter((project) => matches(project.name)).map((project): PickerOption => ({ name: project.name, seconds: project.seconds, kind: "project" })),
+    ];
+    if (manual() && query && !extra.includes(query)) found.push({ name: query, seconds: null, kind: "add" });
+    return found;
+  }
+
+  function optionRow(option: PickerOption, index: number) {
+    const isSelected = selected.includes(option.name);
+    const meta =
+      option.kind === "project" ? duration(option.seconds ?? 0) : state === "ok" ? "not in your Hackatime" : option.kind === "saved" ? "saved" : "";
+    const row = h(
+      "li",
+      { id: `hackatime-option-${index}`, class: "option", role: "option", "aria-selected": String(isSelected) },
+      h("span", { class: "box", "aria-hidden": "true" }),
+      h("span", { class: "name" }, option.kind === "add" ? `Add “${option.name}”` : option.name),
+      meta && h("span", { class: "time" }, meta),
+    );
+    if (option.kind !== "project") row.dataset.kind = option.kind;
+    if (full() && !isSelected) row.setAttribute("aria-disabled", "true");
+    row.addEventListener("pointermove", () => {
+      if (active !== index) setActive(index, false);
+    });
+    row.addEventListener("click", () => {
+      setActive(index, false);
+      choose(index);
+    });
+    return row;
+  }
+
+  function renderOptions() {
+    const keep = options[active]?.name;
+    options = computeOptions();
+    list.replaceChildren(...options.map(optionRow));
+    const query = input.value.trim();
+    head.textContent =
+      state === "loading"
+        ? "Loading your Hackatime projects..."
+        : full()
+          ? `That's ${MAX_HACKATIME_PROJECTS}, the most one app can link. Remove one to pick another.`
+          : state === "ok" && projects.length
+            ? since
+              ? `Time tracked since ${date(`${since}T00:00:00`)}`
+              : "All time tracked in Hackatime"
+            : "";
+    head.hidden = !head.textContent;
+    note.textContent = options.length
+      ? ""
+      : state === "ok" && projects.length && query
+        ? `No projects match “${query}”.`
+        : PICKER_NOTE[state];
+    note.hidden = !note.textContent;
+    list.hidden = !options.length;
+    const kept = keep ? options.findIndex((option) => option.name === keep) : -1;
+    setActive(kept >= 0 ? kept : -1, false);
+  }
+
+  function setActive(index: number, scroll = true) {
+    active = index;
+    [...list.children].forEach((row, i) => row.toggleAttribute("data-active", i === index));
+    const row = list.children[index] as HTMLElement | undefined;
+    if (!row) return input.removeAttribute("aria-activedescendant");
+    input.setAttribute("aria-activedescendant", row.id);
+    if (!scroll) return;
+    if (row.offsetTop < list.scrollTop) list.scrollTop = row.offsetTop;
+    else if (row.offsetTop + row.offsetHeight > list.scrollTop + list.clientHeight) list.scrollTop = row.offsetTop + row.offsetHeight - list.clientHeight;
+  }
+
+  function move(step: number) {
+    if (!options.length) return;
+    let index = active;
+    for (let tries = 0; tries < options.length; tries++) {
+      index = index < 0 ? (step > 0 ? 0 : options.length - 1) : (index + step + options.length) % options.length;
+      if (list.children[index]?.getAttribute("aria-disabled") !== "true") return setActive(index);
+    }
+  }
+
+  function place() {
+    root.removeAttribute("data-up");
+    const rect = box.getBoundingClientRect();
+    const viewport = window.visualViewport?.height ?? window.innerHeight;
+    const below = viewport - rect.bottom;
+    if (below < pop.offsetHeight + 12 && rect.top > below) root.setAttribute("data-up", "");
+  }
+
+  function open() {
+    if (expanded) return;
+    expanded = true;
+    pop.hidden = false;
+    root.setAttribute("data-open", "");
+    input.setAttribute("aria-expanded", "true");
+    renderOptions();
+    place();
+  }
+
+  function close() {
+    if (!expanded) return;
+    expanded = false;
+    pop.hidden = true;
+    root.removeAttribute("data-open");
+    root.removeAttribute("data-up");
+    input.setAttribute("aria-expanded", "false");
+    navigated = false;
+    setActive(-1, false);
+  }
+
+  function unselect(name: string) {
+    selected = selected.filter((item) => item !== name);
+    renderChips();
+    if (expanded) renderOptions();
+  }
+
+  function choose(index: number) {
+    const option = options[index];
+    if (!option || list.children[index]?.getAttribute("aria-disabled") === "true") return;
+    if (selected.includes(option.name)) return unselect(option.name);
+    if (full()) return;
+    selected = [...selected, option.name];
+    if (input.value.trim()) input.value = "";
+    renderChips();
+    renderOptions();
+    const again = options.findIndex((item) => item.name === option.name);
+    setActive(again, false);
+  }
+
+  function setState(next: PickerState, err?: unknown) {
+    state = next;
+    renderStatus(err);
+    renderPlaceholder();
+    if (expanded) renderOptions();
+  }
+
+  async function load() {
+    const id = ++request;
+    projects = [];
+    since = null;
+    setState("loading");
+    try {
+      const result = await api<HackatimeList>("/api/hackatime/projects");
+      if (id !== request) return;
+      projects = Array.isArray(result.projects) ? result.projects : [];
+      since = result.since ?? null;
+      setState("ok");
+    } catch (err) {
+      if (id !== request || (err instanceof ApiError && err.status === 401)) return;
+      const reason = err instanceof ApiError ? err.reason : "";
+      setState(reason === "not_connected" || reason === "not_configured" ? reason : "unavailable", err);
+    }
+  }
+
+  input.addEventListener("input", () => {
+    navigated = false;
+    open();
+    renderOptions();
+    if (!input.value.trim()) return setActive(-1, false);
+    const fresh = full() ? -1 : options.findIndex((option) => !selected.includes(option.name));
+    setActive(fresh >= 0 ? fresh : options.length ? 0 : -1);
+  });
+
+  input.addEventListener("keydown", (event) => {
+    if (event.isComposing) return;
+    switch (event.key) {
+      case "ArrowDown":
+      case "ArrowUp":
+        event.preventDefault();
+        navigated = true;
+        open();
+        move(event.key === "ArrowDown" ? 1 : -1);
+        break;
+      case "Enter":
+        if (!expanded && !input.value.trim()) return;
+        event.preventDefault();
+        if (!expanded) open();
+        if (active >= 0) choose(active);
+        else if (input.value.trim()) move(1);
+        break;
+      case " ":
+        if (expanded && navigated && active >= 0) {
+          event.preventDefault();
+          choose(active);
+        }
+        break;
+      case "Escape":
+        if (expanded) {
+          event.preventDefault();
+          event.stopPropagation();
+          close();
+        } else if (input.value) {
+          event.preventDefault();
+          input.value = "";
+        }
+        break;
+      case "Backspace":
+        if (!input.value && selected.length) {
+          event.preventDefault();
+          unselect(selected[selected.length - 1]);
+        }
+        break;
+      case "Tab":
+        close();
+        break;
+    }
+  });
+
+  box.addEventListener("click", (event) => {
+    if ((event.target as Element).closest(".chip button")) return;
+    const fromToggle = toggleButton.contains(event.target as Node);
+    input.focus();
+    if (fromToggle && expanded) close();
+    else open();
+  });
+  pop.addEventListener("pointerdown", (event) => event.preventDefault());
+  toggleButton.addEventListener("pointerdown", (event) => event.preventDefault());
+  root.addEventListener("focusout", (event) => {
+    if (!root.contains(event.relatedTarget as Node | null)) close();
+  });
+
+  return {
+    reset(names: string[], keep: string[] = names) {
+      request++;
+      selected = [...names];
+      saved = [...new Set([...keep, ...names])];
+      input.value = "";
+      close();
+      renderChips();
+    },
+    load,
+    names: () => [...selected],
+    value() {
+      const pending = input.value.trim();
+      const known = manual() || projects.some((project) => project.name === pending);
+      if (pending && known && !selected.includes(pending) && !full()) {
+        selected = [...selected, pending];
+        input.value = "";
+        renderChips();
+      }
+      return [...selected];
+    },
+  };
+}
+
+async function projectsPage() {
+  const list = $("[data-list]");
+  const empty = $("[data-empty]");
+  const editor = $<HTMLFormElement>("form[data-editor]");
+  const editorTitle = $("[data-editor-title]");
+  const newButton = $<HTMLButtonElement>("[data-new]");
+  const save = $<HTMLButtonElement>("[data-save]");
+  const formError = $("[data-form-error]");
+  const field = (name: string) => editor.elements.namedItem(name) as HTMLInputElement | HTMLTextAreaElement;
+  const aiUsageField = $("[data-ai-usage]");
+  const aiChoice = () => (editor.elements.namedItem("usedAi") as RadioNodeList).value;
+  const syncAi = () => {
+    const yes = aiChoice() === "yes";
+    aiUsageField.hidden = !yes;
+    field("aiUsage").required = yes;
+  };
+  const picker = hackatimePicker(connectHackatime);
+  let projects: Project[] = [];
+  let editing: Project | null = null;
+
+  function draftFromForm(): ProjectDraft {
+    return {
+      id: editing?.id ?? "new",
+      name: field("name").value,
+      description: field("description").value,
+      codeUrl: field("codeUrl").value,
+      demoUrl: field("demoUrl").value,
+      screenshotUrl: field("screenshotUrl").value,
+      hackatimeProjects: picker.names(),
+      usedAi: aiChoice(),
+      aiUsage: field("aiUsage").value,
+    };
+  }
+
+  function draftFromProject(project: Project): ProjectDraft {
+    return {
+      id: project.id,
+      name: project.name,
+      description: project.description,
+      codeUrl: project.codeUrl,
+      demoUrl: project.demoUrl,
+      screenshotUrl: project.screenshotUrl ?? "",
+      hackatimeProjects: project.hackatimeProjects,
+      usedAi: project.usedAi === true ? "yes" : project.usedAi === false ? "no" : "",
+      aiUsage: project.aiUsage ?? "",
+    };
+  }
+
+  function connectHackatime() {
+    keepDraft(draftFromForm());
+    location.href = `/api/hackatime/connect?next=${encodeURIComponent(`/me/projects?edit=${editing?.id ?? "new"}`)}`;
+  }
+
+  const render = () => {
+    list.replaceChildren(...projects.map(row));
+    list.hidden = !projects.length;
+    empty.hidden = projects.length > 0;
+  };
+
+  const put = (project: Project) => {
+    projects = projects.some((p) => p.id === project.id) ? projects.map((p) => (p.id === project.id ? project : p)) : [project, ...projects];
+    render();
+  };
+
+  const reload = async () => {
+    projects = (await api<{ projects: Project[] }>("/api/projects")).projects;
+    render();
+  };
+
+  const resyncOnConflict = async (action: () => Promise<void>) => {
+    try {
+      await action();
+    } catch (err) {
+      if (err instanceof ApiError && (err.status === 404 || err.status === 409)) await reload().catch(() => {});
+      throw err;
+    }
+  };
+
+  const ship = async (project: Project) => {
+    const { project: updated } = await api<{ project: Project }>(`/api/projects/status?id=${encodeURIComponent(project.id)}`, "POST", { status: "submitted" });
+    if (editing?.id === project.id) close();
+    put(updated);
+    return updated;
+  };
+
+  function open(project: Project | null, draft: ProjectDraft | null = null) {
+    editing = project;
+    editor.reset();
+    const source = draft ?? (project && draftFromProject(project));
+    picker.reset(source?.hackatimeProjects ?? [], project?.hackatimeProjects ?? []);
+    void picker.load();
+    formError.hidden = true;
+    editorTitle.textContent = project ? `Edit ${project.name}` : "New project";
+    if (source) {
+      field("name").value = source.name;
+      field("description").value = source.description;
+      field("codeUrl").value = source.codeUrl;
+      field("demoUrl").value = source.demoUrl;
+      field("screenshotUrl").value = source.screenshotUrl;
+      field("aiUsage").value = source.aiUsage;
+      if (source.usedAi === "yes" || source.usedAi === "no") (editor.elements.namedItem("usedAi") as RadioNodeList).value = source.usedAi;
+    }
+    syncAi();
+    editor.hidden = false;
+    newButton.hidden = true;
+    field("name").focus();
+    editor.scrollIntoView({ block: "nearest" });
+  }
+
+  function close() {
+    editing = null;
+    editor.reset();
+    syncAi();
+    picker.reset([]);
+    formError.hidden = true;
+    editor.hidden = true;
+    newButton.hidden = false;
+  }
+
+  function button(label: string, className: string) {
+    return h("button", { class: className, type: "button" }, label);
+  }
+
+  function row(project: Project) {
+    const label = project.status === "approved" ? `${PROJECT_STATUS.approved}, ${hours(project.approvedHours)}` : PROJECT_STATUS[project.status] ?? project.status;
+    const info = h(
+      "div",
+      {},
+      h("div", { class: "title-row" }, h("h3", {}, project.name), h("span", { class: "status", "data-status": project.status }, label)),
+      project.description ? h("p", { class: "desc" }, project.description) : null,
+      h(
+        "p",
+        { class: "meta" },
+        safeLink(project.codeUrl, "Code"),
+        safeLink(project.demoUrl, "Demo"),
+        safeLink(project.screenshotUrl ?? "", "Screenshot"),
+        project.hackatimeProjects.length > 0 && h("span", {}, `Hackatime: ${project.hackatimeProjects.join(", ")}`),
+        project.usedAi === false && h("span", {}, "No AI used"),
+        h("span", {}, `Updated ${date(project.updatedAt)}`),
+      ),
+      project.usedAi === true && h("p", { class: "ai-line" }, h("strong", {}, "AI use: "), project.aiUsage || "yes"),
+    );
+    const note = project.makerNote?.trim();
+    if (note) info.append(h("div", { class: "review-note", "data-status": project.status }, h("p", { class: "review-label" }, "Note from your reviewer"), h("p", {}, note)));
+    const line = REVIEW_LINE[project.status];
+    if (line) info.append(h("p", { class: "review-line" }, line));
+    if (EDITABLE.includes(project.status) && typeof project.usedAi !== "boolean") info.append(h("p", { class: "review-line" }, "Edit it to say whether you used AI before you ship it."));
+    if (EDITABLE.includes(project.status) && !project.screenshotUrl) info.append(h("p", { class: "review-line" }, "Edit it to add a screenshot before you ship it."));
+
+    const actions = h("div", { class: "actions" });
+    if (EDITABLE.includes(project.status)) {
+      const shipButton = button(project.status === "changes" ? "Ship again" : "Ship for review", "btn primary");
+      confirmable(shipButton, "Confirm ship", () =>
+        resyncOnConflict(async () => {
+          const updated = await ship(project);
+          flash("ok", `Shipped ${updated.name}. It's locked until a reviewer responds.`);
+        }),
+      );
+      const edit = button("Edit", "btn quiet");
+      edit.addEventListener("click", () => open(project));
+      const remove = button("Delete", "btn quiet danger");
+      confirmable(remove, "Confirm delete", () =>
+        resyncOnConflict(async () => {
+          await api(`/api/projects?id=${encodeURIComponent(project.id)}`, "DELETE");
+          projects = projects.filter((p) => p.id !== project.id);
+          if (editing?.id === project.id) close();
+          render();
+          flash("ok", `Deleted ${project.name}.`);
+        }),
+      );
+      actions.append(shipButton, edit, remove);
+    }
+
+    return h("li", { class: "project", "data-status": project.status }, info, actions.childElementCount > 0 && actions);
+  }
+
+  newButton.addEventListener("click", () => open(null));
+  $("[data-cancel]").addEventListener("click", close);
+  editor.addEventListener("change", (event) => {
+    if ((event.target as HTMLInputElement).name === "usedAi") syncAi();
+  });
+  editor.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const value = (name: string) => field(name).value.trim();
+    const body = {
+      name: value("name"),
+      description: value("description"),
+      codeUrl: value("codeUrl"),
+      demoUrl: value("demoUrl"),
+      screenshotUrl: value("screenshotUrl"),
+      hackatimeProjects: picker.value(),
+      usedAi: aiChoice() === "yes",
+      aiUsage: aiChoice() === "yes" ? value("aiUsage") : "",
+    };
+    formError.hidden = true;
+    void busy(
+      save,
+      async () => {
+        const { project } = editing
+          ? await api<{ project: Project }>(`/api/projects?id=${encodeURIComponent(editing.id)}`, "PUT", body)
+          : await api<{ project: Project }>("/api/projects", "POST", body);
+        put(project);
+        close();
+        flash("ok", `Saved ${project.name}.`);
+      },
+      (err) => {
+        if (err instanceof ApiError && err.status === 401) return;
+        formError.textContent = errorText(err);
+        formError.hidden = false;
+      },
+    );
+  });
+
+  await reload();
+
+  const params = new URLSearchParams(location.search);
+  const result = params.get("hackatime");
+  const target = params.get("edit");
+  if (result || target) history.replaceState(null, "", location.pathname);
+  if (target) {
+    const draft = takeDraft();
+    const project = target === "new" ? null : projects.find((p) => p.id === target);
+    if (project === null || (project && EDITABLE.includes(project.status))) open(project, draft?.id === target ? draft : null);
+  }
+  const message = result ? HACKATIME_RESULT[result] : undefined;
+  if (message) flash(...message);
+}
+
+async function referPage() {
+  const input = $<HTMLInputElement>("input[data-link]");
+  const copy = $<HTMLButtonElement>("[data-copy]");
+  const people = $("[data-people]");
+  const empty = $("[data-empty]");
+  const copyLabel = copy.textContent ?? "";
+  let reset = 0;
+
+  const selectAll = () => input.select();
+  input.addEventListener("focus", selectAll);
+  input.addEventListener("click", selectAll);
+  copy.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(input.value);
+      copy.textContent = "Copied";
+      clearTimeout(reset);
+      reset = window.setTimeout(() => (copy.textContent = copyLabel), 1800);
+    } catch {
+      input.focus();
+      input.select();
+      flash("error", "Couldn't copy the link. It's selected, so copy it manually.");
+    }
+  });
+
+  const { link, activeHours, referrals } = await api<Referrals>("/api/refer");
+  input.value = link;
+  copy.disabled = false;
+  if (typeof activeHours === "number") fill("[data-active-hours]", hours(activeHours));
+  const active = referrals.filter((r) => r.active).length;
+  fill("[data-count]", referrals.length ? `${active} active, ${referrals.length - active} passive` : "");
+  const ordered = [...referrals.filter((r) => r.active), ...referrals.filter((r) => !r.active)];
+  people.replaceChildren(
+    ...ordered.map((r) =>
+      h(
+        "li",
+        {},
+        h("span", { class: "who" }, r.name),
+        h("span", { class: "status", "data-status": r.active ? "active" : "passive" }, r.active ? "Active" : "Passive"),
+        h("span", { class: "when" }, date(r.at)),
+      ),
+    ),
+  );
+  people.hidden = !referrals.length;
+  empty.hidden = referrals.length > 0;
+}
+
+async function shopPage() {
+  const balanceValue = $("[data-balance]");
+  const ordersList = $("ul[data-orders]");
+  const empty = $("[data-empty]");
+  const zeroNotice = $("[data-zero]");
+  const promoNotice = $("[data-promo]");
+  const rateText = $("[data-rate]");
+  const tiles = [...document.querySelectorAll<HTMLElement>("li.prize[data-slug]")].map((tile) => ({
+    slug: tile.dataset.slug ?? "",
+    valueCents: Number(tile.dataset.valueCents),
+    per: tile.dataset.per || null,
+    price: tile.querySelector<HTMLElement>("[data-price]"),
+    regular: tile.querySelector<HTMLElement>("[data-regular]"),
+    qty: tile.querySelector<HTMLSelectElement>("select[data-qty]"),
+    button: tile.querySelector<HTMLButtonElement>("button[data-order]"),
+  }));
+  type Tile = (typeof tiles)[number];
+  let prizes = new Map<string, Prize>();
+  let orders: Order[] = [];
+  let available = 0;
+  let rate: RateInfo = { rate: 5, baseRate: 5, promo: null };
+
+  const quantity = (tile: Tile) => Number(tile.qty?.value ?? 1);
+  const cost = (tile: Tile) => orderShells(tile.valueCents, quantity(tile), rate.rate);
+
+  function refreshTile(tile: Tile) {
+    if (!tile.button) return;
+    const short = round(cost(tile) - available);
+    tile.button.disabled = short > 0 || tile.button.hasAttribute("aria-busy");
+    if (short > 0) tile.button.title = `You need ${formatShells(short)} more`;
+    else tile.button.removeAttribute("title");
+  }
+
+  function setBalance(balance: Balance) {
+    available = balance.available;
+    balanceValue.textContent = formatShells(available);
+    tiles.forEach(refreshTile);
+  }
+
+  function applyRate(next: RateInfo) {
+    rate = next;
+    rateText.textContent = dollars(rate.rate);
+    promoNotice.textContent = promoText(rate);
+    promoNotice.hidden = !rate.promo;
+    for (const tile of tiles) {
+      if (!tile.valueCents) continue;
+      const label = (r: number) => `${formatShells(shellsFor(tile.valueCents, r))}${perLabel(tile.per)}`;
+      if (tile.price) tile.price.textContent = label(rate.rate);
+      if (tile.regular) {
+        tile.regular.textContent = label(rate.baseRate);
+        tile.regular.hidden = rate.rate === rate.baseRate;
+      }
+      for (const option of tile.qty?.options ?? []) {
+        option.textContent = option.textContent!.replace(/\([^)]*\)$/, `(${formatShells(orderShells(tile.valueCents, Number(option.value), rate.rate))})`);
+      }
+      refreshTile(tile);
+    }
+  }
+
+  function orderLabel(order: Order) {
+    const per = prizes.get(order.prize)?.per;
+    if (per === "month") return `${order.prizeName}, ${plural(order.quantity, "month")}`;
+    if (per?.startsWith("$")) return `${order.prizeName}, $${Number(per.slice(1)) * order.quantity}`;
+    return order.quantity > 1 ? `${order.prizeName} x${order.quantity}` : order.prizeName;
+  }
+
+  function settle(result: OrderResult) {
+    orders = orders.some((o) => o.id === result.order.id) ? orders.map((o) => (o.id === result.order.id ? result.order : o)) : [result.order, ...orders];
+    setBalance(result.balance);
+    renderOrders();
+  }
+
+  function orderRow(order: Order) {
+    const end = h(
+      "div",
+      { class: "end" },
+      h("span", { class: "hours" }, formatShells(order.shells ?? order.hours)),
+      h("span", { class: "status", "data-status": order.status }, ORDER_STATUS[order.status] ?? order.status),
+    );
+    if (order.status === "pending") {
+      const cancel = h("button", { class: "btn quiet", type: "button" }, "Cancel");
+      confirmable(cancel, "Confirm cancel", () =>
+        resyncOnConflict(async () => {
+          const result = await api<OrderResult>(`/api/orders/cancel?id=${encodeURIComponent(order.id)}`, "POST");
+          settle(result);
+          flash("ok", `Cancelled ${orderLabel(result.order)}. The shells are back in your balance.`);
+        }),
+      );
+      end.append(cancel);
+    }
+    return h("li", { class: "order" }, h("span", { class: "what" }, orderLabel(order)), h("span", { class: "when" }, date(order.createdAt)), end);
+  }
+
+  function renderOrders() {
+    ordersList.replaceChildren(...orders.map(orderRow));
+    ordersList.hidden = !orders.length;
+    empty.hidden = orders.length > 0;
+  }
+
+  async function load() {
+    const shop = await api<Shop>("/api/shop");
+    prizes = new Map(shop.prizes.map((prize) => [prize.slug, prize]));
+    orders = shop.orders;
+    if (shop.rate) applyRate(shop.rate);
+    setBalance(shop.balance);
+    renderOrders();
+    zeroNotice.hidden = shop.balance.approved > 0 || shop.balance.available > 0;
+  }
+
+  async function resyncOnConflict(action: () => Promise<void>) {
+    try {
+      await action();
+    } catch (err) {
+      if (err instanceof ApiError && (err.status === 402 || err.status === 409)) await load().catch(() => {});
+      throw err;
+    }
+  }
+
+  await load();
+  whenPromoEnds(rate, () => void load().catch(() => {}));
+
+  for (const tile of tiles) {
+    const orderButton = tile.button;
+    if (!orderButton) continue;
+    const disarm = confirmable(
+      orderButton,
+      () => `Confirm ${formatShells(cost(tile))}`,
+      () =>
+        resyncOnConflict(async () => {
+          const result = await api<OrderResult>("/api/orders", "POST", { prize: tile.slug, quantity: quantity(tile), quoted: cost(tile) });
+          settle(result);
+          flash("ok", `Ordered ${orderLabel(result.order)}. It stays pending until Hack Club sends it.`);
+        }),
+      () => refreshTile(tile),
+    );
+    tile.qty?.addEventListener("change", () => {
+      disarm();
+      refreshTile(tile);
+    });
+  }
+
+}
+
+const pages: Record<string, () => Promise<void>> = { me: mePage, projects: projectsPage, refer: referPage, shop: shopPage };
+
+setUpSite();
+const page = pages[document.body.dataset.page ?? ""];
+if (page) page().catch(fail);

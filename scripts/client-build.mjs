@@ -15,7 +15,10 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import { buildTuiWat } from "./tui-build.mjs";
 import { createGuideRenderer, renderShop } from "./guide-pages.mjs";
-import { PRIZES } from "../src/lib/prizes.mjs";
+import { renderLanding } from "./landing-page.mjs";
+import { renderAppPages } from "./app-pages.mjs";
+import { llmsTxt, robotsTxt, shopCatalogJson, sitemapXml } from "./agent-files.mjs";
+import { PRIZES, prizeCatalog } from "../src/lib/prizes.mjs";
 import { assertNoSymlinks, assertRegularFile, readRegularFile } from "./safe-fs.mjs";
 
 const root = new URL("../", import.meta.url);
@@ -24,6 +27,9 @@ const distDir = new URL("../dist/", import.meta.url);
 const entry = new URL("../src/client/main.ts", import.meta.url);
 const workerEntry = new URL("../src/workers/tui-host.ts", import.meta.url);
 const shopEntry = new URL("../src/client/shop.ts", import.meta.url);
+const guidesEntry = new URL("../src/client/guides.ts", import.meta.url);
+const landingEntry = new URL("../src/client/landing.ts", import.meta.url);
+const appPagesEntry = new URL("../src/client/app.ts", import.meta.url);
 const tuisDir = new URL("../tuis/", import.meta.url);
 const registryFile = new URL(
   "../src/client/tui-registry.generated.ts",
@@ -238,8 +244,8 @@ function parseFrontmatter(text, where) {
 const printable = (s) =>
   typeof s === "string" && s.length >= 1 && s.length <= 80 && !/[^\x20-\x7e]/.test(s);
 
-async function buildGuides(iconVersion) {
-  const { renderGuide, renderIndex } = await createGuideRenderer({ iconVersion });
+async function buildGuides(iconVersion, script) {
+  const { renderGuide, renderIndex } = await createGuideRenderer({ iconVersion, script });
   const entries = [];
   const usedImages = new Map();
   let files = [];
@@ -308,23 +314,14 @@ async function buildGuides(iconVersion) {
   const source = `export type GuideEntry = { name: string; title: string; description: string; url: string; version: string };\n\nexport const GUIDES: GuideEntry[] = ${JSON.stringify(entries, null, 2)};\n`;
   const current = await readFile(guideRegistryFile, "utf8").catch(() => null);
   if (current !== source) await writeFile(guideRegistryFile, source);
+  return entries;
 }
 
-export async function buildClient() {
-  await rm(distDir, { recursive: true, force: true });
-  await mkdir(distDir, { recursive: true });
-  await buildTuiWat();
-  await buildTuis();
-  const icon = await readFile(new URL("ico.png", publicDir));
-  const iconVersion = createHash("sha256")
-    .update(icon)
-    .digest("hex")
-    .slice(0, 8);
-  await buildGuides(iconVersion);
-  const shop = await build({
-    entryPoints: [shopEntry.pathname],
+async function bundlePage(entryUrl, name) {
+  const result = await build({
+    entryPoints: [entryUrl.pathname],
     outdir: distDir.pathname,
-    entryNames: "shop-[hash]",
+    entryNames: `${name}-[hash]`,
     bundle: true,
     format: "esm",
     target: "es2022",
@@ -332,8 +329,54 @@ export async function buildClient() {
     legalComments: "none",
     metafile: true,
   });
-  const shopScript = "/" + path.basename(Object.keys(shop.metafile.outputs)[0]);
-  await writeFile(new URL("shop.html", distDir), renderShop({ prizes: PRIZES, iconVersion, script: shopScript }));
+  return "/" + path.basename(Object.keys(result.metafile.outputs)[0]);
+}
+
+async function writeDist(rel, content) {
+  const target = new URL(rel, distDir);
+  await mkdir(new URL("./", target), { recursive: true });
+  await writeFile(target, content);
+}
+
+async function writeSitePages({ origin, iconVersion, guides, shopScript, appPagesScript }) {
+  const catalog = prizeCatalog();
+  for (const [rel, page] of Object.entries(renderAppPages({ iconVersion, script: appPagesScript, catalog }))) {
+    await writeDist(rel, page);
+  }
+  await writeDist("shop/public.html", renderShop({ prizes: PRIZES, catalog, origin, iconVersion, script: shopScript }));
+  await writeDist("shop/public.json", `${JSON.stringify(shopCatalogJson({ origin, catalog }), null, 2)}\n`);
+  await writeDist("llms.txt", llmsTxt({ origin, catalog, guides }));
+  await writeDist("guides.json", `${JSON.stringify(guides.map(({ title, url, description }) => ({ title, url, description })))}\n`);
+  await writeDist("robots.txt", robotsTxt(origin));
+  await writeDist("sitemap.xml", sitemapXml({ origin, guides }));
+}
+
+export async function buildClient() {
+  await rm(distDir, { recursive: true, force: true });
+  await mkdir(distDir, { recursive: true });
+  await buildTuiWat();
+  await buildTuis();
+  const origin = new URL(process.env.APP_URL || "https://tty.hackclub.com").origin;
+  const icon = await readFile(new URL("ico.png", publicDir));
+  const iconVersion = createHash("sha256")
+    .update(icon)
+    .digest("hex")
+    .slice(0, 8);
+  const guides = await buildGuides(iconVersion, await bundlePage(guidesEntry, "guides"));
+  const shopScript = await bundlePage(shopEntry, "shop");
+  const landingScript = await bundlePage(landingEntry, "landing");
+  const appPagesScript = await bundlePage(appPagesEntry, "app-pages");
+  const versioned = async (rel) =>
+    `/${rel}?v=${createHash("sha256").update(await readFile(new URL(rel, publicDir))).digest("hex").slice(0, 8)}`;
+  const landingAssets = {
+    icon: await versioned("landing/icon.webp"),
+    sticker: await versioned("landing/sticker.webp"),
+    og: await versioned("landing/og.jpg"),
+  };
+  await writeFile(
+    new URL("index.html", distDir),
+    renderLanding({ iconVersion, script: landingScript, assets: landingAssets, origin }),
+  );
 
   const worker = await build({
     entryPoints: [workerEntry.pathname],
@@ -380,12 +423,13 @@ export async function buildClient() {
   const art = await asciiArt();
   const cols = Math.max(...art.split("\n").map((l) => l.length));
   await writeFile(
-    new URL("index.html", distDir),
+    new URL("terminal.html", distDir),
     html(art, cols, ghosttyChunk, iconVersion, appVersion),
   );
+  await writeSitePages({ origin, iconVersion, guides, shopScript, appPagesScript });
 
   for (const rel of await walk(distDir)) {
-    if (/\.(br|gz)$/.test(rel) || !/\.(html|js|css|wasm|svg|txt)$/.test(rel))
+    if (/\.(br|gz)$/.test(rel) || !/\.(html|js|css|wasm|svg|txt|json|xml)$/.test(rel))
       continue;
     await compress(new URL(rel, distDir).pathname);
   }

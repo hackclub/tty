@@ -1,0 +1,50 @@
+export type Slack = { ok: boolean; already?: boolean; reason?: string };
+export type User = { name: string; slackId: string; dev?: boolean };
+export type Me = { user: User | null; slack?: Slack; channelUrl?: string | null };
+
+let mePromise: Promise<Me> | null = null;
+
+export function loadMe(): Promise<Me> {
+  mePromise ??= fetch("/api/auth/me", { cache: "no-store" })
+    .then((res) => res.json().then((me: Me) => (res.ok ? me : { user: null })))
+    .catch(() => ({ user: null }));
+  return mePromise;
+}
+
+export const initial = (name: string) => [...name.trim()][0]?.toUpperCase() ?? "?";
+
+function closeTab(tab: HTMLElement) {
+  if (!tab.hasAttribute("data-current")) return tab.remove();
+  const neighbor = (tab.nextElementSibling?.matches(".tab") ? tab.nextElementSibling : tab.previousElementSibling) as HTMLElement | null;
+  const link = neighbor?.querySelector("a");
+  if (link) location.href = link.href;
+}
+
+function revealCurrentTab() {
+  const tabs = document.querySelector<HTMLElement>(".tabs");
+  const current = tabs?.querySelector<HTMLElement>(".tab[data-current]");
+  if (!tabs || !current) return;
+  const box = tabs.getBoundingClientRect();
+  const tab = current.getBoundingClientRect();
+  if (tab.left >= box.left && tab.right <= box.right - 32) return;
+  tabs.scrollLeft += tab.left - box.left - (box.width - tab.width) / 2;
+}
+
+async function showChip(chip: HTMLElement) {
+  const { user } = await loadMe();
+  if (!user) return;
+  chip.querySelector(".avatar")!.textContent = initial(user.name);
+  chip.querySelector(".me-name")!.textContent = user.name.trim();
+  chip.setAttribute("aria-label", `Your account, ${user.name.trim()}`);
+  chip.hidden = false;
+  revealCurrentTab();
+}
+
+export function setUpSite() {
+  for (const button of document.querySelectorAll<HTMLButtonElement>(".tab .close")) {
+    button.addEventListener("click", () => closeTab(button.closest<HTMLElement>(".tab")!));
+  }
+  revealCurrentTab();
+  const chip = document.querySelector<HTMLElement>(".me-chip");
+  if (chip) void showChip(chip);
+}

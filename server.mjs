@@ -1,9 +1,10 @@
 import { createServer } from "node:http";
-import { createReadStream, existsSync, realpathSync, statSync, watch } from "node:fs";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { createReadStream, existsSync, readFileSync, realpathSync, statSync, watch } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import path from "node:path";
-import { createFerry } from "@jeremy46231/ferry";
 import { createChat } from "./server/chat.mjs";
 import { buildClient } from "./scripts/client-build.mjs";
 import { authPage, authPageHeaders } from "./server/auth-page.mjs";
@@ -12,6 +13,10 @@ import { HCA, SCOPES, STATE_COOKIE, exchangeCode, hcaConfig, redirectUri, slackD
 import { clearSession, getSession, isBanned, setSession } from "./server/session.mjs";
 import { inviteToChannel, isSlackId, slackConfig } from "./server/slack-invite.mjs";
 import { rsvpStore } from "./server/rsvp-store.mjs";
+import { appStore, REFERRAL_CODE } from "./server/app-store.mjs";
+import { MOVED_PAGES, appRoutes, isAccountPage } from "./server/app-api.mjs";
+import { refreshIdentity } from "./server/identity-store.mjs";
+import { startUnifiedWorker } from "./server/unified.mjs";
 import { sanitize } from "./src/lib/chat-shared.mjs";
 
 const dist = fileURLToPath(new URL("./dist/", import.meta.url));
@@ -20,19 +25,11 @@ const dev = process.env.NODE_ENV !== "production";
 const secure = process.env.NODE_ENV === "production";
 const MAX_NAME = 32;
 const authLimit = createRateLimiter({ limit: 20, windowMs: 60_000 });
-const ferry = createFerry({
-  basePath: "/submit",
-  hackClubAuth: {
-    clientId: process.env.FERRY_HCA_CLIENT_ID || process.env.HCA_CLIENT_ID,
-    clientSecret: process.env.FERRY_HCA_CLIENT_SECRET || process.env.HCA_CLIENT_SECRET,
-    scopes: ["openid", "profile", "email", "name", "slack_id", "verification_status", "birthdate", "address"],
-  },
-});
-const ferryPrefix = ferry.config.basePath;
+const LEGACY_SUBMIT = "/submit";
 
 if (!dev && !process.env.APP_URL) throw new Error("APP_URL must be set in production");
 
-if (dev || !existsSync(path.join(dist, "index.html"))) await buildClient();
+if (dev || !existsSync(path.join(dist, "terminal.html"))) await buildClient();
 
 const TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -48,10 +45,43 @@ const TYPES = {
   ".ico": "image/x-icon",
   ".svg": "image/svg+xml",
   ".txt": "text/plain; charset=utf-8",
+  ".xml": "application/xml; charset=utf-8",
 };
 
-function page(res, title, detail, ok, status = ok ? 200 : 400) {
-  return html(res, status, authPage(title, detail, ok), { ...authPageHeaders, "cache-control": "no-store" });
+const RELOAD_TAG = `<script type="module" src="/__reload.js"></script>`;
+const RELOAD_CLIENT = `let opened = false;
+const events = new EventSource("/__reload");
+events.addEventListener("reload", () => location.reload());
+events.addEventListener("open", () => {
+  if (opened) location.reload();
+  opened = true;
+});
+`;
+const reloadClients = new Set();
+const runBuild = promisify(execFile);
+
+function reloadStream(req, res) {
+  res.writeHead(200, withSecurityHeaders({ "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" }));
+  res.write(": connected\n\n");
+  reloadClients.add(res);
+  req.on("close", () => reloadClients.delete(res));
+}
+
+function reloadPages() {
+  for (const client of reloadClients) client.write("event: reload\ndata: \n\n");
+}
+
+const NEXT_COOKIE = "tty_next";
+const clearAuthCookie = (name) => serializeCookie(name, "", { path: "/api/auth", maxAge: 0 });
+
+function safeNext(value) {
+  return typeof value === "string" && value.length <= 200 && /^\/(?![/\\])[\w\-./]*$/.test(value) ? value : null;
+}
+
+function page(res, title, detail, ok, status = ok ? 200 : 400, next = null) {
+  const headers = { ...authPageHeaders, "cache-control": "no-store" };
+  if (next) headers["set-cookie"] = clearAuthCookie(NEXT_COOKIE);
+  return html(res, status, authPage(title, detail, ok, { next }), headers);
 }
 
 const distReal = realpathSync(dist);
@@ -83,6 +113,10 @@ async function serveStatic(req, res, pathname) {
   const filePath = contained(lexical);
   if (!filePath) return send(res, 404, "not found\n", { "content-type": "text/plain" });
   const stat = statSync(filePath);
+  if (dev && filePath.endsWith(".html")) {
+    const body = readFileSync(filePath, "utf8").replace("</body>", `${RELOAD_TAG}\n</body>`);
+    return send(res, 200, req.method === "HEAD" ? "" : body, { "content-type": TYPES[".html"], "cache-control": "no-store" });
+  }
 
   let file = filePath;
   let encoding = "";
@@ -107,7 +141,7 @@ async function serveStatic(req, res, pathname) {
         ? "public, max-age=31536000, immutable"
         : ext === ".wasm"
           ? "public, max-age=0, stale-while-revalidate=31536000"
-          : /\.(html|js)$/.test(filePath) || pathname === "/ico.png"
+          : /\.(html|js|json|txt|xml)$/.test(filePath) || pathname === "/ico.png"
             ? "no-cache"
             : "public, max-age=31536000, immutable",
     etag,
@@ -117,7 +151,7 @@ async function serveStatic(req, res, pathname) {
     headers.vary = "Accept-Encoding";
   }
   if (req.headers["if-none-match"] === etag) {
-    res.writeHead(304, withSecurityHeaders({ etag, "cache-control": headers["cache-control"], vary: headers.vary }));
+    res.writeHead(304, withSecurityHeaders({ etag, "cache-control": headers["cache-control"], ...(headers.vary && { vary: headers.vary }) }));
     return res.end();
   }
   res.writeHead(200, withSecurityHeaders(headers));
@@ -138,6 +172,7 @@ function login(req, res, url) {
   }
 
   const state = randomBytes(16).toString("base64url");
+  const next = safeNext(url.searchParams.get("next"));
   const target = new URL(`${HCA}/oauth/authorize`);
   target.searchParams.set("client_id", clientId);
   target.searchParams.set("redirect_uri", redirectUri(origin(req)));
@@ -148,25 +183,45 @@ function login(req, res, url) {
   send(res, 307, "", {
     location: target.toString(),
     "cache-control": "no-store",
-    "set-cookie": serializeCookie(STATE_COOKIE, state, {
-      httpOnly: true,
-      sameSite: "Lax",
-      secure,
-      path: "/api/auth",
-      maxAge: 600,
-    }),
+    "set-cookie": [
+      serializeCookie(STATE_COOKIE, state, { httpOnly: true, sameSite: "Lax", secure, path: "/api/auth", maxAge: 600 }),
+      next ? serializeCookie(NEXT_COOKIE, next, { httpOnly: true, sameSite: "Lax", secure, path: "/api/auth", maxAge: 600 }) : clearAuthCookie(NEXT_COOKIE),
+    ],
   });
 }
 
 const PENDING_TTL_MS = 2 * 60_000;
 const pendingSlack = new Map();
 
-async function recordSignup(signup) {
+const REF_COOKIE = "tty_ref";
+
+async function recordSignup(signup, ref) {
   try {
-    await rsvpStore.add(signup);
+    const { created } = await rsvpStore.add(signup);
+    if (created && ref) await appStore.recordReferral(signup.slackId, ref);
   } catch (err) {
     console.error("signup record failed", err);
   }
+}
+
+function captureReferral(res, url) {
+  const code = (url.searchParams.get("ref") ?? "").toLowerCase();
+  const headers = { location: "/", "cache-control": "no-store" };
+  if (REFERRAL_CODE.test(code)) {
+    headers["set-cookie"] = serializeCookie(REF_COOKIE, code, { httpOnly: true, sameSite: "Lax", secure, path: "/api/auth", maxAge: 30 * 24 * 60 * 60 });
+  }
+  return send(res, 302, "", headers);
+}
+
+function pagePath(pathname) {
+  let decoded;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    return pathname;
+  }
+  const trimmed = decoded.replace(/\.(br|gz)$/, "").replace(/\/index\.html$/, "").replace(/\.html$/, "");
+  return trimmed.length > 1 ? trimmed.replace(/\/+$/, "") : trimmed || "/";
 }
 
 function slackSummary(slack) {
@@ -184,45 +239,54 @@ function takePendingSlack(slackId) {
 
 async function callback(req, res, url) {
   const params = url.searchParams;
-  if (params.get("error")) return page(res, "login cancelled", "you can close this window and try again.", false);
+  const cookies = parseCookies(req.headers.cookie);
+  const next = safeNext(cookies.get(NEXT_COOKIE) ?? "");
+  const fail = (title, detail, status) => page(res, title, detail, false, status, next);
+  if (params.get("error")) return fail("login cancelled", next ? "nothing changed. you can try again any time." : "you can close this window and try again.");
 
   const state = params.get("state") ?? "";
-  const expected = parseCookies(req.headers.cookie).get(STATE_COOKIE) ?? "";
+  const expected = cookies.get(STATE_COOKIE) ?? "";
   const stateBytes = Buffer.from(state);
   const expectedBytes = Buffer.from(expected);
   if (!state || stateBytes.length !== expectedBytes.length || !timingSafeEqual(stateBytes, expectedBytes)) {
-    return page(res, "login expired", "run `hc auth login` again from the terminal.", false);
+    return fail("login expired", next ? "try logging in again." : "run `hc auth login` again from the terminal.");
   }
 
   const code = params.get("code");
-  if (!code) return page(res, "login failed", "no authorization code was returned.", false);
+  if (!code) return fail("login failed", "no authorization code was returned.");
 
   try {
-    const info = await userInfo(await exchangeCode(code, redirectUri(origin(req))));
+    const accessToken = await exchangeCode(code, redirectUri(origin(req)));
+    const info = await userInfo(accessToken);
     if (!info.slack_id) {
-      return page(
-        res,
-        "no Slack account linked",
-        "chat is for Hack Club Slack members. Link Slack to your Hack Club Auth account, then try again.",
-        false,
-      );
+      return fail("no Slack account linked", "tty is for Hack Club Slack members. Link Slack to your Hack Club Auth account, then try again.");
     }
 
-    if (!isSlackId(info.slack_id)) return page(res, "no Slack account linked", "the Slack account on your Hack Club Auth profile isn't valid.", false);
-    if (isBanned(info.slack_id)) return page(res, "this account can't sign in", "contact the organizers if you think this is a mistake.", false, 403);
+    if (!isSlackId(info.slack_id)) return fail("no Slack account linked", "the Slack account on your Hack Club Auth profile isn't valid.");
+    if (isBanned(info.slack_id)) return fail("this account can't sign in", "contact the organizers if you think this is a mistake.", 403);
 
     const raw = (await slackDisplayName(info.slack_id)) ?? info.nickname ?? info.name ?? info.slack_id;
     const name = sanitize(raw).slice(0, MAX_NAME) || info.slack_id;
     const headers = { "cache-control": "no-store" };
     setSession(headers, { sub: info.sub, slackId: info.slack_id, name });
-    const clear = serializeCookie(STATE_COOKIE, "", { path: "/api/auth", maxAge: 0 });
-    headers["set-cookie"] = [...(Array.isArray(headers["set-cookie"]) ? headers["set-cookie"] : [headers["set-cookie"]]), clear];
-    const [slack] = await Promise.all([inviteToChannel(info.slack_id), recordSignup({ slackId: info.slack_id, name, sub: info.sub })]);
+    headers["set-cookie"] = [
+      ...(Array.isArray(headers["set-cookie"]) ? headers["set-cookie"] : [headers["set-cookie"]]),
+      clearAuthCookie(STATE_COOKIE),
+      clearAuthCookie(NEXT_COOKIE),
+    ];
+    const ref = cookies.get(REF_COOKIE) ?? "";
+    if (ref) headers["set-cookie"].push(clearAuthCookie(REF_COOKIE));
+    const [slack] = await Promise.all([
+      inviteToChannel(info.slack_id),
+      recordSignup({ slackId: info.slack_id, name, sub: info.sub }, ref),
+      refreshIdentity(info.slack_id, accessToken, info),
+    ]);
     pendingSlack.set(info.slack_id, { slack, expires: Date.now() + PENDING_TTL_MS });
+    if (next) return send(res, 303, "", { ...headers, location: next });
     return html(res, 200, authPage(`logged in as ${name}`, `${slackSummary(slack)}. you can close this window and go back to the terminal.`, true), { ...authPageHeaders, ...headers });
   } catch (err) {
     console.error("hca callback failed", err);
-    return page(res, "login failed", "something went wrong talking to Hack Club Auth. try again.", false, 502);
+    return fail("login failed", "something went wrong talking to Hack Club Auth. try again.", 502);
   }
 }
 
@@ -232,7 +296,7 @@ function me(req, res) {
   const slack = takePendingSlack(user.slackId);
   const channel = slackConfig()?.channel;
   return json(res, 200, {
-    user: { name: user.name, slackId: user.slackId },
+    user: { name: user.name, slackId: user.slackId, ...(user.dev && { dev: true }) },
     ...(slack && { slack, channelUrl: channel ? `https://hackclub.slack.com/archives/${channel}` : null }),
   });
 }
@@ -255,19 +319,19 @@ function limited(handler) {
   };
 }
 
-const ferryHandler = ferry.middleware();
-const ferryRoute = limited((req, res) => {
-  for (const [name, value] of Object.entries(withSecurityHeaders({ "cache-control": "no-store" }))) res.setHeader(name, value);
-  return ferryHandler(req, res, () => json(res, 404, { error: "not found" }));
-});
-
 const routes = {
   "/api/auth/login": limited((req, res, url) => (req.method === "GET" ? login(req, res, url) : json(res, 405, { error: "method not allowed" }))),
   "/api/auth/callback": limited((req, res, url) =>
     req.method === "GET" ? callback(req, res, url) : json(res, 405, { error: "method not allowed" })),
   "/api/auth/me": (req, res) => (req.method === "GET" ? me(req, res) : json(res, 405, { error: "method not allowed" })),
   "/api/auth/logout": (req, res) => (req.method === "POST" ? logout(req, res) : json(res, 405, { error: "method not allowed" })),
+  ...appRoutes,
 };
+
+if (dev) {
+  routes["/__reload"] = reloadStream;
+  routes["/__reload.js"] = (req, res) => send(res, 200, RELOAD_CLIENT, { "content-type": TYPES[".js"], "cache-control": "no-store" });
+}
 
 const server = createServer((req, res) => {
   if (req.headers["next-action"] !== undefined) {
@@ -276,8 +340,8 @@ const server = createServer((req, res) => {
   }
   try {
     const url = baseUrl(req);
-    if (url.pathname === ferryPrefix || url.pathname.startsWith(`${ferryPrefix}/`)) {
-      return void ferryRoute(req, res, url);
+    if (url.pathname === LEGACY_SUBMIT || url.pathname.startsWith(`${LEGACY_SUBMIT}/`)) {
+      return void send(res, 302, "", { location: "/me/projects", "cache-control": "no-store" });
     }
     const route = routes[url.pathname];
     if (route) return void Promise.resolve(route(req, res, url)).catch((err) => {
@@ -286,6 +350,13 @@ const server = createServer((req, res) => {
       else res.destroy();
     });
     if (url.pathname.startsWith("/api/")) return json(res, 404, { error: "not found" });
+    if (req.method === "GET" && url.pathname === "/" && url.searchParams.has("ref")) return void captureReferral(res, url);
+    const pagePathname = pagePath(url.pathname);
+    const moved = MOVED_PAGES.get(pagePathname);
+    if (moved) return void send(res, 302, "", { location: `${moved}${url.search}`, "cache-control": "no-store" });
+    if (isAccountPage(pagePathname) && !getSession(req)) {
+      return void send(res, 302, "", { location: `/api/auth/login?next=${encodeURIComponent(pagePathname)}`, "cache-control": "no-store" });
+    }
     return void Promise.resolve(serveStatic(req, res, url.pathname)).catch((err) => {
       console.error("static failed:", err);
       if (!res.headersSent) send(res, 500, "internal server error\n", { "content-type": "text/plain" });
@@ -324,10 +395,11 @@ if (dev) {
     do {
       pending = false;
       try {
-        await buildClient();
+        await runBuild(process.execPath, [fileURLToPath(new URL("./scripts/client-build.mjs", import.meta.url))]);
         console.log("client rebuilt");
+        reloadPages();
       } catch (err) {
-        console.error("client rebuild failed:", err);
+        console.error("client rebuild failed:", err.stderr || err);
       }
     } while (pending);
     running = false;
@@ -344,4 +416,5 @@ if (dev) {
   }
 }
 
+startUnifiedWorker();
 server.listen(port, () => console.log(`> ready on http://localhost:${port} (${dev ? "dev" : "production"})`));

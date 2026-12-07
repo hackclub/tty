@@ -1,5 +1,13 @@
 export const HCA = "https://auth.hackclub.com";
-export const SCOPES = "openid profile slack_id";
+const DEFAULT_SCOPES = "openid profile email name slack_id verification_status basic_info birthdate address";
+const REQUIRED_SCOPES = ["openid", "slack_id"];
+
+export function resolveScopes(override = process.env.HCA_SCOPES) {
+  const requested = (override ?? "").split(/\s+/).filter(Boolean);
+  return [...new Set([...REQUIRED_SCOPES, ...(requested.length ? requested : DEFAULT_SCOPES.split(" "))])].join(" ");
+}
+
+export const SCOPES = resolveScopes();
 export const STATE_COOKIE = "tty_oauth_state";
 
 export function hcaConfig() {
@@ -41,6 +49,16 @@ export async function userInfo(accessToken) {
   });
   if (!res.ok) throw new Error(`userinfo failed (${res.status})`);
   return res.json();
+}
+
+export async function hcaIdentity(accessToken) {
+  const res = await fetch(`${HCA}/api/v1/me`, {
+    headers: { Authorization: `Bearer ${accessToken}`, accept: "application/json" },
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!res.ok) throw new Error(`identity request failed (${res.status})`);
+  const data = await res.json();
+  return data?.identity && typeof data.identity === "object" ? data.identity : {};
 }
 
 export async function slackDisplayName(slackId) {

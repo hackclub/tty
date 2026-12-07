@@ -1,9 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { WebSocketServer } from "ws";
 import { CHAT_PATH, MAX_MESSAGE_LENGTH, sanitize } from "../src/lib/chat-shared.mjs";
-import { SESSION_COOKIE } from "../src/lib/session-token.mjs";
 import { sameOrigin } from "./http.mjs";
-import { chatId, sessionFromToken } from "./session.mjs";
+import { chatId, getSession } from "./session.mjs";
 import { createSlackBridge } from "./slack.mjs";
 
 const MAX_CONNECTIONS = 500;
@@ -17,20 +16,6 @@ const CLOSE_NORMAL = 1000;
 const CLOSE_POLICY = 1008;
 const CLOSE_UNAUTHORIZED = 4001;
 const CLOSE_REFUSED = 4003;
-
-function cookie(header, name) {
-  for (const part of (header ?? "").split(";")) {
-    const i = part.indexOf("=");
-    if (i > 0 && part.slice(0, i).trim() === name) {
-      try {
-        return decodeURIComponent(part.slice(i + 1).trim());
-      } catch {
-        return null;
-      }
-    }
-  }
-  return null;
-}
 
 export function createChat() {
   const wss = new WebSocketServer({ noServer: true, maxPayload: 4096 });
@@ -149,7 +134,7 @@ export function createChat() {
       socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
       return;
     }
-    const user = sessionFromToken(cookie(req.headers.cookie, SESSION_COOKIE));
+    const user = getSession(req);
     if (!user) return reject(CLOSE_UNAUTHORIZED, "not logged in");
     wss.handleUpgrade(req, socket, head, (ws) => wss.emit("connection", ws, user));
   }

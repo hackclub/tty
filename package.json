@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "node server.mjs",
+    "dev": "node --import ./scripts/load-env.mjs --watch-path=server.mjs --watch-path=server server.mjs",
     "build": "node scripts/client-build.mjs",
     "start": "NODE_ENV=production node server.mjs",
     "typecheck": "tsc --noEmit",
@@ -11,7 +11,6 @@
     "postinstall": "node scripts/patch-ghostty-web.mjs"
   },
   "dependencies": {
-    "@jeremy46231/ferry": "^0.4.0",
     "ghostty-web": "^0.4.0",
     "pg": "^8.23.1",
     "ws": "^8.22.1"

@@ -117,9 +117,6 @@ async function boot() {
       lazyCommand("shop", [["hc shop", "open the prize shop in your browser"]], async () => (await import("../lib/features/shop")).shopCommand),
     );
     shell.register(
-      lazyCommand("submit", [["hc submit", "submit your project in your browser"]], async () => (await import("../lib/features/submit")).submitCommand),
-    );
-    shell.register(
       lazyCommand("guide", [["hc guide [name]", "open the guides in your browser"]], async () => (await import("../lib/features/guide")).guideCommand),
     );
     for (const tui of TUIS) {

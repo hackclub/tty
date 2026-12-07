@@ -1,4 +1,7 @@
 import { pixelate } from "../lib/ansi-image";
+import { loadMe, setUpSite } from "./site";
+import { formatShells, perLabel, shellsFor } from "../lib/shells.mjs";
+import { dollars, loadRate, promoText, whenPromoEnds, type RateInfo } from "../lib/shop-rate";
 
 const DISSOLVE = [32, 18, 10];
 const SHARPEN = [14, 20, 28, 40, 56, 80, 112, 150, 190];
@@ -166,3 +169,42 @@ addEventListener("popstate", () => {
 
 const initial = location.hash.slice(1);
 if (initial) void show(initial, false);
+
+setUpSite();
+
+const orderLabel = document.querySelector<HTMLElement>("[data-order-label]");
+if (orderLabel) {
+  void loadMe().then(({ user }) => {
+    if (user) orderLabel.textContent = "Open your shop";
+  });
+}
+
+function applyRate(rate: RateInfo) {
+  const rateText = document.querySelector<HTMLElement>("[data-rate]");
+  if (rateText) rateText.textContent = dollars(rate.rate);
+  const promo = document.querySelector<HTMLElement>("[data-promo]");
+  if (promo) {
+    promo.textContent = promoText(rate);
+    promo.hidden = !rate.promo;
+  }
+  for (const price of document.querySelectorAll<HTMLElement>("[data-price][data-value-cents]")) {
+    const value = Number(price.dataset.valueCents);
+    if (!value) continue;
+    const label = (r: number) => `${formatShells(shellsFor(value, r))}${perLabel(price.dataset.per || null)}`;
+    price.textContent = label(rate.rate);
+    const regular = price.previousElementSibling;
+    if (regular instanceof HTMLElement && regular.hasAttribute("data-regular")) {
+      regular.textContent = label(rate.baseRate);
+      regular.hidden = rate.rate === rate.baseRate;
+    }
+  }
+}
+
+async function refreshRate() {
+  const rate = await loadRate();
+  if (!rate) return;
+  applyRate(rate);
+  whenPromoEnds(rate, () => void refreshRate());
+}
+
+void refreshRate();

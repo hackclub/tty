@@ -1,3 +1,5 @@
+import { BASE_RATE, HOUR_VALUE_CENTS, formatShells, perLabel, shellsFor } from "./shells.mjs";
+
 export const PRIZES = [
   {
     name: "Steam gift card",
@@ -198,3 +200,53 @@ export const PRIZES = [
     description: "A wireless gamepad with switchable layouts for desktop and consoles.",
   },
 ];
+
+export function prizeSlug(prize) {
+  return prize.name
+    .normalize("NFKD")
+    .replace(/[̀-ͯ]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "");
+}
+
+export function prizeCost(prize) {
+  const match = /^(\d+(?:\.\d+)?)h(?:\/(\$\d+|mo))?$/.exec(prize.hours);
+  if (!match) throw new Error(`prize ${prize.name}: unreadable hours ${prize.hours}`);
+  const per = match[2] === "mo" ? "month" : (match[2] ?? null);
+  return { hours: Number(match[1]), per, maxQuantity: per === "month" ? 12 : per ? 20 : 1 };
+}
+
+export function findPrize(slug) {
+  return PRIZES.find((prize) => prizeSlug(prize) === slug) ?? null;
+}
+
+export function prizeValueCents(cost, quantity = 1) {
+  return Math.round(cost.hours * HOUR_VALUE_CENTS) * quantity;
+}
+
+export function costLabel(cost, rate = BASE_RATE) {
+  return `${formatShells(shellsFor(prizeValueCents(cost), rate))}${perLabel(cost.per)}`;
+}
+
+export function prizeCatalog({ rate = BASE_RATE, baseRate = BASE_RATE } = {}) {
+  return PRIZES.map((prize) => {
+    const cost = prizeCost(prize);
+    const valueCents = prizeValueCents(cost);
+    return {
+      slug: prizeSlug(prize),
+      name: prize.name,
+      category: prize.category,
+      description: prize.description,
+      image: prize.image,
+      url: prize.url ?? null,
+      per: cost.per,
+      maxQuantity: cost.maxQuantity,
+      valueCents,
+      shells: shellsFor(valueCents, rate),
+      regularShells: shellsFor(valueCents, baseRate),
+      label: costLabel(cost, rate),
+      regularLabel: costLabel(cost, baseRate),
+    };
+  });
+}

@@ -6,6 +6,6 @@ export const GUIDES: GuideEntry[] = [
     "title": "making your first TUI with opentui",
     "description": "a todo app in your terminal using react, bun and opentui",
     "url": "/guides/opentui",
-    "version": "aeb3f9a2"
+    "version": "f5752565"
   }
 ];

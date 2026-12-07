@@ -1,0 +1,325 @@
+import { randomBytes } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { findPrize, prizeCatalog, prizeCost, prizeSlug, prizeValueCents } from "../src/lib/prizes.mjs";
+import { formatShells, orderShells } from "../src/lib/shells.mjs";
+import { llmsTxt, shopCatalogJson } from "../scripts/agent-files.mjs";
+import { getRates, rateAt, rateInfo } from "./rates.mjs";
+import { sanitize } from "../src/lib/chat-shared.mjs";
+import { ACTIVE_REFERRAL_HOURS, appStore, StoreError } from "./app-store.mjs";
+import { HackatimeError, connectHackatime, hackatimeAuthorizeUrl, hackatimeConfigured, hackatimeConnected, hackatimeProjects } from "./hackatime.mjs";
+import { clientIp, createRateLimiter, json, origin, parseCookies, sameOrigin, send, serializeCookie } from "./http.mjs";
+import { identityProblem, identityStatus } from "./identity-store.mjs";
+import { getSession } from "./session.mjs";
+import { screenshotUrlProblem } from "./unified.mjs";
+
+const ACCOUNT_ROOT = "/me";
+export const isAccountPage = (path) => path === ACCOUNT_ROOT || path.startsWith(`${ACCOUNT_ROOT}/`);
+export const MOVED_PAGES = new Map([
+  ["/projects", "/me/projects"],
+  ["/shop", "/me/shop"],
+  ["/refer", "/me/refer"],
+]);
+
+const MAX_BODY = 16 * 1024;
+const writeLimit = createRateLimiter({ limit: 60, windowMs: 60_000 });
+const hackatimeLimit = createRateLimiter({ limit: 20, windowMs: 60_000 });
+const HACKATIME_STATE_COOKIE = "tty_hackatime_state";
+const HACKATIME_COOKIE_PATH = "/api/hackatime";
+
+class BadRequest extends StoreError {
+  constructor(message) {
+    super(400, message);
+  }
+}
+
+function readJson(req) {
+  return new Promise((resolve, reject) => {
+    if (!String(req.headers["content-type"] ?? "").startsWith("application/json")) return reject(new BadRequest("expected a JSON body"));
+    let size = 0;
+    const chunks = [];
+    req.on("data", (chunk) => {
+      size += chunk.length;
+      if (size > MAX_BODY) {
+        reject(new StoreError(413, "request body too large"));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      try {
+        const value = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+        if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error();
+        resolve(value);
+      } catch {
+        reject(new BadRequest("invalid JSON body"));
+      }
+    });
+    req.on("error", reject);
+  });
+}
+
+function text(value, max, label, { required = false, multiline = false } = {}) {
+  const raw = typeof value === "string" ? value : "";
+  const clean = multiline
+    ? raw
+        .split(/\r\n?|\n/)
+        .map(sanitize)
+        .join("\n")
+        .replace(/\n{3,}/g, "\n\n")
+        .trim()
+    : sanitize(raw).trim();
+  if (required && !clean) throw new BadRequest(`${label} is required`);
+  if (clean.length > max) throw new BadRequest(`${label} must be at most ${max} characters`);
+  return clean;
+}
+
+function link(value, label) {
+  const raw = typeof value === "string" ? value.trim() : "";
+  if (!raw) return "";
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new BadRequest(`${label} must be a full URL`);
+  }
+  if (!["http:", "https:"].includes(url.protocol) || raw.length > 300) throw new BadRequest(`${label} must be an http(s) URL under 300 characters`);
+  return url.href;
+}
+
+function hackatimeNames(value) {
+  const list = Array.isArray(value) ? value : typeof value === "string" ? value.split(",") : [];
+  const names = [...new Set(list.map((name) => text(name, 80, "Hackatime project name")).filter(Boolean))];
+  if (names.length > 10) throw new BadRequest("list at most 10 Hackatime projects");
+  return names;
+}
+
+function aiFields(body) {
+  if (typeof body.usedAi !== "boolean") throw new BadRequest("say whether you used AI to build this");
+  return { usedAi: body.usedAi, aiUsage: body.usedAi ? text(body.aiUsage, 500, "how you used AI", { required: true, multiline: true }) : "" };
+}
+
+function screenshotLink(value) {
+  const url = link(value, "screenshot");
+  const problem = url && screenshotUrlProblem(url);
+  if (problem) throw new BadRequest(problem);
+  return url;
+}
+
+function projectFields(body) {
+  return {
+    name: text(body.name, 80, "name", { required: true }),
+    description: text(body.description, 1000, "description", { multiline: true }),
+    codeUrl: link(body.codeUrl, "code URL"),
+    demoUrl: link(body.demoUrl, "demo URL"),
+    hackatimeProjects: hackatimeNames(body.hackatimeProjects),
+    screenshotUrl: screenshotLink(body.screenshotUrl),
+    ...aiFields(body),
+  };
+}
+
+function idParam(url) {
+  const id = url.searchParams.get("id") ?? "";
+  if (!/^\d{1,18}$/.test(id)) throw new BadRequest("missing or invalid id");
+  return id;
+}
+
+function referralLink(req, code) {
+  return `${process.env.APP_URL || origin(req)}/?ref=${code}`;
+}
+
+function failure(res, err) {
+  if (err instanceof StoreError) return json(res, err.status, { error: err.message });
+  if (err instanceof HackatimeError) return json(res, err.status, { error: err.message, reason: err.reason });
+  if (/DATABASE_URL/.test(err?.message ?? "")) return json(res, 503, { error: "the database isn't set up on this server" });
+  console.error("app api failed:", err);
+  return json(res, 500, { error: "something went wrong" });
+}
+
+function endpoint(methods) {
+  return async (req, res, url) => {
+    const handler = methods[req.method];
+    if (!handler) return json(res, 405, { error: "method not allowed" });
+    const user = getSession(req);
+    if (!user) return json(res, 401, { error: "log in first" });
+    if (req.method !== "GET") {
+      if (!sameOrigin(req)) return json(res, 403, { error: "forbidden" });
+      if (!writeLimit(user.slackId)) return json(res, 429, { error: "too many changes, slow down" }, { "retry-after": "60" });
+    }
+    try {
+      return json(res, 200, await handler(user, req, url));
+    } catch (err) {
+      return failure(res, err);
+    }
+  };
+}
+
+const secureCookies = () => process.env.NODE_ENV === "production";
+const hackatimeRedirectUri = (req) => `${process.env.APP_URL || origin(req)}/api/hackatime/callback`;
+
+function accountPath(value) {
+  if (typeof value !== "string" || !value.startsWith("/") || value.startsWith("//")) return "/me/projects";
+  const url = new URL(value, "http://tty.invalid");
+  return isAccountPage(url.pathname) ? `${url.pathname}${url.search}` : "/me/projects";
+}
+
+function backTo(res, next, result, cookie) {
+  const target = new URL(next, "http://tty.invalid");
+  target.searchParams.set("hackatime", result);
+  send(res, 303, "", {
+    location: `${target.pathname}${target.search}`,
+    "cache-control": "no-store",
+    ...(cookie && { "set-cookie": cookie }),
+  });
+}
+
+function guardHackatimeRoute(req, res) {
+  if (req.method !== "GET") return void json(res, 405, { error: "method not allowed" });
+  if (!hackatimeLimit(clientIp(req))) return void send(res, 429, "too many attempts, wait a minute and try again", { "content-type": "text/plain; charset=utf-8", "retry-after": "60" });
+  const user = getSession(req);
+  if (!user) return void send(res, 303, "", { location: "/api/auth/login?next=/me/projects", "cache-control": "no-store" });
+  return user;
+}
+
+function hackatimeConnect(req, res, url) {
+  const user = guardHackatimeRoute(req, res);
+  if (!user) return;
+  const next = accountPath(url.searchParams.get("next"));
+  if (!hackatimeConfigured()) return backTo(res, next, "unavailable");
+  const state = randomBytes(24).toString("base64url");
+  const value = [state, Buffer.from(user.slackId).toString("base64url"), Buffer.from(next).toString("base64url")].join(".");
+  send(res, 303, "", {
+    location: hackatimeAuthorizeUrl({ state, redirectUri: hackatimeRedirectUri(req) }),
+    "cache-control": "no-store",
+    "set-cookie": serializeCookie(HACKATIME_STATE_COOKIE, value, { httpOnly: true, sameSite: "Lax", secure: secureCookies(), path: HACKATIME_COOKIE_PATH, maxAge: 600 }),
+  });
+}
+
+async function hackatimeCallback(req, res, url) {
+  const user = guardHackatimeRoute(req, res);
+  if (!user) return;
+  const [state, slackId, next] = (parseCookies(req.headers.cookie).get(HACKATIME_STATE_COOKIE) ?? "").split(".");
+  const decode = (part) => Buffer.from(part ?? "", "base64url").toString("utf8");
+  const target = accountPath(decode(next));
+  const clear = serializeCookie(HACKATIME_STATE_COOKIE, "", { httpOnly: true, sameSite: "Lax", secure: secureCookies(), path: HACKATIME_COOKIE_PATH, maxAge: 0 });
+  if (!state || state !== url.searchParams.get("state") || decode(slackId) !== user.slackId) return backTo(res, target, "expired", clear);
+  if (url.searchParams.get("error")) return backTo(res, target, "denied", clear);
+  const code = url.searchParams.get("code");
+  if (!code) return backTo(res, target, "failed", clear);
+  try {
+    await connectHackatime(user.slackId, { code, redirectUri: hackatimeRedirectUri(req) });
+    return backTo(res, target, "connected", clear);
+  } catch (err) {
+    if (err instanceof HackatimeError && err.reason === "mismatch") return backTo(res, target, "mismatch", clear);
+    console.error("hackatime connect failed:", err instanceof HackatimeError ? `${err.reason}: ${err.message}` : err?.message);
+    return backTo(res, target, "failed", clear);
+  }
+}
+
+const siteOrigin = () => new URL(process.env.APP_URL || "https://tty.hackclub.com").origin;
+const GUIDES_FILE = new URL("../dist/guides.json", import.meta.url);
+const PUBLIC_CACHE = { "cache-control": "public, max-age=60" };
+
+function publicGet(handler) {
+  return async (req, res, url) => {
+    if (req.method !== "GET" && req.method !== "HEAD") return json(res, 405, { error: "method not allowed" });
+    try {
+      return await handler(req, res, url);
+    } catch (err) {
+      return failure(res, err);
+    }
+  };
+}
+
+const shopRate = publicGet(async (_req, res) => json(res, 200, await rateInfo(), PUBLIC_CACHE));
+
+const shopJson = publicGet(async (_req, res) => {
+  const rate = await rateInfo();
+  send(res, 200, `${JSON.stringify(shopCatalogJson({ origin: siteOrigin(), catalog: prizeCatalog(rate), rate }), null, 2)}\n`, {
+    "content-type": "application/json; charset=utf-8",
+    ...PUBLIC_CACHE,
+  });
+});
+
+const llms = publicGet(async (_req, res) => {
+  const guides = JSON.parse(await readFile(GUIDES_FILE, "utf8").catch(() => "[]"));
+  const rate = await rateInfo();
+  send(res, 200, llmsTxt({ origin: siteOrigin(), catalog: prizeCatalog(rate), guides, rate }), { "content-type": "text/plain; charset=utf-8", ...PUBLIC_CACHE });
+});
+
+export const appRoutes = {
+  "/api/shop/rate": shopRate,
+  "/shop/public.json": shopJson,
+  "/llms.txt": llms,
+  "/api/account": endpoint({
+    GET: async (user) => ({
+      user: { name: user.name, slackId: user.slackId, ...(user.dev && { dev: true }) },
+      ...(await appStore.account(user.slackId)),
+      identityComplete: (await identityStatus(user.slackId)).complete,
+    }),
+  }),
+  "/api/projects": endpoint({
+    GET: async (user) => ({ projects: await appStore.listProjects(user.slackId) }),
+    POST: async (user, req) => ({ project: await appStore.createProject(user.slackId, projectFields(await readJson(req))) }),
+    PUT: async (user, req, url) => ({ project: await appStore.updateProject(user.slackId, idParam(url), projectFields(await readJson(req))) }),
+    DELETE: async (user, _req, url) => {
+      await appStore.deleteProject(user.slackId, idParam(url));
+      return { ok: true };
+    },
+  }),
+  "/api/projects/status": endpoint({
+    POST: async (user, req, url) => {
+      const { status } = await readJson(req);
+      if (status !== "submitted") throw new BadRequest("you can only ship a project, a reviewer moves it out of review");
+      const id = idParam(url);
+      if (hackatimeConfigured() && !(await hackatimeConnected(user.slackId))) throw new StoreError(409, "connect your Hackatime account before shipping");
+      const project = (await appStore.listProjects(user.slackId)).find((p) => p.id === id);
+      if (project && !project.screenshotUrl) throw new StoreError(409, "add a screenshot of the app before shipping it");
+      const identityMissing = user.dev ? null : await identityProblem(user.slackId, { requireVerified: true });
+      if (identityMissing) throw new StoreError(409, identityMissing);
+      return { project: await appStore.setProjectStatus(user.slackId, id, status) };
+    },
+  }),
+  "/api/shop": endpoint({
+    GET: async (user) => {
+      const [balance, orders, rate] = await Promise.all([appStore.balance(user.slackId), appStore.listOrders(user.slackId), rateInfo()]);
+      return { prizes: prizeCatalog(rate), balance, orders, rate };
+    },
+  }),
+  "/api/orders": endpoint({
+    POST: async (user, req) => {
+      const body = await readJson(req);
+      const prize = typeof body.prize === "string" ? findPrize(body.prize) : null;
+      if (!prize) throw new BadRequest("unknown prize");
+      const cost = prizeCost(prize);
+      const quantity = Number(body.quantity ?? 1);
+      if (!Number.isInteger(quantity) || quantity < 1 || quantity > cost.maxQuantity) {
+        throw new BadRequest(cost.maxQuantity === 1 ? "you can order one of these at a time" : `quantity must be 1 to ${cost.maxQuantity}`);
+      }
+      const identityMissing = user.dev ? null : await identityProblem(user.slackId);
+      if (identityMissing) throw new StoreError(409, identityMissing);
+      const rate = rateAt(await getRates());
+      const unitValueCents = prizeValueCents(cost);
+      const shells = orderShells(unitValueCents, quantity, rate);
+      const quoted = Number(body.quoted);
+      if (body.quoted !== undefined && (!Number.isFinite(quoted) || Math.round(quoted * 100) < Math.round(shells * 100))) {
+        throw new StoreError(409, `the price changed to ${formatShells(shells)}, check it and order again`);
+      }
+      return appStore.placeOrder(user.slackId, { prize: prizeSlug(prize), prizeName: prize.name, quantity, shells, rate, valueCents: unitValueCents * quantity });
+    },
+  }),
+  "/api/orders/cancel": endpoint({
+    POST: async (user, _req, url) => ({ order: await appStore.cancelOrder(user.slackId, idParam(url)), balance: await appStore.balance(user.slackId) }),
+  }),
+  "/api/refer": endpoint({
+    GET: async (user, req) => {
+      const [code, referrals] = await Promise.all([appStore.referralCode(user.slackId), appStore.listReferrals(user.slackId)]);
+      return { code, link: referralLink(req, code), activeHours: ACTIVE_REFERRAL_HOURS, referrals };
+    },
+  }),
+  "/api/hackatime/projects": endpoint({
+    GET: (user) => hackatimeProjects(user.slackId),
+  }),
+  "/api/hackatime/connect": hackatimeConnect,
+  "/api/hackatime/callback": hackatimeCallback,
+};

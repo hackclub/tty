@@ -1,11 +1,11 @@
 # tty
 
-The website for tty, a Hack Club YSWS for terminal apps. The whole site is one terminal: Ghostty's VT engine (libghostty-vt, via `ghostty-web`) compiled to WebAssembly and rendered to a canvas. There is no other UI. Everything a visitor does happens by typing commands at `hackclub@ysws ~/tty>`.
+The website for tty, a Hack Club YSWS for terminal apps. `/` is the landing page (`scripts/landing-page.mjs`). `/terminal` is the terminal: Ghostty's VT engine (libghostty-vt, via `ghostty-web`) compiled to WebAssembly and rendered to a canvas, with no other UI. Everything a visitor does there happens by typing commands at `hackclub@ysws ~/tty>`. `/me`, `/me/projects`, `/me/shop` and `/me/refer` are account pages behind the login, and `/shop/public` is the prize list anyone (and any crawler) can read.
 
 ## Commands
 
 ```sh
-npm run dev      # node server.mjs (builds client, serves static files + API + chat WebSocket, watches for changes)
+npm run dev      # node server.mjs (builds client, serves static files + API + chat WebSocket, rebuilds on changes and reloads open pages, restarts on server code changes)
 npm run build    # generate dist/: static HTML + bundled client + precompressed assets
 npm start        # NODE_ENV=production node server.mjs
 npm run typecheck # tsc --noEmit
@@ -19,10 +19,10 @@ Only one dev server can run per project directory. If one is already running, te
 ## Stack
 
 - Plain Node HTTP server, no framework. The client is one vanilla ESM bundle built with esbuild. TypeScript is used for the browser-facing source and compiled/bundled at build time; server code runs directly on Node.
-- `ghostty-web` 0.4 for the terminal (xterm.js compatible API). `scripts/patch-ghostty-web.mjs` runs on `postinstall`: it copies the engine to `public/ghostty-vt.wasm` (gitignored), patches `ghostty-web/dist` to load it from there instead of a 560 KB base64 string, and switches the loader to `WebAssembly.compileStreaming`. `dist/index.html` preloads that file. If the script fails after a `ghostty-web` upgrade, update its pattern.
-- `scripts/client-build.mjs` generates `dist/index.html` (inline CSS, ASCII art embedded) and bundles `src/client/main.ts` into `dist/app.js` plus a dynamically imported ghostty chunk. It copies `public/` into `dist/` and precompresses text assets to `.br` / `.gz`. The server picks the right encoding at request time.
-- The font is self-hosted at `public/fonts/jetbrains-mono-latin.woff2`; `dist/index.html` declares its `@font-face` and the client waits for `document.fonts.load` before opening the terminal.
-- Postgres (`pg`) for signups
+- `ghostty-web` 0.4 for the terminal (xterm.js compatible API). `scripts/patch-ghostty-web.mjs` runs on `postinstall`: it copies the engine to `public/ghostty-vt.wasm` (gitignored), patches `ghostty-web/dist` to load it from there instead of a 560 KB base64 string, and switches the loader to `WebAssembly.compileStreaming`. `dist/terminal.html` preloads that file. If the script fails after a `ghostty-web` upgrade, update its pattern.
+- `scripts/client-build.mjs` generates the terminal page `dist/terminal.html` (inline CSS, ASCII art embedded), the landing page `dist/index.html`, the account pages (`dist/me/index.html`, `me/projects.html`, `me/shop.html`, `me/refer.html`), the public shop `dist/shop/public.html` and the agent files (`shop/public.json`, `llms.txt`, `robots.txt`, `sitemap.xml`). It bundles `src/client/main.ts` into `dist/app.js` plus a dynamically imported ghostty chunk, and `shop.ts`, `landing.ts`, `guides.ts` and `app.ts` into hashed `shop-*.js`, `landing-*.js`, `guides-*.js` and `app-pages-*.js`. It copies `public/` into `dist/` (generated pages and agent files are written after, so they win) and precompresses text assets (html, js, css, wasm, svg, txt, json, xml) to `.br` / `.gz`. The server picks the right encoding at request time.
+- The font is self-hosted at `public/fonts/jetbrains-mono-latin.woff2`; `dist/terminal.html` declares its `@font-face` and the client waits for `document.fonts.load` before opening the terminal.
+- Postgres (`pg`) for signups, projects, orders and referrals
 - Hack Club Auth (OIDC) for login, Slack Web API for channel invites
 - Contributed TUIs are WASM binaries that run in a Web Worker behind a fixed WASI-style ABI (no DOM, fetch or filesystem). Contributed code is never executed on the server.
 
@@ -32,38 +32,58 @@ Only one dev server can run per project directory. If one is already running, te
 server.mjs                    http server: static files, API routes, WebSocket upgrade routing
 server/http.mjs               cookie parsing/serialization, send/json/html, origin helpers
 server/session.mjs            session cookie helpers (get/set/clear)
-server/hca.mjs                Hack Club Auth client (token exchange, user info)
+server/hca.mjs                Hack Club Auth client (scopes, token exchange, user info, `/api/v1/me` identity)
+server/identity-store.mjs     the `identities` table: each maker's HCA name, email, phone, birthday and address, encrypted, refreshed on every login
+server/unified.mjs            Unified YSWS push: field mapping, pre-send checks, the single in-process worker, admin routes
+server/unified-store.mjs      the `unified_pushes` queue table
+server/airtable.mjs           small Airtable REST client with Retry-After and backoff
 server/rsvp-store.mjs         Postgres access for signups (the `rsvps` table)
+server/app-api.mjs            JSON API for the account pages (`appRoutes`), `isAccountPage` and `MOVED_PAGES`
+server/app-store.mjs          Postgres access for projects, orders, referral codes and referrals, hour balance
+server/hackatime.mjs          Hackatime OAuth client: connect flow, the maker's projects for the picker, `hackatimeHours()` for review
+server/hackatime-store.mjs    the `hackatime_tokens` table; tokens are encrypted with a key derived from `SESSION_SECRET`
+server/rates.mjs              the shop rate (dollars per shell) and promo window in the `shop_rates` table: `getRates`, `setRates`, `currentRate`, `rateAt`, `rateInfo`
 server/auth-page.mjs          HTML for the login callback result page
 server/slack-invite.mjs       Slack channel invite helper
 server/chat.mjs               chat WebSocket server (auth, rate limits, broadcast)
 server/slack.mjs              Slack <-> chat bridge (draft, off unless SLACK_SYNC=on)
-server.mjs (ferry)            Ferry (@jeremy46231/ferry) mounted at /submit via its node:http middleware, rate limited
 src/client/main.ts            vanilla client entry: boots ghostty-web, wires input to the shell, registers WASM TUIs
-src/client/shop.ts            /shop page script: pixelates images, animates a clicked prize into a centered detail view
+src/client/shop.ts            /shop/public page script: pixelates images, animates a clicked prize into a centered detail view, sets up the tab strip
+src/client/guides.ts          /guides/ pages script: sets up the tab strip, marks the current section in the "On this page" outline
+src/client/landing.ts         / page script: blurs "tty." through ghostty, alacritty and kitty (skipped with reduced motion), shows the login button or the signed-in account with log out
+src/client/site.ts            shared by landing.ts, app.ts, guides.ts and shop.ts: tab close buttons, scrolling the current tab into view, the account chip, `loadMe()` (one cached /api/auth/me)
+src/client/app.ts             script for /me, /me/projects, /me/shop and /me/refer, picked by `<body data-page>`; talks to the API in server/app-api.mjs and reports results in a toast at the bottom of the screen
 src/client/tui-registry.generated.ts  generated list of contributed TUI commands
 src/workers/tui-host.ts       Web Worker host: WASI-style ABI, input buffering, output limits
 src/lib/tui-runner.ts         browser-side launcher for contributed WASM TUIs
 src/lib/shell.ts              the shell: line editor, history, command dispatch, modes
 src/lib/lazy-command.ts       registers commands whose implementation loads on first use
-src/lib/features/*.ts         one file per command (auth, chat, prizes, shop, guide, submit)
+src/lib/features/*.ts         one file per command (auth, chat, prizes, shop, guide)
 src/lib/soft-keyboard.ts      mobile keyboard input that ghostty-web drops
 src/lib/touch-scroll.ts       mobile touch-drag scrollback for the terminal
 src/lib/touch-exit.ts         double-tap/two-finger exit from fullscreen TUIs
 src/lib/ansi.ts               SGR colours, OSC 8 links, error/warning helpers
 src/lib/ansi-image.ts         renders PNGs as truecolor half-block characters
 src/lib/session-token.mjs     HMAC session sign/verify, shared by client-neutral libs and server/
+src/lib/shells.mjs            shell price math shared by the server, build and browser: `shellsFor`, `orderShells`, `formatShells`
+src/lib/shop-rate.ts          browser helpers for `/api/shop/rate`: `loadRate`, the promo line, a timer for when a promo ends
 src/lib/chat-shared.mjs       sanitize + limits, shared by browser and server/
 src/lib/terminal-theme.ts     Mellow theme, font family and size (no framework imports)
+src/lib/prizes.mjs            the prize list and `prizeCatalog()` (slug, hour cost, label), shared by the terminal, both shops and the order API
 scripts/client-build.mjs      static HTML generation, esbuild bundles, TUI registry, precompression
 scripts/tui-build.mjs         compile WAT sources in tuis/ with wabt
-scripts/guide-pages.mjs       renders guides/*.mdx to static pages at /guides/<name> (marked + shiki), and the /shop page from src/lib/prizes.mjs
+scripts/guide-pages.mjs       renders guides/*.mdx to /guides/<name> and the /guides/ index (marked + shiki) inside the site shell from site-layout.mjs, and the /shop/public page from src/lib/prizes.mjs
+scripts/site-layout.mjs       shared by the landing and account pages: the terminal-style tab strip (`TABS`), account chip, Geist base CSS, head tags
+scripts/landing-page.mjs      the / landing page: the tab strip and one full-screen intro panel
+scripts/app-pages.mjs         static HTML for /me, /me/projects, /me/shop and /me/refer (`noindex`); src/client/app.ts fills in the data
+scripts/agent-files.mjs       /shop/public.json, /llms.txt, /robots.txt, /sitemap.xml and the shop JSON-LD
 scripts/patch-ghostty-web.mjs postinstall: serve the wasm engine as a file
 tuis/                         contributed WASM TUIs, one directory per command (see tuis/README.md)
 guides/                       guides as .mdx with frontmatter (title, description) and images/; `hc guide <name>` opens the page
 public/ascii/ascii-art.txt    the background art
-public/fonts/                 self-hosted JetBrains Mono, plus Departure Mono for /shop
+public/fonts/                 self-hosted JetBrains Mono, Departure Mono for /shop/public, Geist (OFL) for the landing and account pages
 public/prizes/                prize images
+public/landing/               landing page art (app icon, sticker, og image), resized from the originals in design/
 public/ghostty-vt.wasm        generated on install, not committed
 dist/                         generated on build, not committed
 ```
@@ -94,13 +114,45 @@ Anything that needs the server goes through a route handler in `server.mjs` and 
 ## Auth and identity
 
 - Login is `hc auth login`: it opens a Hack Club Auth popup (`/api/auth/login`) directly and polls `/api/auth/me` until the callback sets the session.
-- Scopes are `openid profile slack_id`. Accounts without a linked Slack ID are refused, because identity is tied to Slack to prevent abuse.
+- The landing page has a "Log in with Hack Club" link to `/api/auth/login?next=/`. `next` (a same-site path only) is kept in the `tty_next` cookie; after a successful login the callback redirects there instead of showing the popup result page, and failures show a "Back to tty" link. Without `next` the popup flow is unchanged.
+- Scopes are `openid profile email name slack_id verification_status basic_info birthdate address` (`HCA_SCOPES` overrides them; `openid` and `slack_id` are always kept). The tty HCA app must have the HQ scopes `basic_info birthdate address` enabled. Accounts without a linked Slack ID are refused, because identity is tied to Slack to prevent abuse.
+- Personal details: every login reads `/api/v1/me` (falling back to the userinfo claims) and `refreshIdentity` in `server/identity-store.mjs` stores first/last name, legal name when HCA sends it, email, phone, birthday, the primary address, `verification_status` and `ysws_eligible` in the `identities` table, keyed by Slack ID. Fresh values replace stored ones; a new address replaces the whole stored address. A failed refresh is logged without details and never fails the login. These details are needed for Unified and for shipping prizes. Treat them as sensitive: they are sealed with AES-256-GCM (`IDENTITY_ENCRYPTION_KEY`, else a key derived from `SESSION_SECRET`; rotating that key makes stored rows unreadable until each person logs in again), never logged, never sent to a browser except to admins through `/api/admin` routes. Maker-facing APIs only expose `identityComplete` on `/api/account`. Server code reads them with `identityFor(slackId)`; `identityProblem(slackId, { requireVerified })` returns a maker-facing message or null.
+- Shipping a project needs complete details and a `verified` HCA identity; placing an order needs complete details. People who logged in before these scopes were added have no row and are told to log out and log in again. `DEV_USER` sessions skip both checks.
 - The display name comes from cachet (`cachet.dunkirk.sh`) using the Slack ID, falling back to the profile name.
 - Sessions are an HMAC-signed cookie (`tty_session`, 30 days, httpOnly). Signing lives in `session-token.mjs` so `server/chat.mjs` can verify cookies on WebSocket upgrade.
 - Display names are not unique and can be changed in Slack. Do not treat a name as identity; use `slackId` on the server. Raw Slack IDs never go to chat clients: chat events carry `{ id, nick }` where `id` is an opaque value, the first 16 hex characters of HMAC-SHA256(`SESSION_SECRET`, `chat:` + slackId). The client colors names by `id` and appends `#` plus the last four characters of the id when two people online share a name.
 - Sessions are stateless, so logout only clears the browser cookie. Rotating `SESSION_SECRET` invalidates every session; `BANNED_SLACK_IDS` blocks a specific user (rejected on session read, chat upgrade and login callback).
+- `DEV_USER` (dev only, see Environment) makes `getSession` in `server/session.mjs` fall back to a fixed user when there is no valid cookie. Pages, the API and chat all go through `getSession`, so they agree. `/api/auth/me` and `/api/account` mark that user `dev: true` and the UI says "Signed in with DEV_USER"; log out just returns to `/`. The user may have no `rsvps` row, so `/me` shows no join date.
 - `/api/auth/login` and `/api/auth/callback` are rate limited per IP in memory (20 per minute, last `X-Forwarded-For` entry, which the Orchard ingress appends). Logout requires a same-origin `Origin` header.
 - Every response carries security headers (nosniff, same-origin referrer policy, frame denial, COOP, HSTS in production); HTML also gets a CSP set in `server/http.mjs`, and the auth result page uses its own CSP with the sha256 of its inline script.
+
+## Account pages
+
+- `/me`, `/me/projects`, `/me/shop` and `/me/refer` are static pages from `scripts/app-pages.mjs` with `src/client/app.ts` loading their data. `/me` and everything under `/me/` is gated (`isAccountPage` in `server/app-api.mjs`): without a session, `server.mjs` redirects to `/api/auth/login?next=<path>`, which returns to the page after login. The gate decodes the path and strips `.html`, `/index.html`, `.br` and `.gz` first, so `/me/projects.html.br` or `/me%2Fshop` can't skip it.
+- The old `/projects`, `/shop` and `/refer` (`MOVED_PAGES`) 302 to their `/me/` paths, keeping the query string. `/shop/public` stays public.
+- The tab strip (`TABS` in `scripts/site-layout.mjs`) links tty, Terminal, Projects, Shop, Refer and Guides on the landing, account, guide and public shop pages. `src/client/site.ts` wires the tab close buttons and shows the account chip when logged in.
+- API (`appRoutes` in `server/app-api.mjs`, merged into the routes in `server.mjs`). Every route needs a session (401 otherwise). Writes need a same-origin `Origin` and are rate limited to 60 per minute per Slack ID; request bodies are JSON, up to 16 KB. Text goes through `sanitize`; links must be http(s).
+  - `GET /api/account`: user, join date, project/order counts, referral counts (`referrals` total, `activeReferrals`), balance
+  - `GET/POST /api/projects`, `PUT/DELETE /api/projects?id=`: list, create, edit, delete (at most 50). Only `building` and `changes` projects can be edited or deleted; `submitted`, `approved` and `rejected` ones get 409 (for example "this project is in review and can't be changed"). Bodies need `usedAi` (boolean) and, when it is true, `aiUsage` (up to 500 characters); `hackatimeProjects` is an array of up to 10 names
+  - `POST /api/projects/status?id=` with `{ status: "submitted" }`: ships a `building` or `changes` project. Makers can't withdraw; only a reviewer moves a project out of `submitted`. Refused with 409 when Hackatime is configured but not connected, or when the AI question is unanswered
+  - `GET /api/hackatime/projects`: the user's Hackatime projects as `{ projects: [{ name, seconds }], since }`, cached 60 s per user. Errors carry `reason`: `not_connected` (409), `not_configured` (503) or `unavailable` (502/504)
+  - `GET /api/hackatime/connect?next=/me/...` and `GET /api/hackatime/callback`: the Hackatime OAuth flow (see Submissions), rate limited to 20 per minute per IP
+  - `GET /api/shop`: `prizeCatalog(rate)`, balance, orders and the current rate
+  - `POST /api/orders` with `{ prize: <slug>, quantity, quoted? }`: up to `maxQuantity`. The server prices the order from the current rate; when `quoted` (the shells the page showed) is lower than that, it refuses with 409 so the page reloads prices. Refused with 402 if the balance is short (checked under a per-user advisory lock). The order stores the shells spent (`hours` column), `rate` and `value_cents`
+  - `GET /api/shop/rate` (public, `cache-control: public, max-age=60`): `{ rate, baseRate, promo: { rate, startsAt, endsAt } | null }`. `/shop/public.json` and `/llms.txt` are also served by route handlers in `server/app-api.mjs` with current prices (`llms.txt` reads the guide list from `dist/guides.json`)
+  - `POST /api/orders/cancel?id=`: pending orders only
+  - `GET /api/refer`: the user's code (created on first request), link (`APP_URL` or the request origin plus `/?ref=<code>`), `activeHours` and referrals (`name`, `at`, `active`), active first
+- Balance: tty's currency is shells, written lowercase ("12.5 shells", "1 shell"). Every approved hour earns 1 shell, fractions included. Approved is the sum of `approved_hours` on approved projects, spent is the sum of `hours` (shells) on pending and fulfilled orders, available is the difference. "Hours" in copy only means time tracked or approved. Nothing in the app approves projects or fulfils orders; those statuses and `approved_hours` are set in the database or the admin panel.
+- Prices: a prize's dollar value is its base hours in `src/lib/prizes.mjs` times $5 (`HOUR_VALUE_CENTS`), per unit for per-$5 and per-month prizes. Its price in shells is that value divided by the current rate, rounded down to 0.01 per unit, and a quantity costs the unit price times the quantity, so rounding always favours the maker and the shown unit price times the quantity is exactly what is charged. The minimum is 0.01 shells.
+- Rates: `shop_rates` holds one row: `base_rate` (default 5), `promo_rate`, `promo_starts_at`, `promo_ends_at`. A promo applies when all three promo fields are set and `promo_starts_at <= now < promo_ends_at`; otherwise the base rate does. `setRates` validates (positive, at most 2 decimals, end after start) and clears the 10 s in-process cache. Static pages render base prices as the no-JS fallback, then `/me/shop`, `/shop/public`, the landing lede and `hc prizes` fetch the rate and recompute. During a promo they show the regular price struck through next to the promo price and one line such as "Every hour is worth $7 until Dec 14, 12:00 AM, instead of $5." Pages refresh prices when the promo ends.
+- Referrals: `GET /?ref=<code>` (8 lowercase letters or digits) sets the `tty_ref` cookie (httpOnly, path `/api/auth`, 30 days) and redirects to `/`. The login callback clears it and, when that login creates the person's `rsvps` row (first signup), records the referral. Self-referrals and unknown codes are ignored. A referral is passive once the person signs in through the link and active once their approved projects add up to at least `ACTIVE_REFERRAL_HOURS` (2, in `server/app-store.mjs`) approved hours; this is computed at query time, not stored. The referrer sees names, dates and active or passive, never the other person's hours or Slack ID.
+
+## Public shop and crawlers
+
+- `/shop/public` (`renderShop` in `scripts/guide-pages.mjs`, script `src/client/shop.ts`) shows every prize without login, with a "Log in to order" link to `/me/shop` ("Open your shop" when signed in). Its head has a canonical link, `<link rel="alternate" type="application/json" href="/shop/public.json">` and schema.org JSON-LD: an `ItemList` of `Product`s with the cost as an `additionalProperty` `PropertyValue` in hours. There is no `Offer`, since prizes have no money price. `<` in the JSON is escaped as `\u003c`.
+- `scripts/agent-files.mjs` builds `/shop/public.json` (program summary, `orderUrl`, `rateUrl`, `currency` with the current dollars per shell and promo, prizes with absolute image URLs, `valueUsd`, per, `shells`, `regularShells`, label), `/llms.txt` (summary, site, guides, shop links and the full prize list), `/robots.txt` (disallows `/api/`, `/me`) and `/sitemap.xml` (`/`, `/terminal`, `/guides/`, each guide, `/shop/public`).
+- Absolute URLs use `APP_URL` at build time, falling back to https://tty.hackclub.com.
+- Prizes live in `src/lib/prizes.mjs`. Both shops, the agent files, `hc prizes` and the order API read them from there.
 
 ## Chat
 
@@ -112,13 +164,39 @@ Anything that needs the server goes through a route handler in `server.mjs` and 
 
 ## Submissions
 
-- Ferry handles `/submit`: Hack Club Auth, then Hackatime, then the Fillout form `o5K8DyqW37us`, which writes to the Airtable base `appCmuKUDaqyAARhi` ("YSWS - TTY").
-- `server.mjs` mounts `ferry.middleware()` with `basePath: "/submit"` (callbacks `/submit/hca`, `/submit/hackatime`) behind the `authLimit` limiter. Ferry writes its own responses, so the site CSP from `server/http.mjs` does not apply to them.
-- `hc submit` in the terminal opens `/submit` in a new tab. Ferry is separate from the `tty_session` login above.
+- Makers add a project on `/me/projects` and press "Ship for review", which sets its status to `submitted` and locks it until a reviewer responds. Review happens in tty's own admin panel. The maker's identity comes from their Hack Club Auth login; there is no separate submission form.
+- Hackatime hours count from `EVENT_START_DATE`.
+- Every project form asks "Did you use AI to build this?" (required) and, on yes, how. AI-assisted time counts at one third. The answer is stored in `used_ai` / `ai_usage` and shown on the project card; projects without an answer can't ship.
+- Statuses: `building` -> `submitted` (maker ships, two-step confirm) -> `approved`, `rejected` or `changes` (reviewer). `changes` lets the maker edit and ship again; `rejected` is final and read-only. The card shows a reviewer note when the API returns `makerNote` (column `maker_note`).
+- Hackatime: makers connect their account from the project form ("Connect Hackatime"). `/api/hackatime/connect` sets the `tty_hackatime_state` cookie (httpOnly, path `/api/hackatime`, 10 minutes) and redirects to Hackatime's `/oauth/authorize` with scopes `profile read` and the redirect `<APP_URL>/api/hackatime/callback` (the request origin in dev). The callback checks the state, exchanges the code, reads `/api/v1/authenticated/me` and refuses the account unless its `slack_id` matches the session's. The token goes into `hackatime_tokens`, encrypted with AES-256-GCM under a key derived from `SESSION_SECRET` (rotating it disconnects everyone). Tokens are never sent to a client or logged; a 401 from Hackatime deletes the token. The callback returns to `next` with `?hackatime=connected|denied|mismatch|expired|failed`, and the page restores the unsaved form from `sessionStorage`.
+- The picker lists `/api/v1/authenticated/projects` (archived projects and names over 80 characters dropped, capped at 250). Shipping needs a connected account whenever `HACKATIME_CLIENT_ID` and `HACKATIME_CLIENT_SECRET` are set; without them the picker falls back to typing names.
+- Review: `hackatimeHours(slackId, names)` in `server/hackatime.mjs` returns the maker's hours per Hackatime project since `EVENT_START_DATE` using their stored token: `{ connected, projects: [{ name, seconds, tracked }], totalSeconds, since }`, with `connected: false` when the maker hasn't connected. It throws a `HackatimeError` (`not_configured`, `unavailable`) on other failures.
+- The old `/submit` URL and everything under it 302 to `/me/projects`.
+- The project form also asks for a screenshot: an https link to a still image (`screenshot_url`; GIFs, videos and SVGs are refused). Shipping needs one.
+
+## Unified YSWS push
+
+- On a final (T2) approval the admin code calls `enqueueUnifiedPush(projectId, { client })` from `server/unified.mjs` (pass the transaction's client to enqueue atomically with the decision). It never blocks or fails the approval. `cancelUnifiedPush(projectId)` handles a revoked approval: an unsent push is cancelled; a sent one is flagged for manual cleanup in Airtable.
+- The destination is the `YSWS Project Submission` table of the tty ops base `YSWS - TTY` (`appCmuKUDaqyAARhi`, table `tblZyVX6rKDuQZARA`). A human-run Airtable automation forwards rows to Unified. tty never sets `Automation - Submit to Unified YSWS` or any `Automation - ` field, and never writes `Optional - Override Hours Spent Justification`: as a small YSWS it fills the individual `Justification - ` fields and the base's formula combines them.
+- Mapping: identity fields from `identityFor` (HCA); `Project Name`, `Code URL`, `Playable URL` (demo URL), `Description`, `Screenshot` (attachment by URL) from the project; `Submitted Hackatime Projects`; `Optional - Override Hours Spent` is the T2 approved hours rounded down to one decimal (the field's precision); `Submitted Hackatime Hours` and the deflation line use the T2 tracked hours; `Justification - Specific Technical Features` and `Justification - Deflation Justification` ("Deflated from X hours to Y hours. reason") come from the T2 review; `Justification - Hackatime Project Name(s) + Date Range(s)` (`name M/D/YYYY-M/D/YYYY, ...`) and `Justification - Submitter Hackatime ID` come from the T2 review when set, else from the maker's Hackatime token (`hackatimeProjectRanges`: first and last heartbeat since `EVENT_START_DATE`); `Justification - Additional Justification` holds the hours summary, the maker's AI declaration, the reviewer's reasoning and a `(tty project #id)` marker; age and duplicate overrides come from the T2 review.
+- T2 review columns read from `project_reviews` (latest `decision = 'approved'` row whose `stage` is `t2`, `2` or `final`, or any approved row when there is no `stage` column): `approved_hours`, `tracked_hours` (or `claimed_hours`), `deflation_reason`, `justification` (or `hours_justification`, `hours_reasoning`), `technical_notes` (or `technical_features`), and optionally `hackatime_ranges`, `hackatime_user_id`, `duplicate_justification`, `age_justification`, `additional_justification`. Missing table or columns mean "no review" and a readable pre-send error, never a crash.
+- Pre-send checks refuse with a readable `last_error` (and status `failed`) when: no T2 review, no or incomplete identity, identity not `verified` or not YSWS eligible, age under 13, over 18 without an age justification, URLs not public http(s), screenshot not a still image (extension check, else a content-type probe with private-address and redirect guards), blank or description-copy technical notes, deflation without a reason, no Hackatime ID or ranges, or another approved tty project of the same maker with the same code URL and no duplicate justification. A project that is no longer approved is `cancelled`.
+- Worker: one in-process loop (every 30 s and on every enqueue or retry) claims rows with `FOR UPDATE SKIP LOCKED` and a compare-and-set on `claimed_at`; a claim older than 10 minutes is taken over. A stored `airtable_record_id` is PATCHed; otherwise it looks for its own record by the marker before POSTing, so a create whose response was lost is never duplicated. Airtable 429 (Retry-After) and, for GET/PATCH, 5xx are retried inside the request (5 tries); a failed attempt is retried after 1 min, 5 min, 15 min, 1 h, 3 h, then marked `failed`. `retryUnifiedPush(projectId)` resets it.
+- `UNIFIED_SYNC=on` turns the worker on; without it, or without the Airtable settings, approvals queue as `pending` with the reason in `last_error`. `UNIFIED_DRY_RUN=on` runs every check and stores the payload as `dry_run` without calling Airtable; once dry run is turned off those rows are sent. The stored `payload` and every error have identity values redacted. Do not turn sync on against the real base without the user's go-ahead.
+- Admin API: `unifiedAdminRoutes({ requireAdmin })` returns `GET /api/admin/unified` (config summary and queue) and `POST /api/admin/unified/retry?id=` (same-origin).
 
 ## Data
 
 - Signups live in Postgres in the `rsvps` table (`slack_id` primary key, `name`, `sub`, `at`). The table is created on first use. Every login (`hc auth login`) records the signup best-effort (a DB error is logged, never fails the login; a repeat is a no-op) and invites the person to #tty on Slack. `already_in_channel` counts as ok, so a failed invite retries on the next login. The invite result is held in memory for about 2 minutes and returned once by `/api/auth/me` as `slack` plus `channelUrl`, which the terminal prints.
+- `server/app-store.mjs` creates its tables on first use in the same database:
+  - `projects`: `id` bigserial, `slack_id`, `name`, `description`, `code_url`, `demo_url`, `hackatime_projects` text[], `status` (building, submitted, approved, rejected), `approved_hours`, `used_ai` boolean (null until answered), `ai_usage`, `screenshot_url`, `created_at`, `updated_at`
+  - `orders`: `id` bigserial, `slack_id`, `prize` (slug), `prize_name`, `quantity`, `hours` (total shells spent), `rate` (dollars per shell when ordered), `value_cents` (total dollar value), `status` (pending, fulfilled, cancelled, rejected), `created_at`
+- `server/rates.mjs` creates `shop_rates` (one row, see Prices and Rates above)
+  - `referral_codes`: `code` primary key, `slack_id` unique
+  - `referrals`: `referred_slack_id` primary key, `referrer_slack_id`, `at`
+- `server/hackatime-store.mjs` creates `hackatime_tokens`: `slack_id` primary key, `hackatime_user_id`, `access_token` and `refresh_token` (encrypted), `expires_at`, `scope`, `connected_at`, `updated_at`
+- `server/identity-store.mjs` creates `identities`: `slack_id` primary key, `sealed` (the encrypted details), `complete`, `missing` (labels of missing required fields), `verification_status`, `ysws_eligible`, `updated_at`
+- `server/unified-store.mjs` creates `unified_pushes`: `project_id` primary key, `status` (pending, sending, sent, dry_run, failed, cancelled), `attempts`, `last_error`, `airtable_record_id`, `payload` (redacted), `next_attempt_at`, `claimed_at`, `sent_at`, `created_at`, `updated_at`
 
 ## Environment
 
@@ -126,17 +204,21 @@ Anything that needs the server goes through a route handler in `server.mjs` and 
 | --- | --- |
 | `HCA_CLIENT_ID`, `HCA_CLIENT_SECRET` | Hack Club Auth app |
 | `SESSION_SECRET` | session signing key, at least 32 characters |
-| `APP_URL` | public origin; required in production (the server refuses to start without it) and the only origin used for the OAuth redirect URI |
+| `APP_URL` | public origin; required in production (the server refuses to start without it) and the only origin used for the OAuth redirect URI; also the origin for referral links and, at build time, for absolute URLs in the landing og image, JSON-LD and agent files |
 | `BANNED_SLACK_IDS` | comma-separated Slack IDs refused at login, session read and chat |
-| `DATABASE_URL` | Postgres for signups |
+| `DEV_USER` | dev only: `name` or `U123ABC:name`. Requests without a session act as this user (Slack ID `UDEVUSER` unless given), so the account pages, API and chat work locally without Hack Club Auth. Ignored (with a warning at startup) when `NODE_ENV=production`; still subject to `BANNED_SLACK_IDS`; logging out can't end it |
+| `DATABASE_URL` | Postgres for signups, projects, orders and referrals |
 | `SLACK_BOT_TOKEN`, `SLACK_CHANNEL_ID` | bot that invites people to #tty |
 | `SLACK_SYNC`, `SLACK_APP_TOKEN` | Slack bridge, off unless `SLACK_SYNC=on` |
-| `FERRY_SECRET` | Ferry session signing key, 32+ random bytes (`openssl rand -hex 32`) |
-| `FERRY_HCA_CLIENT_ID`, `FERRY_HCA_CLIENT_SECRET` | optional; Ferry falls back to `HCA_CLIENT_ID` / `HCA_CLIENT_SECRET`, so that app needs the redirect `<APP_URL>/submit/hca` and the scopes `basic_info name birthdate address verification_status` |
-| `FERRY_HACKATIME_CLIENT_ID`, `FERRY_HACKATIME_CLIENT_SECRET` | Ferry's Hackatime app (redirect `<APP_URL>/submit/hackatime`) |
-| `FERRY_EVENT_START_DATE` | `YYYY-MM-DD`, when hours start counting |
-| `FERRY_AIRTABLE_BASE_ID`, `FERRY_AIRTABLE_API_KEY` | Airtable base and token for submissions |
-| `FERRY_FILLOUT_FORM_URL` | published Fillout form URL |
+| `EVENT_START_DATE` | `YYYY-MM-DD`, when Hackatime hours start counting |
+| `HACKATIME_CLIENT_ID`, `HACKATIME_CLIENT_SECRET` | tty's Hackatime OAuth app (confidential, scopes `profile read`, redirect `<APP_URL>/api/hackatime/callback`). Optional locally: without them the picker takes typed names and shipping doesn't need Hackatime |
+| `HACKATIME_URL` | optional, defaults to https://hackatime.hackclub.com; point it at a local stub to test the OAuth flow |
+| `HCA_SCOPES` | optional override of the Hack Club Auth scopes (space separated) |
+| `IDENTITY_ENCRYPTION_KEY` | 32 random bytes, base64 (`openssl rand -base64 32`), seals the `identities` table; without it a key derived from `SESSION_SECRET` is used |
+| `UNIFIED_SYNC`, `UNIFIED_DRY_RUN` | Unified push worker, off unless `UNIFIED_SYNC=on`; `UNIFIED_DRY_RUN=on` validates and records payloads without calling Airtable |
+| `UNIFIED_AIRTABLE_API_KEY` | Airtable token with data read/write on the tty ops base (schema read is only needed to check field names) |
+| `UNIFIED_AIRTABLE_BASE_ID`, `UNIFIED_SUBMISSIONS_TABLE_ID` | no defaults, set on purpose: `appCmuKUDaqyAARhi` and `tblZyVX6rKDuQZARA` (`YSWS Project Submission`) |
+| `AIRTABLE_API_URL` | optional, defaults to https://api.airtable.com; point it at a local stub to test the push |
 
 Local values go in `.env.local` (never committed). `.env.example` documents them.
 
@@ -155,6 +237,6 @@ Local values go in `.env.local` (never committed). `.env.example` documents them
   - Lowercase, short and factual. Errors go through `error()` (`error: ...`), warnings through `warning()`.
   - No exclamation marks, no cheerleading.
 - Write "Hack Club" with exactly that capitalization.
-- Keep the page free of UI chrome. New features belong inside the terminal as commands.
+- Keep the terminal page free of UI chrome. New terminal features belong inside it as commands.
 - Prefer editing existing files. Keep features in `src/lib/features/`, one file per command.
 - Server-side code shared with `server/` must be plain `.mjs` (with a `.d.mts` declaration where TypeScript imports it), since `server.mjs` runs on Node without a build step.
