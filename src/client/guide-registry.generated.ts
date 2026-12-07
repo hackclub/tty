@@ -2,10 +2,24 @@ export type GuideEntry = { name: string; title: string; description: string; url
 
 export const GUIDES: GuideEntry[] = [
   {
+    "name": "ideas",
+    "title": "Ideas",
+    "description": "30 terminal app ideas, from a few hours to a big project",
+    "url": "/guides/ideas",
+    "version": "0dd0f3c5"
+  },
+  {
     "name": "opentui",
     "title": "making your first TUI with opentui",
     "description": "a todo app in your terminal using react, bun and opentui",
     "url": "/guides/opentui",
     "version": "f5752565"
+  },
+  {
+    "name": "start",
+    "title": "Start here",
+    "description": "from zero to your first ship, step by step",
+    "url": "/guides/start",
+    "version": "e44a71de"
   }
 ];
