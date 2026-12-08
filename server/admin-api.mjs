@@ -425,6 +425,9 @@ export const adminRoutes = {
       return adminStore.claim(admin, idParam(url), { takeover: body.takeover === true, release: body.release === true });
     },
   }),
+  "/api/admin/review/allow-reship": adminEndpoint({
+    POST: (admin, _req, url) => adminStore.allowReship(admin, idParam(url)),
+  }),
   "/api/admin/review/decision": reviewerEndpoint({
     POST: async (admin, req, url) => {
       const body = await readJson(req);

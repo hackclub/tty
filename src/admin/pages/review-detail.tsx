@@ -1024,7 +1024,7 @@ export function ReviewDetailPage({ id }: { id: string }) {
       </header>
 
       <div className="grid items-start gap-8 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
-        <div className="grid min-w-0 gap-4">
+        <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4">
           <FlagsBar flags={flags} dismissed={dismissed} loadingEvidence={evidence.loading} onToggle={(code) => setDismissed((d) => {
             const next = new Set(d)
             if (next.has(code)) next.delete(code)
@@ -1479,6 +1479,28 @@ export function ReviewDetailPage({ id }: { id: string }) {
                   <p className="text-xs text-faint">Note to maker</p>
                   <p className="whitespace-pre-line">{project.makerNote}</p>
                 </div>
+              ) : null}
+              {project.status === "rejected" && me.data?.role === "admin" ? (
+                <Button
+                  variant="outline"
+                  className="mt-4 w-full"
+                  disabled={busy}
+                  onClick={async () => {
+                    setBusy(true)
+                    try {
+                      await post(`/api/admin/review/allow-reship?id=${encodeURIComponent(project.id)}`, {})
+                      toast.success(`${project.name} can be shipped again`)
+                      reload()
+                    } catch (err) {
+                      toast.error("Couldn't reopen", { description: err instanceof Error ? err.message : String(err) })
+                    } finally {
+                      setBusy(false)
+                    }
+                  }}
+                >
+                  <Undo2Icon data-icon="inline-start" />
+                  Allow reship
+                </Button>
               ) : null}
             </Panel>
           )}

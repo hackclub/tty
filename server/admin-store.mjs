@@ -752,6 +752,22 @@ class AdminStore {
     return { claim: { slackId: actor.slackId, name: actor.name, at: iso(rows[0].review_claimed_at), active: true } };
   }
 
+  async allowReship(actor, id) {
+    if (actor.role !== "admin") throw new StoreError(403, "only admins can let a rejected project be shipped again");
+    return this.transaction(async (client) => {
+      const found = await client.query("SELECT slack_id, name, status FROM projects WHERE id = $1 FOR UPDATE", [id]);
+      const row = found.rows[0];
+      if (!row) throw new StoreError(404, "project not found");
+      if (row.status !== "rejected") throw new StoreError(409, "only a rejected project can be opened up again");
+      await client.query(
+        "UPDATE projects SET status = 'changes', review_stage = NULL, review_claimed_by = NULL, review_claimed_at = NULL, updated_at = now() WHERE id = $1",
+        [id],
+      );
+      await writeLog(client, actor, "review.allow_reship", `project:${id}`, row.slack_id, { project: row.name });
+      return { status: "changes" };
+    });
+  }
+
   async nextForReview(db, viewer, skip, stage) {
     const { rows } = await db.query(
       `SELECT p.id FROM projects p
