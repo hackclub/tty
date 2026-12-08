@@ -5,7 +5,7 @@ import { track } from "../track";
 
 export type User = { name: string; slackId: string; dev?: boolean };
 export type SlackResult = { ok: true; already?: boolean } | { ok: false; reason?: string };
-type Me = { user: User | null; slack?: SlackResult; channelUrl?: string | null };
+type Me = { user: User | null; slack?: SlackResult; channelUrl?: string | null; bulletin?: SlackResult; bulletinUrl?: string | null };
 
 const POLL_MS = 1000;
 const LOGIN_TIMEOUT_MS = 10 * 60_000;
@@ -26,13 +26,18 @@ export async function currentUser(): Promise<User | null> {
   return (await fetchMe())?.user ?? null;
 }
 
-const channel = (url: string | null | undefined) => (url ? link(url, "#tty") : bold("#tty"));
+const channel = (url: string | null | undefined, name = "#tty") => (url ? link(url, name) : bold(name));
 
 function printSlack(shell: Ctx["shell"], me: Me) {
   const { slack } = me;
   if (!slack) return;
   if (slack.ok) shell.println(`${slack.already ? "already in" : "added to"} ${channel(me.channelUrl)} on the Hack Club Slack`);
   else shell.println(warning(`could not add you to ${channel(me.channelUrl)}: ${sanitize(slack.reason ?? "unknown error")}`));
+  const { bulletin } = me;
+  if (!bulletin) return;
+  const name = channel(me.bulletinUrl, "#tty-bulletin");
+  if (bulletin.ok) shell.println(`${bulletin.already ? "already in" : "added to"} ${name}`);
+  else shell.println(warning(`could not add you to ${name}: ${sanitize(bulletin.reason ?? "unknown error")}`));
 }
 
 const sleep = (ms: number, signal: AbortSignal) =>

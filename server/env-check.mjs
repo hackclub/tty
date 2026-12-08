@@ -91,6 +91,7 @@ export const FEATURES = [
     variables: [
       variable("SLACK_BOT_TOKEN", "no channel invites and no review DMs (needs im:write and chat:write)", { check: prefixed("xoxb-") }),
       variable("SLACK_CHANNEL_ID", "no channel invites", { check: prefixed("C") }),
+      variable("SLACK_BULLETIN_CHANNEL_ID", "logins aren't added to #tty-bulletin", { optional: true, check: prefixed("C") }),
       variable("SLACK_API_URL", "uses slack.com", { optional: true, check: (v) => urlProblem(v) }),
       variable("SLACK_SYNC", "the Slack bridge stays off", { optional: true, check: flag }),
       variable("SLACK_APP_TOKEN", "the Slack bridge can't connect", { optional: true, check: prefixed("xapp-") }),

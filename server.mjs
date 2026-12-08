@@ -12,7 +12,7 @@ import { HCA, SCOPES, exchangeCode, hcaConfig, redirectUri, userInfo } from "./s
 import { clearSession, getSession, isBannedNow, isLocalRequest, setSession, tokenFromRequest } from "./server/session.mjs";
 import { refreshRevokedSessions, revokeSession } from "./server/revoked-sessions.mjs";
 import { verifySession } from "./src/lib/session-token.mjs";
-import { inviteToChannel, isSlackId, slackConfig } from "./server/slack-invite.mjs";
+import { bulletinChannel, inviteToBulletin, inviteToChannel, isSlackId, slackConfig } from "./server/slack-invite.mjs";
 import { rsvpStore } from "./server/rsvp-store.mjs";
 import { PLACEHOLDER_NAME, nameForLogin, overrideName, sendAvatar, slackAvatar, startNameRefresh } from "./server/slack-profile.mjs";
 import { appStore, REFERRAL_CODE } from "./server/app-store.mjs";
@@ -290,7 +290,7 @@ function takePendingSlack(slackId) {
   for (const [id, entry] of pendingSlack) if (entry.expires < now) pendingSlack.delete(id);
   const entry = pendingSlack.get(slackId);
   pendingSlack.delete(slackId);
-  return entry?.slack ?? null;
+  return entry?.slack ? { ...entry.slack, bulletin: entry.bulletin ?? null } : null;
 }
 
 async function callback(req, res, url) {
@@ -330,13 +330,14 @@ async function callback(req, res, url) {
     ];
     const ref = readCookie(req, "ref") ?? "";
     if (ref) headers["set-cookie"].push(expiredCookie("ref"));
-    const [slack] = await Promise.all([
+    const [slack, bulletin] = await Promise.all([
       inviteToChannel(info.slack_id),
+      inviteToBulletin(info.slack_id),
       recordSignup({ slackId: info.slack_id, name, nameSource, sub: info.sub }, ref),
       refreshIdentity(info.slack_id, accessToken, info),
     ]);
     await rewardPassiveReferralOnLogin(info.slack_id, process.env.APP_URL || origin(req));
-    pendingSlack.set(info.slack_id, { slack, expires: Date.now() + PENDING_TTL_MS });
+    pendingSlack.set(info.slack_id, { slack, bulletin, expires: Date.now() + PENDING_TTL_MS });
     serverEvent("login_completed");
     if (next) return send(res, 303, "", { ...headers, location: next });
     return html(res, 200, authPage(`logged in as ${name}`, `${slackSummary(slack)}. you can close this window and go back to the terminal.`, true), { ...authPageHeaders, ...headers });
@@ -353,7 +354,11 @@ function me(req, res) {
   const channel = slackConfig()?.channel;
   return json(res, 200, {
     user: { name: user.name, slackId: user.slackId, ...(user.dev && { dev: true }) },
-    ...(slack && { slack, channelUrl: channel ? `https://hackclub.slack.com/archives/${channel}` : null }),
+    ...(slack && {
+      slack: { ok: slack.ok, ...(slack.already !== undefined && { already: slack.already }), ...(slack.reason && { reason: slack.reason }) },
+      channelUrl: channel ? `https://hackclub.slack.com/archives/${channel}` : null,
+      ...(slack.bulletin && { bulletin: slack.bulletin, bulletinUrl: `https://hackclub.slack.com/archives/${bulletinChannel()}` }),
+    }),
   });
 }
 

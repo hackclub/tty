@@ -6,6 +6,8 @@ export function slackConfig() {
   return token && channel ? { token, channel } : null;
 }
 
+export const bulletinChannel = () => process.env.SLACK_BULLETIN_CHANNEL_ID || null;
+
 const apiBase = () => (process.env.SLACK_API_URL || "https://slack.com/api").replace(/\/+$/, "");
 
 const SLACK_ID = /^[UW][A-Z0-9]{2,}$/;
@@ -21,8 +23,9 @@ const REASONS = {
   is_archived: "the channel is archived",
 };
 
-export async function inviteToChannel(slackId) {
+export async function inviteToChannel(slackId, channelId) {
   const config = slackConfig();
+  if (config && channelId) config.channel = channelId;
   if (!isSlackId(slackId)) return { ok: false, reason: REASONS.user_not_found };
   if (!config) return { ok: false, reason: "Slack isn't set up on this server" };
   if (!slackOutboundAllowed()) return { ok: false, reason: "Slack is off in development" };
@@ -48,4 +51,10 @@ export async function inviteToChannel(slackId) {
     console.error("slack conversations.invite failed:", err);
     return { ok: false, reason: "couldn't reach Slack" };
   }
+}
+
+export async function inviteToBulletin(slackId) {
+  const channel = bulletinChannel();
+  if (!channel) return null;
+  return inviteToChannel(slackId, channel);
 }
