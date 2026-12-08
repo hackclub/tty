@@ -1,6 +1,6 @@
 import { sanitize } from "../src/lib/chat-shared.mjs";
 import { StoreError } from "./app-store.mjs";
-import { DASHBOARD_RANGES, RANGES, SIGNUP_FILTERS, SIGNUP_SORTS, analytics, dashboard, listSignups, referralOverview, referrerDetail, signupsCsv } from "./admin-insights.mjs";
+import { DASHBOARD_RANGES, RANGES, SIGNUP_FILTERS, SIGNUP_SORTS, analytics, dashboard, listSignups, referralOverview, referralsCsv, referrerDetail, signupsCsv } from "./admin-insights.mjs";
 import { adminPrizeRoutes } from "./admin-prizes.mjs";
 import { adminChallengeRoutes } from "./challenges.mjs";
 import { TRAFFIC_RANGES, TRAFFIC_TABLES, liability, trafficCsv, trafficReport } from "./admin-traffic.mjs";
@@ -12,7 +12,7 @@ import { hackatimeStartDate } from "./hackatime.mjs";
 import { createRateLimiter, json, normalizedPath, origin, send, sameOrigin } from "./http.mjs";
 import { IDENTITY_KEYS, identityFor, identityStatus } from "./identity-store.mjs";
 import { getRates, rateInfo, setRates } from "./rates.mjs";
-import { MAX_REFERRAL_REWARD, getReferralReward, setReferralReward } from "./settings.mjs";
+import { MAX_REFERRAL_REWARD, getReferralRewards, setReferralRewards } from "./settings.mjs";
 import { evidenceFlags, evidenceFor, fetchImage } from "./review-evidence.mjs";
 import { unifiedAdminRoutes } from "./unified.mjs";
 import { allows, grantRole, removeRole, roleFor, team } from "./roles.mjs";
@@ -20,6 +20,7 @@ import { isOwner, requireOwner } from "./owner.mjs";
 import { IDENTITY_LIMIT_MESSAGE, identityReadAllowed } from "./identity-limit.mjs";
 import { getSession, staffSessionProblem } from "./session.mjs";
 import { isSlackId } from "./slack-invite.mjs";
+import { sendAvatar, slackAvatar } from "./slack-profile.mjs";
 
 const MAX_BODY = 16 * 1024;
 const readLimit = createRateLimiter({ limit: 300, windowMs: 60_000 });
@@ -185,17 +186,8 @@ function rateValue(value, label) {
   return n;
 }
 
-function dateValue(value, label) {
-  const date = typeof value === "string" && value ? new Date(value) : null;
-  if (!date || Number.isNaN(date.getTime())) throw new BadRequest(`${label} must be a date and time`);
-  return date;
-}
-
 const ratesJson = (r) => ({
   baseRate: r.baseRate,
-  promoRate: r.promoRate,
-  promoStartsAt: r.promoStartsAt ? new Date(r.promoStartsAt).toISOString() : null,
-  promoEndsAt: r.promoEndsAt ? new Date(r.promoEndsAt).toISOString() : null,
   updatedAt: r.updatedAt ? new Date(r.updatedAt).toISOString() : null,
 });
 
@@ -212,16 +204,8 @@ export async function shopSettings() {
 export async function saveShopSettings(admin, body) {
   requireOwner(admin, "change the shell earn rates");
   const baseRate = rateValue(body.baseRate, "the earn rate");
-  const promo = body.promoRate === null || body.promoRate === "" || body.promoRate === undefined;
-  const changes = promo
-    ? { baseRate, promoRate: null, promoStartsAt: null, promoEndsAt: null }
-    : {
-        baseRate,
-        promoRate: rateValue(body.promoRate, "the event rate"),
-        promoStartsAt: dateValue(body.promoStartsAt, "the event start"),
-        promoEndsAt: dateValue(body.promoEndsAt, "the event end"),
-      };
-  if (changes.promoEndsAt && changes.promoEndsAt <= changes.promoStartsAt) throw new BadRequest("the event has to end after it starts");
+  if (Object.keys(body).some((key) => key.startsWith("promo"))) throw new BadRequest("there is no event rate, run an event as a challenge");
+  const changes = { baseRate };
   const before = ratesJson(await getRates());
   const after = ratesJson(await setRates(changes));
   await adminStore.log(admin, "shop.rates", "shop:rates", null, { before, after });
@@ -309,6 +293,13 @@ const screenshot = adminGate(async (req, res, url) => {
   }
 }, imageLimit, "reviewer");
 
+const avatar = adminGate(async (req, res, url) => {
+  if (req.method !== "GET") return json(res, 405, { error: "method not allowed" });
+  const slackId = url.searchParams.get("slackId") ?? "";
+  if (!isSlackId(slackId)) return json(res, 400, { error: "slackId is required" });
+  return sendAvatar(res, await slackAvatar(slackId));
+}, imageLimit, "reviewer");
+
 function adminCsv(handler) {
   return async (req, res, url) => {
     const user = getSession(req);
@@ -342,6 +333,7 @@ export const adminRoutes = {
   ...adminPrizeRoutes({ adminEndpoint, readJson }),
   ...adminChallengeRoutes({ adminEndpoint, readJson }),
   "/api/admin/review/screenshot": screenshot,
+  "/api/admin/avatar": avatar,
   "/api/admin/me": adminEndpoint(
     {
       GET: async (admin) => {
@@ -385,6 +377,10 @@ export const adminRoutes = {
   "/api/admin/signups": adminEndpoint({
     GET: (_admin, _req, url) => listSignups(signupQuery(url)),
   }),
+  "/api/admin/referrals.csv": adminCsv(async (admin) => ({
+    filename: `tty_referrals_${new Date().toISOString().slice(0, 10)}.csv`,
+    body: await referralsCsv(admin),
+  })),
   "/api/admin/signups.csv": adminCsv(async (admin, url) => ({
     filename: `tty_signups_${new Date().toISOString().slice(0, 10)}.csv`,
     body: await signupsCsv(admin, signupQuery(url)),
@@ -485,13 +481,14 @@ export const adminRoutes = {
     POST: async (admin, _req, url) => adminStore.clearFlag(admin, slackParam(url), idParam(url)),
   }),
   "/api/admin/referral-reward": adminEndpoint({
-    GET: async () => ({ shells: await getReferralReward(), max: MAX_REFERRAL_REWARD }),
+    GET: async () => ({ ...(await getReferralRewards()), max: MAX_REFERRAL_REWARD }),
     POST: async (admin, req) => {
-      requireOwner(admin, "set the referral reward");
-      const before = await getReferralReward();
-      const shells = await setReferralReward((await readJson(req)).shells);
-      await adminStore.log(admin, "shop.referral_reward", "shop:referral_reward", null, { before, after: shells });
-      return { shells, max: MAX_REFERRAL_REWARD };
+      requireOwner(admin, "set the referral rewards");
+      const body = await readJson(req);
+      const before = await getReferralRewards();
+      const after = await setReferralRewards({ active: body.active, passive: body.passive });
+      await adminStore.log(admin, "shop.referral_reward", "shop:referral_reward", null, { before, after });
+      return { ...after, max: MAX_REFERRAL_REWARD };
     },
   }),
   "/api/admin/users": adminEndpoint({

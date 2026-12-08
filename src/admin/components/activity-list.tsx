@@ -67,8 +67,8 @@ function Extra({ entry }: { entry: LogEntry }) {
   }
   if (entry.action === "review.t2.reverted" && typeof d.approvedHoursBefore === "number") parts.push(`-${hours(d.approvedHoursBefore)}`)
   if (entry.action === "shop.rates" && d.after && typeof d.after === "object") {
-    const after = d.after as { baseRate?: number; promoRate?: number | null }
-    parts.push(`base ${after.baseRate}${after.promoRate ? `, promo ${after.promoRate}` : ", no promo"}`)
+    const after = d.after as { baseRate?: number }
+    parts.push(`base ${after.baseRate}`)
   }
   if (entry.action.startsWith("order.") && typeof d.shells === "number") parts.push(shells(d.shells))
   if (entry.action.startsWith("order.") && typeof d.hours === "number") parts.push(shells(d.hours))

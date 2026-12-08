@@ -21,6 +21,13 @@ class RsvpStore {
           at timestamptz NOT NULL DEFAULT now()
         )`,
       )
+      .then(() =>
+        this.pool.query(
+          `ALTER TABLE rsvps ADD COLUMN IF NOT EXISTS name_source text;
+           ALTER TABLE rsvps ADD COLUMN IF NOT EXISTS name_checked_at timestamptz;
+           ALTER TABLE rsvps ADD COLUMN IF NOT EXISTS name_attempted_at timestamptz`,
+        ),
+      )
       .then(() => {})
       .catch((err) => {
         this.ready = null;
@@ -37,11 +44,29 @@ class RsvpStore {
   async add(rsvp) {
     const db = await this.db();
     const inserted = await db.query(
-      "INSERT INTO rsvps (slack_id, name, sub) VALUES ($1, $2, $3) ON CONFLICT (slack_id) DO NOTHING RETURNING *",
-      [rsvp.slackId, rsvp.name, rsvp.sub],
+      "INSERT INTO rsvps (slack_id, name, sub, name_source, name_checked_at) VALUES ($1, $2, $3, $4, CASE WHEN $4 = 'slack' THEN now() END) ON CONFLICT (slack_id) DO NOTHING RETURNING *",
+      [rsvp.slackId, rsvp.name, rsvp.sub, rsvp.nameSource ?? null],
     );
     if (inserted.rows[0]) return { rsvp: toRsvp(inserted.rows[0]), created: true };
     return { rsvp: await this.get(rsvp.slackId), created: false };
+  }
+
+  async setSlackName(slackId, name) {
+    await (await this.db()).query("UPDATE rsvps SET name = $2, name_source = 'slack', name_checked_at = now(), name_attempted_at = now() WHERE slack_id = $1", [slackId, name]);
+  }
+
+  async claimStaleName() {
+    const { rows } = await (await this.db()).query(
+      `UPDATE rsvps SET name_attempted_at = now() WHERE slack_id = (
+         SELECT slack_id FROM rsvps
+         WHERE slack_id NOT LIKE 'UFAKE%'
+           AND (name_source IS DISTINCT FROM 'slack' OR name_checked_at IS NULL OR name_checked_at < now() - interval '7 days')
+           AND (name_attempted_at IS NULL OR name_attempted_at < now() - interval '1 hour')
+         ORDER BY name_attempted_at NULLS FIRST, at
+         LIMIT 1 FOR UPDATE SKIP LOCKED
+       ) RETURNING slack_id`,
+    );
+    return rows[0]?.slack_id ?? null;
   }
 
   async count() {

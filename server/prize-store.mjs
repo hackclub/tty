@@ -1,4 +1,5 @@
 import { seedPrizes } from "../src/lib/prizes.mjs";
+import { PRIZE_IMAGES } from "../src/lib/prize-images.mjs";
 import { DEFAULT_REGION, REGIONS, isRegion, regionForCountry } from "../src/lib/regions.mjs";
 import { formatShells, orderShells, perLabel, shellsFor } from "../src/lib/shells.mjs";
 import { StoreError } from "./app-store.mjs";
@@ -79,6 +80,9 @@ async function seed(pool) {
           keys.map((key) => prize[key]),
         );
       }
+    }
+    for (const [path, url] of Object.entries(PRIZE_IMAGES)) {
+      await client.query("UPDATE prizes SET image_url = $2, updated_at = now() WHERE image_url = $1", [path, url]);
     }
     await client.query("COMMIT");
   } catch (err) {

@@ -5,27 +5,35 @@ import { Input } from "@/admin/components/ui/input"
 import { Label } from "@/admin/components/ui/label"
 import { Section } from "@/admin/components/common"
 import { post, useResource } from "@/admin/lib/api"
-import { shells } from "@/admin/lib/format"
 
-type Reward = { shells: number; max: number }
+type Rewards = { active: number; passive: number; max: number }
+
+const validAmount = (value: string, max: number) => {
+  const n = Number(value)
+  return value.trim() !== "" && Number.isFinite(n) && n >= 0 && n <= max && Math.round(n * 100) / 100 === n
+}
 
 export function ReferralReward() {
-  const { data, reload } = useResource<Reward>("/api/admin/referral-reward")
-  const [value, setValue] = React.useState("")
+  const { data, reload } = useResource<Rewards>("/api/admin/referral-reward")
+  const [passive, setPassive] = React.useState("")
+  const [active, setActive] = React.useState("")
   const [busy, setBusy] = React.useState(false)
   React.useEffect(() => {
-    if (data) setValue(String(data.shells))
+    if (data) {
+      setPassive(String(data.passive))
+      setActive(String(data.active))
+    }
   }, [data])
   if (!data) return null
 
-  const n = Number(value)
-  const valid = value.trim() !== "" && Number.isFinite(n) && n >= 0 && n <= data.max && Math.round(n * 100) / 100 === n
+  const valid = validAmount(passive, data.max) && validAmount(active, data.max)
+  const changed = Number(passive) !== data.passive || Number(active) !== data.active
 
   async function save() {
     setBusy(true)
     try {
-      await post<Reward>("/api/admin/referral-reward", { shells: n })
-      toast.success(n > 0 ? `Referrers now get ${shells(n)}` : "Referral rewards are off", { description: "The change is in the activity log." })
+      await post<Rewards>("/api/admin/referral-reward", { passive: Number(passive), active: Number(active) })
+      toast.success("Referral rewards saved", { description: "The change is in the activity log." })
       reload()
     } catch (err) {
       toast.error("Couldn't save", { description: err instanceof Error ? err.message : String(err) })
@@ -36,16 +44,20 @@ export function ReferralReward() {
 
   return (
     <Section
-      title="Referral reward"
-      description="Shells the referrer gets, once per person, when someone they referred reaches 2 approved hours. 0 turns it off. Never paid for self-referrals or banned users."
+      title="Referral rewards"
+      description="Shells the referrer gets, once per referred person. 0 turns a reward off. Never paid for self-referrals or banned users. The signup reward needs the referred person to have a verified Hack Club identity, so it can be paid on a later login."
       className="mt-8"
     >
       <div className="flex flex-wrap items-end gap-3">
-        <div className="grid gap-1.5 sm:w-40">
-          <Label htmlFor="referral-reward">Shells per active referral</Label>
-          <Input id="referral-reward" type="number" inputMode="decimal" min={0} max={data.max} step={0.01} value={value} onChange={(e) => setValue(e.target.value)} />
+        <div className="grid gap-1.5 sm:w-52">
+          <Label htmlFor="referral-reward-passive">Signed up through the link</Label>
+          <Input id="referral-reward-passive" type="number" inputMode="decimal" min={0} max={data.max} step={0.01} value={passive} onChange={(e) => setPassive(e.target.value)} />
         </div>
-        <Button onClick={save} disabled={!valid || busy || n === data.shells}>
+        <div className="grid gap-1.5 sm:w-52">
+          <Label htmlFor="referral-reward-active">Reached 2 approved hours</Label>
+          <Input id="referral-reward-active" type="number" inputMode="decimal" min={0} max={data.max} step={0.01} value={active} onChange={(e) => setActive(e.target.value)} />
+        </div>
+        <Button onClick={save} disabled={!valid || busy || !changed}>
           {busy ? "Saving..." : "Save"}
         </Button>
       </div>

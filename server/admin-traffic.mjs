@@ -170,7 +170,6 @@ async function shellsOverview(db) {
     reserved: hours(t.reserved),
     rate: rateAt(rates),
     baseRate: rates.baseRate,
-    promoRate: rates.promoRate,
     liabilityCents: Math.round(outstanding * 100),
     spentCents: Math.round(spent * 100),
     pendingOrderCents: pending.rows[0].cents,
@@ -301,7 +300,7 @@ async function compute(query) {
     loginsStarted: count(b, "login_started"),
     linksCopied: count(b, "referral_link_copied"),
   });
-  const rateKind = (rate) => (Number(rate) === rates.baseRate ? "base" : rates.promoRate !== null && Number(rate) === rates.promoRate ? "promo" : "other");
+  const rateKind = (rate) => (Number(rate) === rates.baseRate ? "base" : "other");
   const eventNames = Object.keys(now.events).sort((a, b) => now.events[b].views - now.events[a].views);
   const reviewerRows = reviewers.rows;
 

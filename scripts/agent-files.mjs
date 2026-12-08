@@ -2,10 +2,10 @@ import { BASE_RATE } from "../src/lib/shells.mjs";
 
 const NAME = "tty prize shop";
 
-const BASE = { rate: BASE_RATE, baseRate: BASE_RATE, promo: null };
+const BASE = { rate: BASE_RATE, baseRate: BASE_RATE };
 
 const summary = (rate) =>
-  `tty is a Hack Club YSWS (You Ship, We Ship) for teens 18 and under. Build a terminal app, track the time you spend on it with Hackatime and ship it. Once a reviewer approves the project, every approved hour earns ${rate.rate} shells to spend in the tty shop${rate.promo ? ` until ${rate.promo.endsAt}, instead of ${rate.baseRate}. Projects shipped before then keep that rate even when they are approved later` : ""}.`;
+  `tty is a Hack Club YSWS (You Ship, We Ship) for teens 18 and under. Build a terminal app, track the time you spend on it with Hackatime and ship it. Once a reviewer approves the project, every approved hour earns ${rate.rate} shells to spend in the tty shop.`;
 
 const ORDERING = "Prizes cost shells, not money. Anyone can browse the shop; ordering needs a Hack Club login.";
 
@@ -33,7 +33,6 @@ export function shopCatalogJson({ origin, catalog, rate = BASE, region = "us" })
       earned: `${rate.rate} shells per approved Hackatime hour`,
       shellsPerHour: rate.rate,
       regularShellsPerHour: rate.baseRate,
-      event: rate.promo ? { shellsPerHour: rate.promo.rate, startsAt: rate.promo.startsAt, endsAt: rate.promo.endsAt, note: "projects shipped during the event keep this rate even when approved later" } : null,
     },
     prizes: catalog.map((prize) => ({
       slug: prize.slug,

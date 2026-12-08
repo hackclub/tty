@@ -3,7 +3,7 @@ import { imageToAnsi } from "../ansi-image";
 import { sanitize } from "../chat-types";
 import { REGIONS, isRegion } from "../regions.mjs";
 import type { Command, Shell } from "../shell";
-import { untilText, type RateInfo } from "../shop-rate";
+import { type RateInfo } from "../shop-rate";
 
 type CatalogPrize = {
   slug: string;
@@ -27,7 +27,8 @@ function prizeLine(prize: CatalogPrize, n: number, width: number) {
 }
 
 async function showPrize(shell: Shell, prize: CatalogPrize, n: number, width: number) {
-  shell.println(await imageToAnsi(prize.image, width, 2));
+  const art = await imageToAnsi(prize.image, width, 2).catch(() => "");
+  if (art) shell.println(art);
   shell.println(prizeLine(prize, n, priceText(prize).length));
   shell.println(`      ${dim(prize.description)}`);
   shell.println();
@@ -35,7 +36,6 @@ async function showPrize(shell: Shell, prize: CatalogPrize, n: number, width: nu
 
 function rateLines(shell: Shell, rate: RateInfo | null) {
   shell.println(dim(`every approved hour earns ${rate?.rate ?? 5} shells`));
-  if (rate?.promo) shell.println(yellow(`event: ${rate.promo.rate} shells per approved hour until ${untilText(rate.promo.endsAt).toLowerCase()} (normally ${rate.baseRate})`));
 }
 
 export const prizesCommand: Command = {

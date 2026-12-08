@@ -6,6 +6,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/admin/components/ui/table"
 import { Empty, Failure, FurthestBadge, Mono, PageHeader, Pager, Panel, RowsSkeleton, SearchBox, Yes } from "@/admin/components/common"
 import { query, useResource, type Paged, type Signup } from "@/admin/lib/api"
+import { SlackAvatar } from "@/admin/components/slack-avatar"
 import { ago, count, dateTime, displayName, hours } from "@/admin/lib/format"
 import { Link, useLocation, useQueryState } from "@/admin/lib/router"
 
@@ -132,12 +133,17 @@ export function SignupsPage() {
               <TableBody>
                 {data.signups.map((s) => (
                   <TableRow key={s.slackId}>
-                    <TableCell className="max-w-[14rem]">
-                      <Link to={`/users/${encodeURIComponent(s.slackId)}`} className="block truncate font-medium underline-offset-4 hover:underline">
-                        {displayName(s)}
-                      </Link>
-                      <Mono className="text-[11.5px] text-faint">{s.slackId}</Mono>
-                      <span className="block text-xs text-faint md:hidden">joined {ago(s.joinedAt)}</span>
+                    <TableCell className="max-w-[16rem]">
+                      <div className="flex items-center gap-2.5">
+                        <SlackAvatar slackId={s.slackId} name={s.name} className="size-8 text-xs" />
+                        <div className="min-w-0">
+                          <Link to={`/users/${encodeURIComponent(s.slackId)}`} className="block truncate font-medium underline-offset-4 hover:underline">
+                            {displayName(s)}
+                          </Link>
+                          <Mono className="text-[11.5px] text-faint">{s.slackId}</Mono>
+                          <span className="block text-xs text-faint md:hidden">joined {ago(s.joinedAt)}</span>
+                        </div>
+                      </div>
                     </TableCell>
                     <TableCell className="hidden text-muted-foreground md:table-cell" title={dateTime(s.joinedAt)}>
                       {ago(s.joinedAt)}

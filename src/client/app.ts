@@ -1,7 +1,7 @@
-import { initial, setUpSite } from "./site";
+import { setUpSite, showAvatar } from "./site";
 import { track } from "../lib/track";
 import { formatShells, perLabel } from "../lib/shells.mjs";
-import { earnText, loadRate, whenPromoEnds, type RateInfo } from "../lib/shop-rate";
+import { challengeEarns, challengeLine, loadRate, shellCount, shellsPerHour, type RateInfo } from "../lib/shop-rate";
 import { BUSY_LINE, formatWait } from "../lib/queue-wait.mjs";
 
 type Balance = { approved: number; adjustments?: number; spent: number; available: number };
@@ -33,7 +33,7 @@ type Project = {
   createdAt: string;
   updatedAt: string;
 };
-type Challenge = { slug: string; title: string; description: string; multiplier: number; endsAt: string };
+type Challenge = { slug: string; title: string; description: string; multiplier: number; endsAt: string; baseRate?: number; shellsPerHour?: number };
 type OrderStatus = "pending" | "fulfilled" | "cancelled" | "rejected";
 type Order = { id: string; prize: string; prizeName: string; quantity: number; hours: number; shells?: number; status: OrderStatus; statusNote?: string; fulfilmentNote?: string; createdAt: string };
 type Adjustment = { id: string; amount: number; reason: string; kind: string; createdAt: string };
@@ -60,12 +60,21 @@ type Account = {
   orders: number;
   referrals: number;
   activeReferrals?: number;
+  passiveReferrals?: number;
   balance: Balance;
   adjustments?: Adjustment[];
   identityReason?: "missing" | "unverified" | "stale" | null;
 };
 type Referral = { name: string; at: string; active?: boolean };
-type Referrals = { code: string; link: string; activeHours?: number; referrals: Referral[] };
+type Referrals = {
+  code: string;
+  link: string;
+  activeHours?: number;
+  referrals: Referral[];
+  counts: { active: number; passive: number };
+  rewards: { active?: number; passive?: number };
+  earned: number;
+};
 type Shop = { prizes: Prize[]; region: string | null; regions: RegionInfo[]; balance: Balance; adjustments?: Adjustment[]; orders: Order[]; rate?: RateInfo };
 type OrderResult = { order: Order; balance: Balance };
 type Child = Node | string | null | undefined | false;
@@ -245,7 +254,7 @@ async function mePage() {
   const { approved, spent, available } = account.balance;
   const adjustments = account.adjustments ?? [];
   fill("[data-name]", name);
-  fill("[data-avatar]", initial(name));
+  for (const avatar of document.querySelectorAll("[data-avatar]")) showAvatar(avatar, name);
   const via = account.user.dev ? "Signed in with DEV_USER, local only." : "Signed in with Hack Club.";
   fill("[data-joined]", account.joinedAt ? `Joined tty on ${date(account.joinedAt)}. ${via}` : via);
   fill("[data-approved]", formatShells(approved));
@@ -269,7 +278,7 @@ async function mePage() {
   fill("[data-available]", formatShells(available));
   fill("[data-projects]", account.projects ? `${account.projects} tracked, ${account.approvedProjects} approved` : "None yet");
   fill("[data-orders]", account.orders ? plural(account.orders, "order") : "None yet");
-  fill("[data-referrals]", account.referrals ? `${plural(account.referrals, "person", "people")} joined, ${account.activeReferrals ?? 0} active` : "None yet");
+  fill("[data-referrals]", account.referrals ? `${account.activeReferrals ?? 0} active, ${account.passiveReferrals ?? account.referrals - (account.activeReferrals ?? 0)} passive` : "None yet");
 }
 
 const MAX_HACKATIME_PROJECTS = 10;
@@ -690,14 +699,14 @@ async function projectsPage() {
   const challengeSelect = field("challengeSlug") as unknown as HTMLSelectElement;
   const challengeBanner = $("[data-challenge-banner]");
   const queueBusy = $("[data-queue-busy]");
-  const multiplierText = (multiplier: number) => `${multiplier.toFixed(2).replace(/0$/, "")}x`;
+  const earnsPerHour = (c: Challenge) => challengeEarns(c);
   const challengeTitle = (slug: string) => challenges.find((c) => c.slug === slug)?.title ?? slug;
   const syncChallenges = (kept: string | null | undefined) => {
     const keptOption = kept && !challenges.some((c) => c.slug === kept) ? [h("option", { value: kept }, `${kept} (ended)`)] : [];
     challengeSelect.replaceChildren(
       h("option", { value: "" }, "No challenge"),
       ...keptOption,
-      ...challenges.map((c) => h("option", { value: c.slug }, `${c.title}, ${multiplierText(c.multiplier)} until ${date(c.endsAt)}`)),
+      ...challenges.map((c) => h("option", { value: c.slug }, `${c.title}, ${earnsPerHour(c) === null ? "bonus shells" : `${shellCount(earnsPerHour(c)!)} per hour`} until ${date(c.endsAt)}`)),
     );
     challengeField.hidden = !challenges.length && !keptOption.length;
   };
@@ -749,8 +758,14 @@ async function projectsPage() {
     queueBusy.textContent = BUSY_LINE;
     queueBusy.hidden = !(queue?.busy && projects.some((p) => p.status === "submitted"));
     const first = challenges[0];
-    challengeBanner.textContent = first ? `${first.title}: ${multiplierText(first.multiplier)} shells on hours you track during the challenge, for projects shipped before ${date(first.endsAt)}. Pick it when you edit a project.` : "";
+    challengeBanner.textContent = first ? `${challengeLine(first)} Pick it when you edit a project.` : "";
     challengeBanner.hidden = !first;
+  };
+
+  const challengeCardLine = (name: string, project: Project, active: Challenge | undefined) => {
+    const base = typeof project.shellRate === "number" ? project.shellRate : active?.baseRate;
+    const per = typeof base === "number" ? shellsPerHour(base, project.challengeMultiplier!) : null;
+    return per === null ? `Challenge ${name}: the hours you tracked during the challenge earn extra shells, credited when it is approved.` : `Challenge ${name}: the hours you tracked during the challenge earn ${shellCount(per)} each instead of ${base}, credited when it is approved.`;
   };
 
   const put = (project: Project) => {
@@ -780,7 +795,7 @@ async function projectsPage() {
     if (editing?.id === project.id) close();
     put(updated);
     void reload().catch(() => {});
-    if (challenge && !challenge.applied) flash("error", `${challengeTitle(challenge.slug)} had already ended when you shipped, so its multiplier doesn't apply to this project.`);
+    if (challenge && !challenge.applied) flash("error", `${challengeTitle(challenge.slug)} had already ended when you shipped, so its bonus doesn't apply to this project.`);
     return updated;
   };
 
@@ -862,14 +877,14 @@ async function projectsPage() {
       const applied = typeof project.challengeMultiplier === "number";
       const active = challenges.find((c) => c.slug === project.challengeSlug);
       const text = applied
-        ? `Challenge ${name}: ${multiplierText(project.challengeMultiplier!)} shells on the hours you tracked during the challenge, credited when it is approved.`
+        ? challengeCardLine(name, project, active)
         : project.status === "building" || project.status === "changes"
           ? active
             ? `Entered in ${name}. It only counts if you ship before ${date(active.endsAt)}.`
-            : `Entered in ${name}, which has ended, so shipping it won't earn the multiplier.`
+            : `Entered in ${name}, which has ended, so shipping it won't earn the bonus.`
           : project.isUpdate || (project.updates ?? 0) > 0
-            ? `Entered in ${name}. The multiplier applies to the first approval only.`
-            : `Entered in ${name}, but it shipped after the deadline, so no multiplier applies.`;
+            ? `Entered in ${name}. The bonus applies to the first approval only.`
+            : `Entered in ${name}, but it shipped after the deadline, so no bonus applies.`;
       info.append(h("p", { class: "challenge-line" }, text));
     }
     if (EDITABLE.includes(project.status) && typeof project.usedAi !== "boolean") info.append(h("p", { class: "review-line" }, "Edit it to say whether you used AI before you ship it."));
@@ -1025,12 +1040,18 @@ async function referPage() {
     }
   });
 
-  const { link, activeHours, referrals } = await api<Referrals>("/api/refer");
+  const { link, activeHours, referrals, counts, rewards, earned } = await api<Referrals>("/api/refer");
   input.value = link;
   copy.disabled = false;
   if (typeof activeHours === "number") fill("[data-active-hours]", hours(activeHours));
-  const active = referrals.filter((r) => r.active).length;
-  fill("[data-count]", referrals.length ? `${active} active, ${referrals.length - active} passive` : "");
+  fill("[data-count]", referrals.length ? `${counts.active} active, ${counts.passive} passive` : "");
+  const rewardLines = [
+    rewards.active ? `${formatShells(rewards.active)} for each friend who reaches ${hours(activeHours ?? 2)} of approved projects` : "",
+    rewards.passive ? `${formatShells(rewards.passive)} for each friend who signs up through your link with a verified Hack Club identity` : "",
+  ].filter(Boolean);
+  const rewardNote = $("[data-rewards]");
+  rewardNote.hidden = !rewardLines.length;
+  rewardNote.textContent = rewardLines.length ? `You get ${rewardLines.join(" and ")}.${earned > 0 ? ` Earned so far: ${formatShells(earned)}.` : ""}` : "";
   const ordered = [...referrals.filter((r) => r.active), ...referrals.filter((r) => !r.active)];
   people.replaceChildren(
     ...ordered.map((r) =>
@@ -1053,7 +1074,6 @@ async function shopPage() {
   const ordersList = $("ul[data-orders]");
   const empty = $("[data-empty]");
   const zeroNotice = $("[data-zero]");
-  const promoNotice = $("[data-promo]");
   const regionNotice = $("[data-region]");
   const grid = $("ul[data-prizes]");
   type Tile = {
@@ -1068,7 +1088,7 @@ async function shopPage() {
   let orders: Order[] = [];
   let available = 0;
   let region: string | null = null;
-  let rate: RateInfo = { rate: 5, baseRate: 5, promo: null };
+  let rate: RateInfo = { rate: 5, baseRate: 5 };
 
   const quantityLabel = (prize: Prize, q: number) => {
     if (prize.per === "month") return plural(q, "month");
@@ -1111,8 +1131,6 @@ async function shopPage() {
 
   function applyRate(next: RateInfo) {
     rate = next;
-    promoNotice.textContent = earnText(rate);
-    promoNotice.hidden = !rate.promo;
     showPrices();
   }
 
@@ -1253,7 +1271,6 @@ async function shopPage() {
   }
 
   await load();
-  whenPromoEnds(rate, () => void load().catch(() => {}));
 
   function wire(tile: Tile) {
     const orderButton = tile.button;
@@ -1277,7 +1294,6 @@ async function shopPage() {
   }
 
   await load();
-  whenPromoEnds(rate, () => void load().catch(() => {}));
 }
 
 const pages: Record<string, () => Promise<void>> = { me: mePage, projects: projectsPage, refer: referPage, shop: shopPage };

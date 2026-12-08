@@ -1,7 +1,6 @@
 import * as React from "react"
 import { toast } from "sonner"
 import { Button } from "@/admin/components/ui/button"
-import { Checkbox } from "@/admin/components/ui/checkbox"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/admin/components/ui/dialog"
 import { Input } from "@/admin/components/ui/input"
 import { Label } from "@/admin/components/ui/label"
@@ -11,23 +10,10 @@ import { ReferralReward } from "@/admin/components/referral-reward"
 import { post, useOwner, useResource, type Rates, type ShopSettings } from "@/admin/lib/api"
 import { dateTime } from "@/admin/lib/format"
 
-type Draft = { baseRate: string; promo: boolean; promoRate: string; promoStartsAt: string; promoEndsAt: string }
-
-function local(iso: string | null) {
-  if (!iso) return ""
-  const d = new Date(iso)
-  const pad = (n: number) => String(n).padStart(2, "0")
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
-}
+type Draft = { baseRate: string }
 
 function draftOf(rates: Rates): Draft {
-  return {
-    baseRate: String(rates.baseRate),
-    promo: rates.promoRate !== null,
-    promoRate: rates.promoRate !== null ? String(rates.promoRate) : "7",
-    promoStartsAt: local(rates.promoStartsAt),
-    promoEndsAt: local(rates.promoEndsAt),
-  }
+  return { baseRate: String(rates.baseRate) }
 }
 
 function rateProblem(value: string, label: string, min: number, max: number) {
@@ -36,22 +22,6 @@ function rateProblem(value: string, label: string, min: number, max: number) {
   if (n < min || n > max) return `${label} must be between ${min} and ${max} shells per hour`
   if (Math.round(n * 100) / 100 !== n) return `${label} can have at most 2 decimals`
   return null
-}
-
-function eventState(rates: Rates) {
-  if (rates.promoRate === null || !rates.promoStartsAt || !rates.promoEndsAt) return "No event set."
-  const now = Date.now()
-  const start = new Date(rates.promoStartsAt).getTime()
-  const end = new Date(rates.promoEndsAt).getTime()
-  const window = `${dateTime(rates.promoStartsAt)} to ${dateTime(rates.promoEndsAt)}`
-  if (now < start) return `Scheduled: ${rates.promoRate} shells per hour from ${window}.`
-  if (now < end) return `Running now: ${rates.promoRate} shells per hour, ${window}.`
-  return `Ended: ${rates.promoRate} shells per hour ran ${window}.`
-}
-
-function isoOrNull(local: string) {
-  const parsed = new Date(local)
-  return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString()
 }
 
 export function ShopSettingsPage() {
@@ -83,22 +53,15 @@ export function ShopSettingsPage() {
   const { min, max } = data.limits
   const problems = [
     rateProblem(draft.baseRate, "The earn rate", min, max),
-    draft.promo ? rateProblem(draft.promoRate, "The event rate", min, max) : null,
-    draft.promo && !draft.promoStartsAt ? "Pick when the event starts" : null,
-    draft.promo && !draft.promoEndsAt ? "Pick when the event ends" : null,
-    draft.promo && draft.promoStartsAt && draft.promoEndsAt && new Date(draft.promoEndsAt) <= new Date(draft.promoStartsAt) ? "The event has to end after it starts" : null,
   ].filter(Boolean) as string[]
   const unchanged = JSON.stringify(draft) === JSON.stringify(draftOf(data.rates))
-  const set = (key: keyof Draft) => (value: string | boolean) => setDraft((d) => (d ? { ...d, [key]: value } : d))
+  const set = (key: keyof Draft) => (value: string) => setDraft((d) => (d ? { ...d, [key]: value } : d))
 
   const save = async () => {
     setBusy(true)
     try {
       await post<ShopSettings>("/api/admin/shop-settings", {
         baseRate: Number(draft.baseRate),
-        promoRate: draft.promo ? Number(draft.promoRate) : null,
-        promoStartsAt: draft.promo ? new Date(draft.promoStartsAt).toISOString() : null,
-        promoEndsAt: draft.promo ? new Date(draft.promoEndsAt).toISOString() : null,
       })
       toast.success("Saved the earn rates", { description: "The change is in the activity log." })
       setConfirming(false)
@@ -112,19 +75,15 @@ export function ShopSettingsPage() {
 
   return (
     <>
-      <PageHeader title="Earn rates" description="How many shells a maker earns per approved hour. A project locks in the rate in force when it ships, so a project shipped during an event keeps the event rate even if it is reviewed after the event ends." />
+      <PageHeader title="Earn rates" description="How many shells a maker earns per approved hour. A project locks in the rate when it ships. For a launch or any other event, create a challenge on the Challenges page: only projects entered in it earn more, and only for hours tracked during it." />
       <div className="grid items-start gap-6 lg:grid-cols-5">
         <Section title="Right now" className="lg:col-span-2">
           <p className="text-3xl font-semibold tracking-tight tabular-nums">{data.current.rate}</p>
-          <p className="text-sm text-muted-foreground">shells per approved hour {data.current.promo ? "(event)" : "(base rate)"}</p>
+          <p className="text-sm text-muted-foreground">shells per approved hour</p>
           <dl className="mt-4 grid gap-2 text-sm">
             <div className="flex justify-between gap-4">
               <dt className="text-muted-foreground">Base rate</dt>
               <dd className="tabular-nums">{data.rates.baseRate}</dd>
-            </div>
-            <div>
-              <dt className="text-muted-foreground">Event</dt>
-              <dd className="mt-0.5 text-pretty">{eventState(data.rates)}</dd>
             </div>
             {data.rates.updatedAt ? <p className="text-xs text-faint">Last changed {dateTime(data.rates.updatedAt)}.</p> : null}
           </dl>
@@ -141,27 +100,6 @@ export function ShopSettingsPage() {
               <Label htmlFor="base-rate">Base rate, shells per approved hour</Label>
               <Input id="base-rate" type="number" inputMode="decimal" min={min} max={max} step={0.01} value={draft.baseRate} onChange={(e) => set("baseRate")(e.target.value)} />
             </div>
-            <label className="flex items-center gap-2 text-sm">
-              <Checkbox checked={draft.promo} onCheckedChange={(checked) => set("promo")(checked === true)} />
-              Run an event rate for a limited time
-            </label>
-            {draft.promo ? (
-              <div className="grid gap-3 sm:grid-cols-3">
-                <div className="grid gap-1.5">
-                  <Label htmlFor="promo-rate">Event rate, shells per hour</Label>
-                  <Input id="promo-rate" type="number" inputMode="decimal" min={min} max={max} step={0.01} value={draft.promoRate} onChange={(e) => set("promoRate")(e.target.value)} />
-                </div>
-                <div className="grid gap-1.5">
-                  <Label htmlFor="promo-start">Starts</Label>
-                  <Input id="promo-start" type="datetime-local" value={draft.promoStartsAt} onChange={(e) => set("promoStartsAt")(e.target.value)} />
-                </div>
-                <div className="grid gap-1.5">
-                  <Label htmlFor="promo-end">Ends</Label>
-                  <Input id="promo-end" type="datetime-local" value={draft.promoEndsAt} onChange={(e) => set("promoEndsAt")(e.target.value)} />
-                </div>
-                <p className="text-xs text-muted-foreground sm:col-span-3">Times are in your timezone ({Intl.DateTimeFormat().resolvedOptions().timeZone}).</p>
-              </div>
-            ) : null}
             {problems.length ? (
               <ul className="grid gap-0.5 text-xs text-muted-foreground">
                 {problems.map((p) => (
@@ -188,8 +126,7 @@ export function ShopSettingsPage() {
           <DialogHeader>
             <DialogTitle>Change the earn rates?</DialogTitle>
             <DialogDescription>
-              Base {data.rates.baseRate} becomes {Number(draft.baseRate)} shells per approved hour
-              {draft.promo ? `, event rate ${Number(draft.promoRate)} from ${dateTime(isoOrNull(draft.promoStartsAt))} to ${dateTime(isoOrNull(draft.promoEndsAt))}` : ", with no event"}. Projects already shipped keep the rate they locked in.
+              Base {data.rates.baseRate} becomes {Number(draft.baseRate)} shells per approved hour. Projects already shipped keep the rate they locked in.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

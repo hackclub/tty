@@ -13,6 +13,15 @@ export function loadMe(): Promise<Me> {
   return mePromise;
 }
 
+export function showAvatar(target: Element, name: string) {
+  target.textContent = initial(name);
+  const image = new Image();
+  image.alt = "";
+  image.decoding = "async";
+  image.onload = () => target.replaceChildren(image);
+  image.src = "/api/me/avatar";
+}
+
 export const initial = (name: string) => [...name.trim()][0]?.toUpperCase() ?? "?";
 
 function closeTab(tab: HTMLElement) {
@@ -35,7 +44,7 @@ function revealCurrentTab() {
 async function showChip(chip: HTMLElement) {
   const { user } = await loadMe();
   if (!user) return;
-  chip.querySelector(".avatar")!.textContent = initial(user.name);
+  showAvatar(chip.querySelector(".avatar")!, user.name);
   chip.querySelector(".me-name")!.textContent = user.name.trim();
   chip.setAttribute("aria-label", `Your account, ${user.name.trim()}`);
   chip.hidden = false;

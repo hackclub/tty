@@ -4,6 +4,7 @@ import { SESSION_COOKIE, SESSION_MAX_AGE_S, signSession, verifySession } from ".
 import { sanitize } from "../src/lib/chat-shared.mjs";
 import { chatIdKey, hmacHex } from "./keys.mjs";
 import { assertNotBanned, isBannedInDb } from "./bans.mjs";
+import { overrideName } from "./slack-profile.mjs";
 import { isSessionRevoked, revocationsReady } from "./revoked-sessions.mjs";
 
 export const STAFF_SESSION_MAX_AGE_S = 7 * 24 * 60 * 60;
@@ -79,7 +80,9 @@ export function chatId(slackId) {
 
 export function sessionFromToken(token) {
   const user = token ? verifySession(token) : null;
-  return user && !isBanned(user.slackId) && !isSessionRevoked(user.sid) ? user : null;
+  if (!user || isBanned(user.slackId) || isSessionRevoked(user.sid)) return null;
+  const name = overrideName(user.slackId);
+  return name && name !== user.name ? { ...user, name } : user;
 }
 
 export function tokenFromRequest(req) {

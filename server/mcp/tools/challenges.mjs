@@ -8,7 +8,8 @@ const when = z.string().max(40).describe("an ISO date and time, like 2026-12-14T
 const fields = {
   title: z.string().max(CHALLENGE_LIMITS.title),
   description: z.string().max(CHALLENGE_LIMITS.description),
-  multiplier: z.number().min(CHALLENGE_LIMITS.minMultiplier).max(CHALLENGE_LIMITS.maxMultiplier).describe("shells credited per approved hour while the challenge applies, like 1.10 (at most 2 decimals)"),
+  multiplier: z.number().min(CHALLENGE_LIMITS.minMultiplier).max(CHALLENGE_LIMITS.maxMultiplier).describe("times the base earn rate for hours tracked in the challenge, like 1.4 (at most 2 decimals)"),
+  shellsPerHour: z.number().positive().describe("alternative to multiplier: the shells an hour in the challenge earns, multiplier becomes this divided by the base rate (2 decimals)"),
   startsAt: when,
   endsAt: when.describe("projects shipped at or after this moment don't get the multiplier; it is never extended automatically"),
   active: z.boolean(),
@@ -23,7 +24,7 @@ export function challengeTools() {
       name: "list_challenges",
       makerText: true,
       title: "List challenges",
-      description: "Every challenge with its multiplier, window, whether it is running right now, and how many projects entered it and shipped before the deadline. Read only.",
+      description: "Every challenge with its multiplier and the shells per hour it earns at the current base rate, window, whether it is running right now, and how many projects entered it and shipped before the deadline. Read only.",
       minRole: "admin",
       input: {},
       run: () => listChallenges(),
@@ -32,7 +33,7 @@ export function challengeTools() {
       name: "create_challenge",
       title: "Create a challenge",
       description:
-        "Adds a challenge makers can enter from the project form before shipping. A project shipped before endsAt gets its approved hours times the multiplier credited as shells at T2 approval, recorded as a separate ledger entry; Unified always receives the real approved hours. title, multiplier, startsAt and endsAt are required; the slug derives from the title unless given.",
+        "Adds a challenge makers can enter from the project form before shipping. A project shipped before endsAt gets its approved hours times the multiplier credited as shells at T2 approval, recorded as a separate ledger entry; Unified always receives the real approved hours. title, startsAt, endsAt and either multiplier or shellsPerHour are required; the slug derives from the title unless given.",
       minRole: "admin",
       input: { slug: slug.optional(), ...optional() },
       target: (a) => `challenge:${a.slug ?? a.title ?? ""}`,

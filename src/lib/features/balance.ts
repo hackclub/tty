@@ -2,7 +2,7 @@ import { accountGet } from "../account-api";
 import { dim, green, yellow } from "../ansi";
 import { formatShells } from "../shells.mjs";
 import type { Command } from "../shell";
-import { loadRate, untilText } from "../shop-rate";
+import { loadRate } from "../shop-rate";
 
 type Account = { balance: { approved: number; spent: number; available: number } };
 
@@ -22,7 +22,6 @@ export const balanceCommand: Command = {
     const rate = await loadRate();
     if (rate) {
       shell.println(dim(`every approved hour earns ${rate.rate} shells`));
-      if (rate.promo) shell.println(yellow(`event: ${rate.promo.rate} shells per approved hour until ${untilText(rate.promo.endsAt).toLowerCase()} (normally ${rate.baseRate})`));
     }
     shell.println(dim(`spend them with ${yellow("hc prizes")}${dim(" or ")}${yellow("hc shop")}`));
   },

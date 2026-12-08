@@ -203,7 +203,7 @@ export function analytics(range) {
       prizes: prizes.rows.map((r) => ({ prize: r.prize, name: r.prize_name, orders: r.orders, quantity: r.quantity, shells: hours(r.shells), cents: r.cents })),
       rates: rates.rows.map((r) => ({
         rate: Number(r.rate),
-        kind: Number(r.rate) === settings.baseRate ? "base" : settings.promoRate !== null && Number(r.rate) === settings.promoRate ? "promo" : "other",
+        kind: Number(r.rate) === settings.baseRate ? "base" : "other",
         projects: r.projects,
         shells: hours(r.shells),
       })),
@@ -398,7 +398,26 @@ const csvCell = (value) => {
   return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 };
 
-export async function signupsCsv(actor, { q, sort, dir, filters }) {
+const toCsv = (header, rows) => `${[header.join(","), ...rows.map((row) => row.map(csvCell).join(","))].join("\r\n")}\r\n`;
+
+export async function referralsExport(actor) {
+  const db = await adminStore.db();
+  const leaders = await referralLeaders(db);
+  const header = ["slack_id", "name", "code", "referrals", "active", "passive", "shells_earned_passive", "shells_earned_active", "latest"];
+  const rows = leaders.map((r) => [r.slackId, r.name, r.code, r.referrals, r.active, r.passive, r.earnedPassive, r.earnedActive, r.latest]);
+  await db.query(
+    "INSERT INTO admin_log (actor_slack_id, actor_name, action, target, user_slack_id, details) VALUES ($1, $2, 'referrals.export', 'referrals', NULL, $3)",
+    [actor.slackId, actor.name, JSON.stringify({ rows: leaders.length })],
+  );
+  return { header, rows };
+}
+
+export async function referralsCsv(actor) {
+  const { header, rows } = await referralsExport(actor);
+  return toCsv(header, rows);
+}
+
+export async function signupsExport(actor, { q, sort, dir, filters }) {
   const db = await adminStore.db();
   const { filter, params } = signupWhere({ q, filters });
   const order = `${own(SIGNUP_SORTS, sort, SIGNUP_SORTS.joined)} ${dir === "asc" ? "ASC" : "DESC"} NULLS LAST, s.slack_id`;
@@ -407,21 +426,27 @@ export async function signupsCsv(actor, { q, sort, dir, filters }) {
   const header = ["slack_id", "name", "joined_at", "source", "referred_by_slack_id", "referred_by_name", "projects", "furthest_project", "approved_hours", "hackatime_connected", "identity"];
   const lines = rows.map((r) => {
     const s = toSignup(r);
-    return [s.slackId, s.name, s.joinedAt, s.referredBy ? "referred" : "organic", s.referredBy?.slackId, s.referredBy?.name, s.projects, s.furthest, s.approvedHours, s.hackatime ? "yes" : "no", s.identity]
-      .map(csvCell)
-      .join(",");
+    return [s.slackId, s.name, s.joinedAt, s.referredBy ? "referred" : "organic", s.referredBy?.slackId, s.referredBy?.name, s.projects, s.furthest, s.approvedHours, s.hackatime ? "yes" : "no", s.identity];
   });
   await db.query(
     "INSERT INTO admin_log (actor_slack_id, actor_name, action, target, user_slack_id, details) VALUES ($1, $2, 'signups.export', 'signups', NULL, $3)",
     [actor.slackId, actor.name, JSON.stringify({ rows: rows.length, q: q || undefined, filters, sort, dir })],
   );
-  return `${[header.join(","), ...lines].join("\r\n")}\r\n`;
+  return { header, rows: lines };
+}
+
+export async function signupsCsv(actor, query) {
+  const { header, rows } = await signupsExport(actor, query);
+  return toCsv(header, rows);
 }
 
 async function referralLeaders(db) {
   const { rows } = await db.query(
     `WITH approved AS (SELECT slack_id, sum(approved_hours) AS hours FROM projects WHERE status = 'approved' OR is_update GROUP BY slack_id),
        made AS (SELECT slack_id, count(*)::int AS n FROM projects GROUP BY slack_id),
+       earned AS (
+         SELECT slack_id, coalesce(sum(amount) FILTER (WHERE ref LIKE 'referral-passive:%'), 0) AS passive, coalesce(sum(amount) FILTER (WHERE ref NOT LIKE 'referral-passive:%'), 0) AS active
+         FROM shell_adjustments WHERE kind = 'referral_reward' AND amount > 0 GROUP BY slack_id),
        ref AS (
          SELECT r.referrer_slack_id, r.referred_slack_id, r.at, lower(trim(coalesce(s.name, ''))) AS name,
            coalesce(a.hours, 0) AS hours, coalesce(m.n, 0) AS projects,
@@ -436,8 +461,9 @@ async function referralLeaders(db) {
        (count(*) FILTER (WHERE ref.at < now() - interval '7 days'))::int AS older_week,
        max(ref.hour_window)::int AS burst,
        (count(*) FILTER (WHERE ref.name <> '') - count(DISTINCT nullif(ref.name, '')))::int AS shared_names,
-       coalesce(sum(ref.hours), 0) AS hours, max(ref.at) AS latest, min(ref.at) AS first
-     FROM ref LEFT JOIN rsvps rs ON rs.slack_id = ref.referrer_slack_id LEFT JOIN referral_codes c ON c.slack_id = ref.referrer_slack_id
+       coalesce(sum(ref.hours), 0) AS hours, max(ref.at) AS latest, min(ref.at) AS first,
+       coalesce(max(e.passive), 0) AS earned_passive, coalesce(max(e.active), 0) AS earned_active
+     FROM ref LEFT JOIN rsvps rs ON rs.slack_id = ref.referrer_slack_id LEFT JOIN referral_codes c ON c.slack_id = ref.referrer_slack_id LEFT JOIN earned e ON e.slack_id = ref.referrer_slack_id
      GROUP BY ref.referrer_slack_id, rs.name, c.code
      ORDER BY active DESC, referrals DESC, first ASC`,
     [ACTIVE_REFERRAL_HOURS],
@@ -457,6 +483,8 @@ async function referralLeaders(db) {
       referrals: r.referrals,
       active: r.active,
       passive: r.referrals - r.active,
+      earnedPassive: hours(r.earned_passive),
+      earnedActive: hours(r.earned_active),
       hours: hours(r.hours),
       latest: iso(r.latest),
       flags,
@@ -475,7 +503,9 @@ export function referralOverview({ flagged = false, q = "", offset = 0 } = {}) {
            (SELECT count(*) FROM referrals)::int AS referrals,
            (SELECT count(DISTINCT referrer_slack_id) FROM referrals)::int AS referrers,
            (SELECT count(*) FROM referrals r JOIN approved a ON a.slack_id = r.referred_slack_id WHERE a.hours >= $1)::int AS active,
-           (SELECT count(*) FROM rsvps)::int AS signups`,
+           (SELECT count(*) FROM rsvps)::int AS signups,
+           (SELECT coalesce(sum(amount), 0) FROM shell_adjustments WHERE kind = 'referral_reward' AND amount > 0 AND ref LIKE 'referral-passive:%') AS earned_passive,
+           (SELECT coalesce(sum(amount), 0) FROM shell_adjustments WHERE kind = 'referral_reward' AND amount > 0 AND ref NOT LIKE 'referral-passive:%') AS earned_active`,
         [ACTIVE_REFERRAL_HOURS],
       ),
       db.query(
@@ -499,6 +529,8 @@ export function referralOverview({ flagged = false, q = "", offset = 0 } = {}) {
         referrers: t.referrers,
         active: t.active,
         passive: t.referrals - t.active,
+        earnedPassive: hours(t.earned_passive),
+        earnedActive: hours(t.earned_active),
         conversion: t.referrals ? t.active / t.referrals : null,
         share: t.signups ? t.referrals / t.signups : null,
       },

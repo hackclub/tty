@@ -1,7 +1,8 @@
 import { ACTIVE_REFERRAL_HOURS, MAX_ADJUSTMENT, appStore, balanceWith, insertAdjustment, lockBalance, StoreError } from "./app-store.mjs";
 import { setBannedLocally } from "./bans.mjs";
 import { sealFulfilment, openFulfilment } from "./sealed.mjs";
-import { getReferralReward } from "./settings.mjs";
+import { getReferralRewards } from "./settings.mjs";
+import { grantPassiveReferralReward, notifyPassiveReward } from "./referral-rewards.mjs";
 import { isBanned } from "./session.mjs";
 import { isSlackId } from "./slack-invite.mjs";
 import { hackatimeStartDate } from "./hackatime.mjs";
@@ -245,10 +246,10 @@ async function countryMismatch(order) {
   return Boolean(current) && current.trim().toLowerCase() !== order.ship_country.trim().toLowerCase();
 }
 
-async function grantReferralReward(client, referredSlackId, actor) {
+export async function grantReferralReward(client, referredSlackId, actor) {
   await client.query("SAVEPOINT referral_reward");
   try {
-    const amount = await getReferralReward();
+    const amount = (await getReferralRewards()).active;
     if (!(amount > 0)) {
       await client.query("RELEASE SAVEPOINT referral_reward");
       return null;
@@ -282,6 +283,19 @@ async function grantReferralReward(client, referredSlackId, actor) {
   } catch (err) {
     await client.query("ROLLBACK TO SAVEPOINT referral_reward").catch(() => {});
     console.error("couldn't grant a referral reward:", err?.message ?? err);
+    return null;
+  }
+}
+
+async function grantPassiveSafely(client, referredSlackId, actor) {
+  await client.query("SAVEPOINT referral_passive");
+  try {
+    const reward = await grantPassiveReferralReward(client, referredSlackId, actor);
+    await client.query("RELEASE SAVEPOINT referral_passive");
+    return reward;
+  } catch (err) {
+    await client.query("ROLLBACK TO SAVEPOINT referral_passive").catch(() => {});
+    console.error("couldn't grant a passive referral reward:", err?.message ?? err);
     return null;
   }
 }
@@ -944,7 +958,11 @@ class AdminStore {
       });
       let referralReward = null;
       let challengeBonus = 0;
-      if (stage === "t2" && decision === "approved") referralReward = await grantReferralReward(client, slackId, actor);
+      let passiveReward = null;
+      if (stage === "t2" && decision === "approved") {
+        referralReward = await grantReferralReward(client, slackId, actor);
+        passiveReward = await grantPassiveSafely(client, slackId, actor);
+      }
       if (stage === "t2" && decision === "approved" && project.challengeMultiplier > 1 && fields.approvedHours > 0) {
         const bonusHours = Math.min(fields.challengeHours, fields.approvedHours);
         const bonus = hours(bonusHours * (project.challengeMultiplier - 1) * rate);
@@ -984,6 +1002,7 @@ class AdminStore {
         isUpdate: project.isUpdate,
         challengeBonus,
         referralReward,
+        passiveReward,
         balance: await balanceWith(client, slackId),
       };
     });
@@ -999,6 +1018,7 @@ class AdminStore {
       const reward = result.referralReward;
       await sendMakerDm(reward.slackId, referralMessage({ name: reward.name, amount: reward.amount, appUrl })).catch((err) => console.warn("referral reward DM failed:", err?.message ?? err));
     }
+    if (result.passiveReward) await notifyPassiveReward(result.passiveReward, appUrl);
     const updated = await db.query(`${PROJECT_SELECT} WHERE p.id = $1`, [id]);
     return {
       project: toProject(updated.rows[0]),

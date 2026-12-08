@@ -104,7 +104,7 @@ export type Analytics = {
   projects: { day: string; building: number; t1: number; t2: number; changes: number; approved: number; rejected: number }[]
   shells: { earnedBefore: number; spentBefore: number; days: { day: string; earned: number; spent: number; cents: number; orders: number }[] }
   prizes: { prize: string; name: string; orders: number; quantity: number; shells: number; cents: number }[]
-  rates: { rate: number; kind: "base" | "promo" | "other"; projects: number; shells: number }[]
+  rates: { rate: number; kind: "base" | "other"; projects: number; shells: number }[]
   baseRate: number
   reviews: {
     days: { day: string; t1: number; t2: number }[]
@@ -139,14 +139,14 @@ export type OrderDetail = { order: Order; user: UserRef & { joinedAt: string | n
 
 export type ReferralFlag = { code: string; title: string; detail: string }
 
-export type ReferralLeader = UserRef & { code: string | null; referrals: number; active: number; passive: number; hours: number; latest: string; flags: ReferralFlag[]; rank: number; position: number }
+export type ReferralLeader = UserRef & { code: string | null; referrals: number; active: number; passive: number; earnedPassive: number; earnedActive: number; hours: number; latest: string; flags: ReferralFlag[]; rank: number; position: number }
 
 export type ReferralOverview = {
   leaders: ReferralLeader[]
   total: number
   pageSize: number
   flaggedCount: number
-  totals: { codes: number; referrals: number; referrers: number; active: number; passive: number; conversion: number | null; share: number | null }
+  totals: { codes: number; referrals: number; referrers: number; active: number; passive: number; earnedPassive: number; earnedActive: number; conversion: number | null; share: number | null }
   daily: { day: string; referred: number }[]
   activeHours: number
 }
@@ -173,11 +173,11 @@ export type UnifiedPush = {
 
 export type UnifiedOverview = { config: { sync: boolean; dryRun: boolean; missing: string[]; waiting: string }; pushes: UnifiedPush[] }
 
-export type Rates = { baseRate: number; promoRate: number | null; promoStartsAt: string | null; promoEndsAt: string | null; updatedAt: string | null }
+export type Rates = { baseRate: number; updatedAt: string | null }
 
 export type ShopSettings = {
   rates: Rates
-  current: { rate: number; baseRate: number; promo: { rate: number; startsAt: string; endsAt: string } | null }
+  current: { rate: number; baseRate: number }
   limits: { min: number; max: number }
   prizes: { slug: string; name: string; valueCents: number }[]
 }
@@ -243,6 +243,14 @@ export function put<T>(path: string, data: unknown) {
     method: "PUT",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(data),
+  })
+}
+
+export function upload<T>(path: string, file: File) {
+  return request<T>(path, {
+    method: "POST",
+    headers: { "content-type": file.type, "x-filename": encodeURIComponent(file.name) },
+    body: file,
   })
 }
 

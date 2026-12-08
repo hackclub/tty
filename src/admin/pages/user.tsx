@@ -3,13 +3,14 @@ import { ArrowLeftIcon, ExternalLinkIcon } from "lucide-react"
 import { Badge } from "@/admin/components/ui/badge"
 import { Button } from "@/admin/components/ui/button"
 import { Skeleton } from "@/admin/components/ui/skeleton"
+import { SlackAvatar } from "@/admin/components/slack-avatar"
 import { ActivityList } from "@/admin/components/activity-list"
 import { Empty, Failure, Mono, Panel, Stat, StatusBadge } from "@/admin/components/common"
 import { FulfilmentPanel } from "@/admin/components/fulfilment"
 import { AdjustmentsSection, ModerationSection } from "@/admin/components/user-moderation"
 import { OrderTable } from "@/admin/pages/orders"
 import { useResource, type Order, type UserDetail } from "@/admin/lib/api"
-import { ago, date, displayName, hours, initials, shells } from "@/admin/lib/format"
+import { ago, date, displayName, hours, shells } from "@/admin/lib/format"
 import { Link } from "@/admin/lib/router"
 
 function Section({ title, count, children }: { title: string; count?: number; children: React.ReactNode }) {
@@ -59,7 +60,7 @@ export function UserPage({ slackId }: { slackId: string }) {
         </Link>
       </Button>
       <header className="mb-6 flex flex-wrap items-center gap-4">
-        <span className="grid size-14 flex-none place-items-center rounded-full bg-gradient-to-br from-[#3b3e45] to-[#26272b] text-xl font-semibold">{initials(user.name)}</span>
+        <SlackAvatar slackId={user.slackId} name={user.name} className="size-14 text-xl" />
         <div className="min-w-0">
           <h1 className="truncate text-2xl font-semibold tracking-tight">{displayName(user)}</h1>
           <p className="flex flex-wrap items-center gap-x-3 text-sm text-muted-foreground">
@@ -83,7 +84,7 @@ export function UserPage({ slackId }: { slackId: string }) {
         <Stat
           label="Referrals"
           value={data.referrals.length}
-          hint={`${data.referrals.filter((r) => r.active).length} active${data.referralCode ? `, code ${data.referralCode}` : ""}`}
+          hint={`${data.referrals.filter((r) => r.active).length} active, ${data.referrals.filter((r) => !r.active).length} passive${data.referralCode ? `, code ${data.referralCode}` : ""}`}
         />
       </div>
 

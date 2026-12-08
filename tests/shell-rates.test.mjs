@@ -41,12 +41,7 @@ before(async () => {
 });
 
 after(async () => {
-  await setRates({
-    baseRate: originalRates.baseRate,
-    promoRate: originalRates.promoRate,
-    promoStartsAt: originalRates.promoStartsAt,
-    promoEndsAt: originalRates.promoEndsAt,
-  });
+  await setRates({ baseRate: originalRates.baseRate });
   await cleanup();
   await db.end?.().catch(() => {});
 });
@@ -83,18 +78,17 @@ const decide = (id, body) => adminStore.decide(REVIEWER, id, body, { appUrl: "ht
 const row = async (id) => (await db.query("SELECT * FROM projects WHERE id = $1", [id])).rows[0];
 const num = (value) => Number(value);
 
-const eventRates = (now) => ({ baseRate: 5, promoRate: 7, promoStartsAt: new Date(now - HOUR), promoEndsAt: new Date(now + HOUR) });
-
 test("a prize costs its dollar value in shells, whatever the earn rate is", async () => {
   assert.equal(shellsFor(1000), 10);
   assert.equal(shellsFor(1), 0.01);
   assert.equal(orderShells(1250, 3), 37.5);
   assert.equal(earnedShells(2.5, 7), 17.5);
-  await setRates({ baseRate: 5, promoRate: null, promoStartsAt: null, promoEndsAt: null });
+  await setRates({ baseRate: 5 });
   const prize = (await listPrizes()).find((p) => p.active && p.valueCents > 0);
   const quiet = await priceFor(prize, null, 2);
-  await setRates(eventRates(Date.now()));
+  await setRates({ baseRate: 7 });
   const during = await priceFor(prize, null, 2);
+  await setRates({ baseRate: 5 });
   assert.equal(quiet.shells, (prize.valueCents * 2) / 100);
   assert.equal(during.shells, quiet.shells);
   assert.equal(during.rate, 1);
@@ -105,23 +99,35 @@ test("a prize costs its dollar value in shells, whatever the earn rate is", asyn
   assert.equal("regularShells" in entry, false);
 });
 
-test("a project shipped during the event keeps the event rate when approved after it ends", async () => {
-  await setRates(eventRates(Date.now()));
-  assert.equal(await currentRate(), 7);
-  const project = await appStore.createProject(MAKER, fields("tstrate-event-ship"));
-  const shipped = await appStore.setProjectStatus(MAKER, project.id, "submitted", { shellRate: await currentRate() });
-  assert.equal(shipped.shellRate, 7);
-
-  await setRates({ baseRate: 5, promoRate: null, promoStartsAt: null, promoEndsAt: null });
+test("a project in the launch challenge keeps the bonus when approved after it ends, one outside it earns only the base", async () => {
+  const day = 86_400_000;
+  await setRates({ baseRate: 5 });
+  const launch = await createChallenge(ADMIN, { slug: "tstrate-launch", title: "Launch week", description: "d", shellsPerHour: 7, startsAt: new Date(Date.now() - day).toISOString(), endsAt: new Date(Date.now() + day).toISOString() });
+  assert.equal(launch.challenge.multiplier, 1.4);
+  assert.equal(launch.challenge.shellsPerHour, 7);
   assert.equal(await currentRate(), 5);
-  await decide(project.id, t1);
-  const done = await decide(project.id, t2(4));
-  assert.equal(done.approvedShells, 28);
-  const stored = await row(project.id);
-  assert.equal(num(stored.approved_shells), 28);
-  assert.equal(num(stored.approved_hours), 4);
-  assert.equal(num(stored.shell_rate), 7);
-  assert.equal(done.balance.approved, 28);
+
+  const entered = await appStore.createProject(MAKER, fields("tstrate-launch-in", { challengeSlug: "tstrate-launch" }));
+  const shipped = await appStore.setProjectStatus(MAKER, entered.id, "submitted", { shellRate: await currentRate(), challengeMultiplier: 1.4 });
+  assert.equal(shipped.shellRate, 5);
+  assert.equal(shipped.challengeMultiplier, 1.4);
+  const outside = await appStore.createProject(MAKER, fields("tstrate-launch-out"));
+  const outsideShipped = await appStore.setProjectStatus(MAKER, outside.id, "submitted", { shellRate: await currentRate() });
+  assert.equal(outsideShipped.shellRate, 5);
+  assert.equal(outsideShipped.challengeMultiplier, null);
+
+  await db.query(`UPDATE challenges SET ends_at = now() - interval '1 hour', starts_at = now() - interval '3 days' WHERE slug = 'tstrate-launch'`);
+  const bonusFor = async (id) => (await db.query("SELECT amount FROM shell_adjustments WHERE slack_id = $1 AND kind = 'challenge' AND ref LIKE $2", [MAKER, `${id}:%`])).rows.map((r) => num(r.amount));
+
+  await decide(entered.id, t1);
+  const inChallenge = await decide(entered.id, t2(4, { challengeHours: 3 }));
+  assert.equal(inChallenge.approvedShells, 20);
+  assert.deepEqual(await bonusFor(entered.id), [6]);
+
+  await decide(outside.id, t1);
+  const noChallenge = await decide(outside.id, t2(4, { challengeHours: 3 }));
+  assert.equal(noChallenge.approvedShells, 20);
+  assert.deepEqual(await bonusFor(outside.id), []);
 });
 
 test("a re-ship after changes never lowers the rate and keeps a still-valid challenge multiplier", async () => {
@@ -186,25 +192,27 @@ test("the challenge bonus is paid in shells at the project's locked rate", async
   await createChallenge(ADMIN, { slug: SLUG, title: "Launch week", description: "d", multiplier: 1.5, startsAt: new Date(Date.now() - day).toISOString(), endsAt: new Date(Date.now() + day).toISOString() });
   const project = await appStore.createProject(MAKER, fields("tstrate-bonus", { challengeSlug: SLUG }));
   await appStore.setProjectStatus(MAKER, project.id, "submitted", { shellRate: 7, challengeMultiplier: 1.5 });
-  await setRates({ baseRate: 5, promoRate: null, promoStartsAt: null, promoEndsAt: null });
+  await setRates({ baseRate: 5 });
+  const priorAdjustments = (await appStore.balance(MAKER)).adjustments;
   await decide(project.id, t1);
   const done = await decide(project.id, t2(4, { challengeHours: 4 }));
   assert.equal(done.approvedShells, 28);
-  assert.equal(done.balance.adjustments, 14);
+  assert.equal(done.balance.adjustments, priorAdjustments + 14);
   const bonus = (await db.query("SELECT amount FROM shell_adjustments WHERE slack_id = $1 AND kind = 'challenge' AND ref LIKE $2", [MAKER, `${project.id}:%`])).rows.map((r) => num(r.amount));
   assert.deepEqual(bonus, [14]);
 
   const reverted = await decide(project.id, { stage: "approved", decision: "reverted", internalNote: "test revert" });
   const after = await row(project.id);
   assert.equal(num(after.approved_shells), 0);
-  assert.equal(reverted.balance.adjustments, 0);
+  assert.equal(reverted.balance.adjustments, priorAdjustments);
 });
 
-test("rateAt follows the event window and validation speaks in shells", async () => {
-  const now = Date.now();
-  const rates = await setRates(eventRates(now));
-  assert.equal(rateAt(rates, new Date(now)), 7);
-  assert.equal(rateAt(rates, new Date(now + 2 * HOUR)), 5);
+test("the earn rate is always the base rate, there is no event window, and validation speaks in shells", async () => {
+  const rates = await setRates({ baseRate: 6 });
+  assert.equal(rateAt(rates), 6);
+  assert.equal(await currentRate(), 6);
+  await setRates({ baseRate: 5 });
   await assert.rejects(() => setRates({ baseRate: 5.123 }), /shells per approved hour/);
-  await assert.rejects(() => setRates({ baseRate: 5, promoRate: 7, promoStartsAt: new Date(now), promoEndsAt: new Date(now - HOUR) }), /event has to end after it starts/);
+  await assert.rejects(() => setRates({ baseRate: 5, promoRate: 7 }), /run an event as a challenge/);
+  await assert.rejects(() => setRates({ promoStartsAt: new Date() }), /run an event as a challenge/);
 });

@@ -41,9 +41,6 @@ async function db() {
 
 const toRates = (r) => ({
   baseRate: Number(r.base_rate),
-  promoRate: r.promo_rate === null ? null : Number(r.promo_rate),
-  promoStartsAt: r.promo_starts_at,
-  promoEndsAt: r.promo_ends_at,
   updatedAt: r.updated_at,
 });
 
@@ -61,47 +58,24 @@ function rate(value, label) {
   return n;
 }
 
-function time(value, label) {
-  if (value === null) return null;
-  const date = value instanceof Date ? value : new Date(value);
-  if (Number.isNaN(date.getTime())) throw new RateError(`${label} must be a date`);
-  return date;
-}
-
 export async function setRates(changes) {
+  if (Object.keys(changes).some((key) => key.startsWith("promo"))) throw new RateError("there is no event rate, run an event as a challenge");
   const current = await getRates();
-  const next = { ...current };
-  if ("baseRate" in changes) next.baseRate = rate(changes.baseRate, "earn rate");
-  if ("promoRate" in changes) next.promoRate = changes.promoRate === null ? null : rate(changes.promoRate, "event rate");
-  if ("promoStartsAt" in changes) next.promoStartsAt = time(changes.promoStartsAt, "event start");
-  if ("promoEndsAt" in changes) next.promoEndsAt = time(changes.promoEndsAt, "event end");
-  if (next.promoStartsAt && next.promoEndsAt && next.promoEndsAt <= next.promoStartsAt) throw new RateError("the event has to end after it starts");
-  const { rows } = await (await db()).query(
-    `UPDATE shop_rates SET base_rate = $1, promo_rate = $2, promo_starts_at = $3, promo_ends_at = $4, updated_at = now() WHERE id RETURNING *`,
-    [next.baseRate, next.promoRate, next.promoStartsAt, next.promoEndsAt],
-  );
+  const baseRate = "baseRate" in changes ? rate(changes.baseRate, "earn rate") : current.baseRate;
+  const { rows } = await (await db()).query("UPDATE shop_rates SET base_rate = $1, updated_at = now() WHERE id RETURNING *", [baseRate]);
   cached = null;
   return toRates(rows[0]);
 }
 
-export function promoActive(rates, now = new Date()) {
-  return Boolean(rates.promoRate && rates.promoStartsAt && rates.promoEndsAt && rates.promoStartsAt <= now && now < rates.promoEndsAt);
+export function rateAt(rates) {
+  return rates.baseRate;
 }
 
-export function rateAt(rates, now = new Date()) {
-  return promoActive(rates, now) ? rates.promoRate : rates.baseRate;
+export async function currentRate() {
+  return (await getRates()).baseRate;
 }
 
-export async function currentRate(now = new Date()) {
-  return rateAt(await getRates(), now);
-}
-
-export async function rateInfo(now = new Date()) {
-  const rates = await getRates();
-  const active = promoActive(rates, now);
-  return {
-    rate: rateAt(rates, now),
-    baseRate: rates.baseRate,
-    promo: active ? { rate: rates.promoRate, startsAt: rates.promoStartsAt.toISOString(), endsAt: rates.promoEndsAt.toISOString() } : null,
-  };
+export async function rateInfo() {
+  const { baseRate } = await getRates();
+  return { rate: baseRate, baseRate, promo: null };
 }

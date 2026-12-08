@@ -38,6 +38,7 @@ ALTER TABLE orders ADD COLUMN IF NOT EXISTS rate numeric(8, 2);
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS value_cents integer;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS region text;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS ship_country text;
+UPDATE orders SET hours = round(value_cents / 100.0, 2), rate = 1 WHERE rate > 1 AND value_cents > 0;
 CREATE TABLE IF NOT EXISTS referral_codes (
   code text PRIMARY KEY,
   slack_id text NOT NULL UNIQUE
@@ -457,6 +458,11 @@ class AppStore {
     return rows.map((r) => ({ name: r.name, at: r.at.toISOString(), active: r.active }));
   }
 
+  async referralEarned(slackId) {
+    const { rows } = await (await this.db()).query("SELECT coalesce(sum(amount), 0) AS shells FROM shell_adjustments WHERE slack_id = $1 AND kind = 'referral_reward' AND amount > 0", [slackId]);
+    return hours(rows[0].shells);
+  }
+
   async account(slackId) {
     const db = await this.db();
     const [joined, counts, balance, adjustments] = await Promise.all([
@@ -481,6 +487,7 @@ class AppStore {
       orders: c.orders,
       referrals: c.referrals,
       activeReferrals: c.active_referrals,
+      passiveReferrals: c.referrals - c.active_referrals,
       balance,
       adjustments,
     };

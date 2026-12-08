@@ -60,16 +60,3 @@ export async function hcaIdentity(accessToken) {
   const data = await res.json();
   return data?.identity && typeof data.identity === "object" ? data.identity : {};
 }
-
-export async function slackDisplayName(slackId) {
-  try {
-    const res = await fetch(`${(process.env.CACHET_URL || "https://cachet.dunkirk.sh").replace(/\/+$/, "")}/users/${encodeURIComponent(slackId)}`, {
-      signal: AbortSignal.timeout(5_000),
-    });
-    if (!res.ok) return null;
-    const data = await res.json();
-    return data.displayName || data.realName || null;
-  } catch {
-    return null;
-  }
-}

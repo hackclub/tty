@@ -20,6 +20,6 @@ export const GUIDES: GuideEntry[] = [
     "title": "Start here",
     "description": "from zero to your first ship, step by step",
     "url": "/guides/start",
-    "version": "0038d21e"
+    "version": "9a678840"
   }
 ];

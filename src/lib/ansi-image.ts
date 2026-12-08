@@ -5,6 +5,7 @@ function loadImage(src: string) {
   let p = images.get(src);
   if (!p) {
     const img = new Image();
+    if (/^https?:/i.test(src) && new URL(src).origin !== location.origin) img.crossOrigin = "anonymous";
     img.src = src;
     p = img.decode().then(() => img);
     p.catch(() => images.delete(src));
@@ -48,7 +49,13 @@ async function sample(src: string, width: number) {
 }
 
 export async function pixelate(src: string, width: number): Promise<string> {
-  const { height, data } = await sample(src, width);
+  let sampled;
+  try {
+    sampled = await sample(src, width);
+  } catch {
+    return src;
+  }
+  const { height, data } = sampled;
   for (let i = 3; i < data.length; i += 4) data[i] = data[i] > ALPHA_CUTOFF ? 255 : 0;
   const canvas = document.createElement("canvas");
   canvas.width = width;

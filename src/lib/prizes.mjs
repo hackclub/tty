@@ -1,3 +1,4 @@
+import { mappedPrizeImage } from "./prize-images.mjs";
 const HOUR_VALUE_CENTS = 500;
 
 export const PRIZES = [
@@ -221,7 +222,7 @@ export function seedPrizes() {
       slug: slugOf(prize.name),
       name: prize.name,
       description: prize.description,
-      imageUrl: prize.image,
+      imageUrl: mappedPrizeImage(prize.image),
       externalUrl: prize.url ?? null,
       category: prize.category,
       valueCents: Math.round(Number(match[1]) * HOUR_VALUE_CENTS),

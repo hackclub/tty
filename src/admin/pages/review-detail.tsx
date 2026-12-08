@@ -28,6 +28,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/admin/components/ui/toggle-group
 import { Failure, Mono, Panel, StatusBadge } from "@/admin/components/common"
 import { Readme } from "@/admin/components/readme"
 import { ApiError, get, post, useOwner, useResource, type UnifiedPush } from "@/admin/lib/api"
+import { SlackAvatar } from "@/admin/components/slack-avatar"
 import { ago, date, dateTime, displayName, hours, safeHref, shells } from "@/admin/lib/format"
 import {
   CHECKLIST,
@@ -978,8 +979,8 @@ export function ReviewDetailPage({ id }: { id: string }) {
           ) : null}
         </div>
         <p className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm text-muted-foreground">
-          <span>
-            by{" "}
+          <span className="inline-flex items-center gap-1.5">
+            by <SlackAvatar slackId={project.user.slackId} name={project.user.name} className="size-5 text-[10px]" />
             <Link to={`/users/${encodeURIComponent(project.user.slackId)}`} className="text-foreground underline-offset-4 hover:underline">
               {displayName(project.user)}
             </Link>{" "}

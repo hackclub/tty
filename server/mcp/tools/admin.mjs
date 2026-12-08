@@ -138,22 +138,19 @@ export const adminTools = [
   readTool({
     name: "get_shop_rates",
     title: "Get shell earn rates",
-    description: "The shells a maker earns per approved hour: the base rate, any scheduled or active event rate with its window, the rate in force now and the allowed range. Projects lock in the rate in force when they ship. Read only.",
+    description: "The shells a maker earns per approved hour: the base rate and the allowed range. Projects lock in the rate when they ship. Events are challenges, see list_challenges. Read only.",
     minRole: "admin",
     input: {},
     run: () => shopSettings(),
   }),
   writeTool({
     name: "set_shop_rates",
-    title: "Set shell earn rates and event",
+    title: "Set shell earn rate",
     description:
-      "Replaces the earn rates, in shells per approved hour. baseRate is required (1 to 50, at most 2 decimals). Give promoRate with promoStartsAt and promoEndsAt (ISO date-times, end after start) to schedule an event rate; omit promoRate to clear it. Applies to projects shipped from now on, projects already shipped keep the rate they locked in.",
+      "Sets the earn rate, in shells per approved hour. baseRate is required (1 to 50, at most 2 decimals). There is no event rate, run an event as a challenge. Applies to projects shipped from now on, projects already shipped keep the rate they locked in.",
     minRole: "admin",
     input: {
       baseRate: z.number(),
-      promoRate: z.number().nullable().optional(),
-      promoStartsAt: z.string().max(40).nullable().optional(),
-      promoEndsAt: z.string().max(40).nullable().optional(),
     },
     target: () => "shop:rates",
     run: (actor, a) => saveShopSettings(actor, a),

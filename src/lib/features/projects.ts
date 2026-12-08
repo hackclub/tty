@@ -27,10 +27,10 @@ type Project = {
   updatedAt: string;
 };
 
-type Challenge = { slug: string; title: string; multiplier: number; endsAt: string };
+type Challenge = { slug: string; title: string; multiplier: number; endsAt: string; baseRate?: number; shellsPerHour?: number };
 type Data = { projects: Project[]; queue?: { busy: boolean } | null; challenges?: Challenge[] };
 
-const multiplier = (value: number) => `${value.toFixed(2).replace(/0$/, "")}x`;
+const shells = (value: number) => `${value} ${value === 1 ? "shell" : "shells"}`;
 
 function queueLine(project: Project) {
   if (project.status !== "submitted" || !project.queue) return "";
@@ -40,10 +40,14 @@ function queueLine(project: Project) {
 function challengeLine(project: Project, challenges: Challenge[]) {
   if (!project.challengeSlug) return "";
   const name = sanitize(challenges.find((c) => c.slug === project.challengeSlug)?.title ?? project.challengeSlug);
-  if (typeof project.challengeMultiplier === "number") return `challenge ${name}, ${multiplier(project.challengeMultiplier)} ${project.status === "approved" ? "credited" : "when approved"}`;
-  if (project.isUpdate || (project.updates ?? 0) > 0) return `challenge ${name}, the multiplier applies to the first approval only`;
+  if (typeof project.challengeMultiplier === "number") {
+    const base = typeof project.shellRate === "number" ? project.shellRate : challenges.find((c) => c.slug === project.challengeSlug)?.baseRate;
+    const per = typeof base === "number" ? `${shells(Math.round(base * project.challengeMultiplier * 100) / 100)} per challenge hour` : "extra shells on challenge hours";
+    return `challenge ${name}, ${per} ${project.status === "approved" ? "credited" : "when approved"}`;
+  }
+  if (project.isUpdate || (project.updates ?? 0) > 0) return `challenge ${name}, the bonus applies to the first approval only`;
   const open = challenges.some((c) => c.slug === project.challengeSlug);
-  return project.status === "building" || project.status === "changes" ? `challenge ${name}${open ? ", counts if shipped before it ends" : ", ended, no multiplier"}` : `challenge ${name}, shipped too late, no multiplier`;
+  return project.status === "building" || project.status === "changes" ? `challenge ${name}${open ? ", counts if shipped before it ends" : ", ended, no bonus"}` : `challenge ${name}, shipped too late, no bonus`;
 }
 
 const STATUS_COLOR: Record<string, (s: string) => string> = { approved: green, rejected: red, changes: yellow, submitted: yellow };
@@ -68,7 +72,10 @@ function list(shell: Shell, { projects, queue, challenges = [] }: Data) {
   }
   if (queue?.busy && projects.some((p) => p.status === "submitted")) shell.println(dim("reviews are busy right now, waits are longer than usual"));
   const open = challenges[0];
-  if (open) shell.println(dim(`challenge ${sanitize(open.title)}: ${multiplier(open.multiplier)} shells on approved hours if shipped before ${open.endsAt.slice(0, 10)}`));
+  if (open) {
+    const earns = typeof open.shellsPerHour === "number" ? `earns ${shells(open.shellsPerHour)}${typeof open.baseRate === "number" ? ` instead of ${open.baseRate}` : ""}` : "earns extra shells";
+    shell.println(dim(`challenge ${sanitize(open.title)}: join it on your project and every hour you track until ${open.endsAt.slice(0, 10)} ${earns}`));
+  }
   shell.println(dim(`tip: ${yellow("hc projects <n>")}${dim(" for details")}`));
 }
 

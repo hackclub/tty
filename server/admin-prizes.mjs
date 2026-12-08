@@ -2,6 +2,8 @@ import { REGIONS, isRegion } from "../src/lib/regions.mjs";
 import { sanitize } from "../src/lib/chat-shared.mjs";
 import { StoreError } from "./app-store.mjs";
 import { adminStore } from "./admin-store.mjs";
+import { CdnError, MAX_IMAGE_BYTES, cdnConfigured, importToCdn, isCdnImageUrl, safeFilename, sniffImage, uploadToCdn } from "./cdn.mjs";
+import { createRateLimiter } from "./http.mjs";
 import { getPrize, listPrizes, prizeDb } from "./prize-store.mjs";
 
 export const PRIZE_LIMITS = { name: 80, description: 500, url: 500, maxQuantity: 100, personLimit: 1000, valueCents: 10_000_000 };
@@ -31,18 +33,34 @@ function flag(value, label) {
   return value;
 }
 
-function webUrl(value, label, { allowPath = false } = {}) {
+function webUrl(value, label) {
   const raw = typeof value === "string" ? value.trim() : "";
   if (!raw) return "";
   if (raw.length > PRIZE_LIMITS.url) throw new Invalid(`${label} must be at most ${PRIZE_LIMITS.url} characters`);
-  if (allowPath && raw.startsWith("/") && !raw.startsWith("//") && !/[\\\s]/.test(raw)) return raw;
   let url;
   try {
     url = new URL(raw);
   } catch {
-    throw new Invalid(`${label} must be a full http(s) URL${allowPath ? " or a /path on this site" : ""}`);
+    throw new Invalid(`${label} must be a full http(s) URL`);
   }
   if (!["http:", "https:"].includes(url.protocol)) throw new Invalid(`${label} must be an http(s) URL`);
+  return url.href;
+}
+
+const IMAGE_HINT = "upload the image or paste a cdn.hackclub.com link";
+
+export function imageUrl(value) {
+  const raw = typeof value === "string" ? value.trim() : "";
+  if (!raw) return "";
+  if (raw.length > PRIZE_LIMITS.url) throw new Invalid(`image URL must be at most ${PRIZE_LIMITS.url} characters`);
+  if (/^\/prizes\/[^\\\s/][^\\\s]*$/.test(raw) && !raw.includes("..")) return raw;
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new Invalid(IMAGE_HINT);
+  }
+  if (!isCdnImageUrl(url.href)) throw new Invalid(IMAGE_HINT);
   return url.href;
 }
 
@@ -62,7 +80,7 @@ function fields(body, { partial }) {
   const has = (key) => !partial || key in body;
   if (has("name")) out.name = text(body.name, PRIZE_LIMITS.name, "name", { required: true });
   if (has("description")) out.description = text(body.description, PRIZE_LIMITS.description, "description");
-  if (has("imageUrl")) out.imageUrl = webUrl(body.imageUrl, "image URL", { allowPath: true });
+  if (has("imageUrl")) out.imageUrl = imageUrl(body.imageUrl);
   if (has("externalUrl")) out.externalUrl = webUrl(body.externalUrl, "link") || null;
   if (has("category")) {
     const category = text(body.category, 24, "category", { required: true }).toLowerCase();
@@ -244,25 +262,31 @@ function regionEntry(code, value) {
   return { available, priceCents };
 }
 
-export async function setPrizeRegions(admin, slug, regions) {
+function regionEntries(regions) {
   if (!regions || typeof regions !== "object" || Array.isArray(regions) || !Object.keys(regions).length) throw new Invalid("regions must map region codes to { available, priceCents }");
-  const entries = Object.entries(regions).map(([code, value]) => [code, regionEntry(code, value)]);
-  const before = await requirePrize(slug);
+  return Object.entries(regions).map(([code, value]) => [code, regionEntry(code, value)]);
+}
+
+async function applyRegionBatch(admin, batch) {
+  const prepared = [];
+  for (const { slug, entries } of batch) prepared.push({ slug, entries, before: await requirePrize(slug) });
   const pool = await prizeDb();
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    for (const [code, { available, priceCents }] of entries) {
-      if (available && priceCents === null) await client.query("DELETE FROM prize_regions WHERE prize_id = $1 AND region = $2", [before.id, code]);
-      else {
-        await client.query(
-          `INSERT INTO prize_regions (prize_id, region, available, price_cents) VALUES ($1, $2, $3, $4)
-           ON CONFLICT (prize_id, region) DO UPDATE SET available = EXCLUDED.available, price_cents = EXCLUDED.price_cents`,
-          [before.id, code, available, priceCents],
-        );
+    for (const { before, entries } of prepared) {
+      for (const [code, { available, priceCents }] of entries) {
+        if (available && priceCents === null) await client.query("DELETE FROM prize_regions WHERE prize_id = $1 AND region = $2", [before.id, code]);
+        else {
+          await client.query(
+            `INSERT INTO prize_regions (prize_id, region, available, price_cents) VALUES ($1, $2, $3, $4)
+             ON CONFLICT (prize_id, region) DO UPDATE SET available = EXCLUDED.available, price_cents = EXCLUDED.price_cents`,
+            [before.id, code, available, priceCents],
+          );
+        }
       }
+      await client.query("UPDATE prizes SET updated_at = now() WHERE id = $1", [before.id]);
     }
-    await client.query("UPDATE prizes SET updated_at = now() WHERE id = $1", [before.id]);
     await client.query("COMMIT");
   } catch (err) {
     await client.query("ROLLBACK").catch(() => {});
@@ -270,15 +294,136 @@ export async function setPrizeRegions(admin, slug, regions) {
   } finally {
     client.release();
   }
-  const prize = await requirePrize(slug);
-  await adminStore.log(admin, "prize.regions", `prize:${slug}`, null, {
-    before: Object.fromEntries(entries.map(([code]) => [code, before.regions[code]])),
-    after: Object.fromEntries(entries.map(([code]) => [code, prize.regions[code]])),
-  });
-  return { prize };
+  const results = [];
+  for (const { slug, entries, before } of prepared) {
+    const prize = await requirePrize(slug);
+    await adminStore.log(admin, "prize.regions", `prize:${slug}`, null, {
+      before: Object.fromEntries(entries.map(([code]) => [code, before.regions[code]])),
+      after: Object.fromEntries(entries.map(([code]) => [code, prize.regions[code]])),
+    });
+    results.push({ prize });
+  }
+  return results;
+}
+
+export async function setPrizeRegions(admin, slug, regions) {
+  const [result] = await applyRegionBatch(admin, [{ slug, entries: regionEntries(regions) }]);
+  return result;
+}
+
+const MAX_REGION_ROWS = 500;
+
+export async function setRegionPrices(admin, rows) {
+  if (!Array.isArray(rows) || !rows.length || rows.length > MAX_REGION_ROWS) throw new Invalid(`give 1 to ${MAX_REGION_ROWS} rows`);
+  const bySlug = new Map();
+  for (const row of rows) {
+    if (!row || typeof row !== "object" || typeof row.slug !== "string") throw new Invalid("every row needs a slug");
+    const slug = row.slug;
+    const list = bySlug.get(slug) ?? new Map();
+    const add = (code, value) => list.set(code, regionEntry(code, value));
+    if (row.regions !== undefined) {
+      for (const [code, entry] of regionEntries(row.regions)) list.set(code, entry);
+    } else {
+      const price = row.priceUsd;
+      let priceCents = null;
+      if (price !== null && price !== undefined) {
+        const cents = typeof price === "number" ? Math.round(price * 100) : NaN;
+        if (!Number.isFinite(cents) || Math.abs(price * 100 - cents) > 1e-6) throw new Invalid(`${slug}: priceUsd must be a number with at most 2 decimals or null`);
+        priceCents = cents;
+      }
+      add(row.region, { available: row.available === undefined ? true : row.available, priceCents });
+    }
+    bySlug.set(slug, list);
+  }
+  return applyRegionBatch(admin, [...bySlug].map(([slug, list]) => ({ slug, entries: [...list] })));
 }
 
 export const setPrizeRegion = (admin, slug, region, entry) => setPrizeRegions(admin, slug, { [region]: entry });
+
+const imageLimit = createRateLimiter({ limit: 20, windowMs: 60_000 });
+const IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"];
+
+function readImageBody(req) {
+  return new Promise((resolve, reject) => {
+    const length = Number(req.headers["content-length"]);
+    if (Number.isFinite(length) && length > MAX_IMAGE_BYTES) {
+      req.resume();
+      return reject(new StoreError(413, "the image is over 5 MB"));
+    }
+    let size = 0;
+    const chunks = [];
+    req.on("data", (chunk) => {
+      size += chunk.length;
+      if (size > MAX_IMAGE_BYTES) {
+        chunks.length = 0;
+        reject(new StoreError(413, "the image is over 5 MB"));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => resolve(Buffer.concat(chunks)));
+    req.on("error", reject);
+  });
+}
+
+function cdnFailure(err) {
+  if (err instanceof CdnError) throw new StoreError(err.status, err.message);
+  throw err;
+}
+
+export async function uploadPrizeImage(admin, { bytes, contentType, filename }) {
+  if (!cdnConfigured()) throw new StoreError(503, "image uploads aren't set up, HACKCLUB_CDN_API_KEY is missing");
+  const claimed = String(contentType ?? "").split(";")[0].trim().toLowerCase();
+  if (!IMAGE_TYPES.includes(claimed)) throw new Invalid("the image must be a png, jpeg, webp or gif");
+  if (!bytes?.length) throw new Invalid("the image is empty");
+  if (bytes.length > MAX_IMAGE_BYTES) throw new StoreError(413, "the image is over 5 MB");
+  const actual = sniffImage(bytes);
+  if (actual !== claimed) throw new Invalid("the file isn't a png, jpeg, webp or gif image");
+  const name = safeFilename(filename, actual);
+  let uploaded;
+  try {
+    uploaded = await uploadToCdn({ bytes, filename: name, contentType: actual });
+  } catch (err) {
+    cdnFailure(err);
+  }
+  await adminStore.log(admin, "prize.image_upload", "prize:image", null, { filename: name, bytes: bytes.length, url: uploaded.url });
+  return { url: uploaded.url };
+}
+
+export async function uploadPrizeImageData(admin, { data, filename }) {
+  if (typeof data !== "string" || !data) throw new Invalid("data must be a base64 image");
+  const bytes = Buffer.from(data.replace(/^data:[^,]*,/, ""), "base64");
+  const type = sniffImage(bytes);
+  if (!type) throw new Invalid("the file isn't a png, jpeg, webp or gif image");
+  return uploadPrizeImage(admin, { bytes, contentType: type, filename });
+}
+
+async function resolveImage(admin, { url, data, filename }) {
+  if ((url === undefined) === (data === undefined)) throw new Invalid("give either url or data");
+  if (data !== undefined) return (await uploadPrizeImageData(admin, { data, filename })).url;
+  if (typeof url === "string" && (isCdnImageUrl(url.trim()) || /^\/prizes\//.test(url.trim()))) return imageUrl(url);
+  return (await importPrizeImage(admin, url)).url;
+}
+
+export async function setPrizeImage(admin, slug, input) {
+  await requirePrize(slug);
+  const url = await resolveImage(admin, input);
+  return updatePrize(admin, slug, { imageUrl: url });
+}
+
+export const uploadPrizeImageFrom = (admin, input) => resolveImage(admin, input).then((url) => ({ url }));
+
+export async function importPrizeImage(admin, source) {
+  if (!cdnConfigured()) throw new StoreError(503, "image uploads aren't set up, HACKCLUB_CDN_API_KEY is missing");
+  let uploaded;
+  try {
+    uploaded = await importToCdn(source);
+  } catch (err) {
+    cdnFailure(err);
+  }
+  await adminStore.log(admin, "prize.image_upload", "prize:image", null, { source: String(source).slice(0, 200), url: uploaded.url });
+  return { url: uploaded.url };
+}
 
 function slugParam(url) {
   const slug = url.searchParams.get("slug") ?? "";
@@ -292,6 +437,13 @@ export function adminPrizeRoutes({ adminEndpoint, readJson }) {
       GET: (_admin, _req, url) => (url.searchParams.has("slug") ? getAdminPrize(slugParam(url)) : listAdminPrizes()),
       POST: async (admin, req) => createPrize(admin, await readJson(req)),
       PUT: async (admin, req, url) => updatePrize(admin, slugParam(url), await readJson(req)),
+    }),
+    "/api/admin/prizes/image": adminEndpoint({
+      POST: async (admin, req) => {
+        if (!imageLimit(admin.slackId)) throw new StoreError(429, "too many uploads, try again in a minute");
+        const bytes = await readImageBody(req);
+        return uploadPrizeImage(admin, { bytes, contentType: req.headers["content-type"], filename: req.headers["x-filename"] });
+      },
     }),
     "/api/admin/prizes/archive": adminEndpoint({
       POST: async (admin, req, url) => {

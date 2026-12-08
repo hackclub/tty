@@ -24,8 +24,9 @@ type Challenge = {
   running: boolean
   entries?: number
   shipped?: number
+  shellsPerHour?: number
 }
-type ChallengeList = { challenges: Challenge[]; limits: { title: number; description: number; minMultiplier: number; maxMultiplier: number } }
+type ChallengeList = { challenges: Challenge[]; baseRate: number; limits: { title: number; description: number; minMultiplier: number; maxMultiplier: number } }
 
 type Draft = { slug: string; title: string; description: string; multiplier: string; startsAt: string; endsAt: string; active: boolean }
 
@@ -60,7 +61,9 @@ function stateOf(challenge: Challenge) {
   return { label: "Ended", tone: "text-muted-foreground" }
 }
 
-function ChallengeDialog({ challenge, limits, open, onClose, onSaved }: { challenge: Challenge | null; limits: ChallengeList["limits"]; open: boolean; onClose: () => void; onSaved: () => void }) {
+const perHour = (baseRate: number, multiplier: number) => Math.round(baseRate * multiplier * 100) / 100
+
+function ChallengeDialog({ challenge, limits, baseRate, open, onClose, onSaved }: { challenge: Challenge | null; limits: ChallengeList["limits"]; baseRate: number; open: boolean; onClose: () => void; onSaved: () => void }) {
   const creating = challenge === null
   const [draft, setDraft] = React.useState<Draft>(() => draftOf(challenge))
   const [busy, setBusy] = React.useState(false)
@@ -111,7 +114,7 @@ function ChallengeDialog({ challenge, limits, open, onClose, onSaved }: { challe
           <DialogHeader>
             <DialogTitle>{creating ? "New challenge" : `Edit ${challenge.title}`}</DialogTitle>
             <DialogDescription>
-              Projects shipped before the end earn approved hours times the multiplier as shells, as a separate ledger entry. Unified always gets the real hours. The end is never extended automatically.
+              Projects entered in the challenge and shipped before the end earn the multiplier on the hours tracked during the challenge, as a separate ledger entry. Unified always gets the real hours. The end is never extended automatically.
             </DialogDescription>
           </DialogHeader>
           <div className="grid gap-1.5">
@@ -132,6 +135,7 @@ function ChallengeDialog({ challenge, limits, open, onClose, onSaved }: { challe
             <div className="grid gap-1.5">
               <Label htmlFor="challenge-multiplier">Multiplier</Label>
               <Input id="challenge-multiplier" type="number" inputMode="decimal" step={0.01} min={limits.minMultiplier} max={limits.maxMultiplier} value={draft.multiplier} onChange={(e) => set("multiplier")(e.target.value)} required />
+              <p className="text-xs text-muted-foreground">{Number.isFinite(multiplier) ? `${multiplier}x = ${perHour(baseRate, multiplier)} shells per hour at the current base rate of ${baseRate}` : ""}</p>
             </div>
             <div className="grid gap-1.5">
               <Label htmlFor="challenge-start">Starts</Label>
@@ -173,7 +177,7 @@ export function ChallengesPage() {
     <>
       <PageHeader
         title="Challenges"
-        description={`Time-boxed multipliers makers can enter from the project form before shipping.${owner ? "" : " Only owners can create or change them."}`}
+        description={`Time-boxed events (a launch week is a challenge, there is no event rate) makers can enter from the project form before shipping.${owner ? "" : " Only owners can create or change them."}`}
         actions={
           owner ? (
             <Button size="sm" onClick={() => edit(null)} disabled={!data}>
@@ -219,7 +223,7 @@ export function ChallengesPage() {
                         {state.label}
                       </Badge>
                     </TableCell>
-                    <TableCell className="text-right tabular-nums">{challenge.multiplier.toFixed(2)}x</TableCell>
+                    <TableCell className="text-right tabular-nums">{challenge.multiplier.toFixed(2)}x = {challenge.shellsPerHour ?? perHour(data.baseRate, challenge.multiplier)} shells per hour</TableCell>
                     <TableCell className="text-muted-foreground">
                       {dateTime(challenge.startsAt)} to {dateTime(challenge.endsAt)}
                     </TableCell>
@@ -233,7 +237,7 @@ export function ChallengesPage() {
           </Table>
         )}
       </Panel>
-      {data && owner ? <ChallengeDialog challenge={editing ?? null} limits={data.limits} open={editing !== undefined} onClose={() => setEditing(undefined)} onSaved={reload} /> : null}
+      {data && owner ? <ChallengeDialog challenge={editing ?? null} limits={data.limits} baseRate={data.baseRate} open={editing !== undefined} onClose={() => setEditing(undefined)} onSaved={reload} /> : null}
     </>
   )
 }

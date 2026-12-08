@@ -7,6 +7,7 @@ import { currentRate, rateInfo } from "./rates.mjs";
 import { catalogFor, makerRegion, orderedUnitsBySlug, quoteOrder } from "./prize-store.mjs";
 import { sanitize } from "../src/lib/chat-shared.mjs";
 import { ACTIVE_REFERRAL_HOURS, appStore, StoreError } from "./app-store.mjs";
+import { getReferralRewards } from "./settings.mjs";
 import { HackatimeError, assertOwnHackatimeProjects, connectHackatime, hackatimeAuthorizeUrl, hackatimeConfigured, hackatimeConnected, hackatimeHours, hackatimeProjects } from "./hackatime.mjs";
 import { clientIp, createRateLimiter, json, origin, parseCookies, sameOrigin, send, serializeCookie } from "./http.mjs";
 import { identityFor, identityProblem, identityStale, identityStatus, regionChangeProblem } from "./identity-store.mjs";
@@ -470,8 +471,17 @@ export const appRoutes = {
   }),
   "/api/refer": endpoint({
     GET: async (user, req) => {
-      const [code, referrals] = await Promise.all([appStore.referralCode(user.slackId), appStore.listReferrals(user.slackId)]);
-      return { code, link: referralLink(req, code), activeHours: ACTIVE_REFERRAL_HOURS, referrals };
+      const [code, referrals, rewards, earned] = await Promise.all([appStore.referralCode(user.slackId), appStore.listReferrals(user.slackId), getReferralRewards(), appStore.referralEarned(user.slackId)]);
+      const active = referrals.filter((r) => r.active).length;
+      return {
+        code,
+        link: referralLink(req, code),
+        activeHours: ACTIVE_REFERRAL_HOURS,
+        referrals,
+        counts: { active, passive: referrals.length - active },
+        rewards: { ...(rewards.active > 0 && { active: rewards.active }), ...(rewards.passive > 0 && { passive: rewards.passive }) },
+        earned,
+      };
     },
   }),
   "/api/hackatime/projects": endpoint({

@@ -1,5 +1,5 @@
-import { initial, loadMe, setUpSite, type Slack } from "./site";
-import { earnText, loadRate } from "../lib/shop-rate";
+import { loadMe, setUpSite, showAvatar, type Slack } from "./site";
+import { challengeLine, type ChallengeRate } from "../lib/shop-rate";
 
 const NAMES = ["ghos", "alacri", "ki", ""];
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -44,7 +44,7 @@ async function setUpAccount(root: HTMLElement) {
   if (!me.user) return;
   const name = me.user.name.trim();
   account.querySelector(".name")!.textContent = name;
-  account.querySelector(".avatar")!.textContent = initial(name);
+  showAvatar(account.querySelector(".avatar")!, name);
   if (me.user.dev) account.querySelector(".via")!.textContent = "Signed in with DEV_USER";
   login.hidden = true;
   account.hidden = false;
@@ -73,25 +73,13 @@ const prefix = document.querySelector<HTMLElement>("h1 .pre");
 const sizer = document.querySelector<HTMLElement>("h1 .sizer");
 if (prefix && sizer && !matchMedia("(prefers-reduced-motion: reduce)").matches) void cycleNames(prefix, sizer);
 
-void loadRate().then((rate) => {
-  if (!rate) return;
-  const rateText = document.querySelector<HTMLElement>("[data-rate]");
-  if (rateText) rateText.textContent = String(rate.rate);
-  const promo = document.querySelector<HTMLElement>("[data-promo]");
-  if (promo) {
-    promo.textContent = earnText(rate);
-    promo.hidden = !rate.promo;
-  }
-});
-
 void fetch("/api/challenges")
   .then((res) => (res.ok ? res.json() : null))
-  .then((data: { challenges?: { title: string; multiplier: number; endsAt: string }[] } | null) => {
+  .then((data: { challenges?: ChallengeRate[] } | null) => {
     const challenge = data?.challenges?.[0];
     const line = document.querySelector<HTMLElement>("[data-challenge]");
     if (!challenge || !line) return;
-    const ends = new Date(challenge.endsAt).toLocaleDateString(undefined, { month: "short", day: "numeric" });
-    line.textContent = `${challenge.title}: ship by ${ends} and the hours you track during it earn ${challenge.multiplier.toFixed(2).replace(/0$/, "")}x shells.`;
+    line.textContent = challengeLine(challenge);
     line.hidden = false;
   })
   .catch(() => {});

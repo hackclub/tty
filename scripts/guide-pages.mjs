@@ -326,7 +326,6 @@ const SHOP_CSS = `@font-face{font-family:"Departure Mono";src:url("/fonts/depart
 .tile .cost{display:flex;flex-wrap:wrap;justify-content:center;gap:0 6px;font-family:var(--pixel);font-size:11px;color:var(--accent);opacity:.85;line-height:1.2}
 .tile .cost s,.detail .meta s{color:var(--mute);font-weight:400}
 .detail .meta s{margin-right:8px}
-.shop-head .promo{margin-top:10px;color:var(--accent);font-family:var(--pixel);font-size:12px;max-width:60ch}
 img[data-px]{image-rendering:pixelated;border-radius:0!important}
 img[data-px]:not(.px-done){visibility:hidden}
 .tile img[data-px]{width:92%;height:auto}
@@ -367,7 +366,6 @@ export function renderShop({ origin, iconVersion, script }) {
 <div>
 <h1>Shop</h1>
 <p class="lede">Everything you can get for the shells you earn in tty. Every approved hour earns <span data-rate>${BASE_RATE}</span> shells.</p>
-<p class="promo" data-promo hidden></p>
 </div>
 <div class="head-end">
 <label class="region"><span>Prices for</span><select data-region aria-label="Region">${regions}</select></label>

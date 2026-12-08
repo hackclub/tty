@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { ACTIVE_REFERRAL_HOURS } from "../../app-store.mjs";
+import { getReferralRewards } from "../../settings.mjs";
 import { PAGE_SIZE, adminStore } from "../../admin-store.mjs";
 import { idSchema, offsetSchema, pick, readTool, slackIdSchema } from "../define.mjs";
 
@@ -120,13 +121,21 @@ export function moderationTools() {
     readTool({
       name: "get_referral_settings",
       title: "Get the referral settings",
-      description: "The referral rules in force: how many approved hours make a referred person active, plus the shells paid so far in referral rewards. Change the reward with set_referral_reward. Read only.",
+      description: "The referral rules in force: how many approved hours make a referred person active, plus the shells paid so far in referral rewards. Includes the current passive and active reward amounts. Change them with set_referral_reward. Read only.",
       minRole: "admin",
       input: {},
       run: async () => {
         const db = await adminStore.db();
         const paid = await db.query("SELECT count(*)::int AS rewards, coalesce(sum(amount), 0) AS shells FROM shell_adjustments WHERE kind = 'referral_reward'");
-        return { activeAfterApprovedHours: ACTIVE_REFERRAL_HOURS, rewardsPaid: paid.rows[0].rewards, shellsPaid: num(paid.rows[0].shells) };
+        const passive = await db.query("SELECT count(*)::int AS rewards, coalesce(sum(amount), 0) AS shells FROM shell_adjustments WHERE kind = 'referral_reward' AND ref LIKE 'referral-passive:%'");
+        return {
+          activeAfterApprovedHours: ACTIVE_REFERRAL_HOURS,
+          rewards: await getReferralRewards(),
+          rewardsPaid: paid.rows[0].rewards,
+          shellsPaid: num(paid.rows[0].shells),
+          passivePaid: { rewards: passive.rows[0].rewards, shells: num(passive.rows[0].shells) },
+          activePaid: { rewards: paid.rows[0].rewards - passive.rows[0].rewards, shells: num(paid.rows[0].shells) - num(passive.rows[0].shells) },
+        };
       },
     }),
     readTool({

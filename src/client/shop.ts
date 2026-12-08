@@ -1,7 +1,7 @@
 import { pixelate } from "../lib/ansi-image";
 import { loadMe, setUpSite } from "./site";
 import { track } from "../lib/track";
-import { earnText, whenPromoEnds, type RateInfo } from "../lib/shop-rate";
+import { type RateInfo } from "../lib/shop-rate";
 
 type ShopPrize = {
   slug: string;
@@ -235,11 +235,6 @@ if (orderLabel) {
 function applyRate(rate: RateInfo) {
   const rateText = document.querySelector<HTMLElement>("[data-rate]");
   if (rateText) rateText.textContent = String(rate.rate);
-  const promo = document.querySelector<HTMLElement>("[data-promo]");
-  if (promo) {
-    promo.textContent = earnText(rate);
-    promo.hidden = !rate.promo;
-  }
 }
 
 let loaded = 0;
@@ -255,7 +250,6 @@ async function load(region: string) {
   const catalog = (await res.json()) as Catalog;
   render(catalog.prizes);
   applyRate(catalog.rate);
-  whenPromoEnds(catalog.rate, () => void load(region));
   const hash = location.hash.slice(1);
   if (hash && !opened) void show(hash, false);
 }

@@ -29,7 +29,7 @@ const CSP = [
   "default-src 'self'",
   "script-src 'self' 'wasm-unsafe-eval'",
   "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data: blob:",
+  "img-src 'self' data: blob: https://cdn.hackclub.com https://user-cdn.hackclub-assets.com",
   "font-src 'self'",
   "connect-src 'self'",
   "worker-src 'self' blob:",

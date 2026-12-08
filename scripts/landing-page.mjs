@@ -1,5 +1,4 @@
 import { ARROW_ICON, BASE_CSS, escapeHtml, headTags, siteFooter, tabBar } from "./site-layout.mjs";
-import { BASE_RATE } from "../src/lib/shells.mjs";
 
 const css = `${BASE_CSS}
 .stage{flex:1;display:grid;align-items:center;gap:clamp(28px,4vw,64px);margin:0 clamp(16px,4vw,44px);padding:clamp(32px,7vh,72px) 0}
@@ -36,8 +35,8 @@ h1 .later{color:var(--mute)}
 @media (prefers-reduced-motion:reduce){.pre,.login,.logout{transition:none}}`;
 
 export function renderLanding({ iconVersion, script, assets, origin }) {
-  const lede = `A Hack Club YSWS (You Ship, We Ship) for teens 18 and under. Build a terminal app, track your time with Hackatime and ship it. Every approved hour earns <span data-rate>${BASE_RATE}</span> shells to spend on games, gear and gift cards.`;
-  const description = `tty is a Hack Club YSWS for teens 18 and under: ship a terminal app and we ship you prizes. Every approved hour earns ${BASE_RATE} shells to spend in the shop.`;
+  const lede = `A Hack Club YSWS (You Ship, We Ship) for teens 18 and under. Build a terminal app, track your time with Hackatime and ship it. We ship you prizes for every approved hour: games, gear and gift cards.`;
+  const description = `tty is a Hack Club YSWS for teens 18 and under: ship a terminal app and we ship you prizes for every approved hour.`;
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -57,7 +56,6 @@ ${tabBar("/")}
 <img class="icon" src="${assets.icon}" width="76" height="76" alt="">
 <h1><span><span class="pre" aria-hidden="true"></span>tty.</span><span class="later">You ship a terminal app,</span><span class="later">we ship you prizes.</span><span class="sizer" aria-hidden="true"></span></h1>
 <p class="lede">${lede}</p>
-<p class="promo" data-promo hidden></p>
 <p class="promo" data-challenge hidden></p>
 <div class="auth" data-auth>
 <a class="login" href="/api/auth/login?next=/">Log in with Hack Club${ARROW_ICON}</a>

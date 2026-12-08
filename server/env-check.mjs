@@ -68,6 +68,16 @@ export const FEATURES = [
     ],
   },
   {
+    name: "Prize images",
+    variables: [
+      variable("HACKCLUB_CDN_API_KEY", "admins can't upload prize images", {
+        optional: true,
+        check: (v) => (/^sk_cdn_[A-Za-z0-9_-]{8,}$/.test(v) ? "" : "doesn't look like a Hack Club CDN key (sk_cdn_...)"),
+      }),
+      variable("HACKCLUB_CDN_URL", "uses https://cdn.hackclub.com", { optional: true, check: (v) => urlProblem(v) }),
+    ],
+  },
+  {
     name: "Repo checks",
     variables: [
       variable("GITHUB_TOKEN", "GitHub allows 60 API calls per hour, so under load ship checks are skipped and reviewers get flags instead", {

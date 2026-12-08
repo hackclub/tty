@@ -3,7 +3,7 @@ import { adminStore } from "../../admin-store.mjs";
 import { note } from "../../admin-api.mjs";
 import * as prizes from "../../admin-prizes.mjs";
 import { requireOwner } from "../../owner.mjs";
-import { MAX_REFERRAL_REWARD, getReferralReward, setReferralReward } from "../../settings.mjs";
+import { MAX_REFERRAL_REWARD, getReferralRewards, setReferralRewards } from "../../settings.mjs";
 import { REGIONS } from "../../../src/lib/regions.mjs";
 import { idSchema, orderOutput, pick, readTool, slackIdSchema, writeTool } from "../define.mjs";
 
@@ -13,7 +13,7 @@ const region = z.enum(REGIONS.map((r) => r.code));
 const prizeFields = {
   name: z.string().max(80),
   description: z.string().max(500),
-  imageUrl: z.string().max(500).describe("https URL or a site path"),
+  imageUrl: z.string().max(500).describe("a cdn.hackclub.com URL (use upload_prize_image or the admin upload) or a legacy /prizes/ path"),
   externalUrl: z.string().max(500).nullable(),
   category: z.string().max(24).describe("lowercase letters, digits and dashes"),
   valueCents: z.number().int().min(1).describe("what the prize is worth in US cents, the shell price derives from it"),
@@ -30,6 +30,9 @@ const regionEntry = z.object({
   available: z.boolean().optional().describe("default true"),
   priceCents: z.number().int().min(1).nullable().optional().describe("override the price in this region, null for the base price"),
 });
+
+const imageUrlInput = z.string().max(2000).optional().describe("public https URL of a png, jpeg, webp or gif image");
+const imageDataInput = z.string().max(7_200_000).optional().describe("base64 of a png, jpeg, webp or gif image, at most 5 MB decoded");
 
 const defined = (object) => Object.fromEntries(Object.entries(object).filter(([, value]) => value !== undefined));
 
@@ -60,6 +63,45 @@ export function extraTools() {
       input: { slug: slug.optional(), ...Object.fromEntries(Object.entries(prizeFields).map(([key, schema]) => [key, schema.optional()])) },
       target: (a) => `prize:${a.slug ?? a.name ?? ""}`,
       run: (actor, a) => prizes.createPrize(actor, defined(a)),
+    }),
+    writeTool({
+      name: "upload_prize_image",
+      title: "Upload a prize image to the Hack Club CDN",
+      description: "Puts an image on the Hack Club CDN and returns the cdn.hackclub.com URL. Give either url (a public https image) or data (base64 of a png, jpeg, webp or gif, at most 5 MB) and an optional filename. It doesn't change any prize; use set_prize_image to upload and set in one call, or pass the returned url as imageUrl to create_prize or update_prize.",
+      minRole: "admin",
+      input: { url: imageUrlInput, data: imageDataInput, filename: z.string().max(100).optional() },
+      target: () => "prize:image",
+      auditArgs: (a) => ({ url: a.url, filename: a.filename, dataBytes: a.data ? a.data.length : undefined }),
+      run: (actor, a) => prizes.uploadPrizeImageFrom(actor, defined(a)),
+    }),
+    writeTool({
+      name: "set_prize_image",
+      title: "Set a prize's image",
+      description: "Uploads an image and makes it the prize's image in one call. Give one of: url (a public https image, or an existing cdn.hackclub.com URL used as is) or data (base64 png, jpeg, webp or gif, at most 5 MB) with an optional filename. Logged as a prize update.",
+      minRole: "admin",
+      input: { slug, url: imageUrlInput, data: imageDataInput, filename: z.string().max(100).optional() },
+      target: (a) => `prize:${a.slug}`,
+      auditArgs: (a) => ({ slug: a.slug, url: a.url, filename: a.filename, dataBytes: a.data ? a.data.length : undefined }),
+      run: (actor, { slug: which, ...input }) => prizes.setPrizeImage(actor, which, defined(input)),
+    }),
+    writeTool({
+      name: "set_region_prices",
+      title: "Set regional prices for many prizes",
+      description: "Bulk regional pricing in one transaction (all rows apply or none). rows is a list of either { slug, region, priceUsd, available } (priceUsd null or omitted uses the base value, available defaults to true) or { slug, regions: { <region>: { available, priceCents } } }. Returns the updated prize for each slug. Regions: " + REGIONS.map((r) => r.code).join(", ") + ".",
+      minRole: "admin",
+      input: {
+        rows: z
+          .array(
+            z.union([
+              z.object({ slug, region, priceUsd: z.number().positive().max(100000).nullable().optional(), available: z.boolean().optional() }),
+              z.object({ slug, regions: z.record(region, regionEntry) }),
+            ]),
+          )
+          .min(1)
+          .max(500),
+      },
+      target: () => "prize:regions",
+      run: async (actor, a) => ({ results: await prizes.setRegionPrices(actor, a.rows) }),
     }),
     writeTool({
       name: "update_prize",
@@ -163,25 +205,25 @@ export function extraTools() {
     }),
     readTool({
       name: "get_referral_reward",
-      title: "Get the referral reward",
-      description: "How many shells a referrer earns when a referred person becomes active. Read only.",
+      title: "Get the referral rewards",
+      description: "How many shells a referrer earns for a verified signup through their link (passive) and when the referred person reaches the active hours (active). Read only.",
       minRole: "admin",
       input: {},
-      run: async () => ({ shells: await getReferralReward(), max: MAX_REFERRAL_REWARD }),
+      run: async () => ({ ...(await getReferralRewards()), max: MAX_REFERRAL_REWARD }),
     }),
     writeTool({
       name: "set_referral_reward",
-      title: "Set the referral reward",
-      description: `Sets the shells paid to a referrer when a referral becomes active (0 to ${MAX_REFERRAL_REWARD}, at most 2 decimals; 0 turns the reward off). Applies to future activations.`,
+      title: "Set the referral rewards",
+      description: `Sets the shells paid to a referrer: passive when a referred person signs up through the link with a verified Hack Club identity, active when they reach the approved hours (each 0 to ${MAX_REFERRAL_REWARD}, at most 2 decimals; 0 turns that reward off). Give active, passive or both; the other stays as it is. Applies to future grants.`,
       minRole: "admin",
-      input: { shells: z.number() },
+      input: { active: z.number().optional(), passive: z.number().optional() },
       target: () => "shop:referral_reward",
       run: async (actor, a) => {
-        requireOwner(actor, "set the referral reward");
-        const before = await getReferralReward();
-        const shells = await setReferralReward(a.shells);
-        await adminStore.log(actor, "shop.referral_reward", "shop:referral_reward", null, { before, after: shells });
-        return { shells, max: MAX_REFERRAL_REWARD };
+        requireOwner(actor, "set the referral rewards");
+        const before = await getReferralRewards();
+        const after = await setReferralRewards({ active: a.active, passive: a.passive });
+        await adminStore.log(actor, "shop.referral_reward", "shop:referral_reward", null, { before, after });
+        return { ...after, max: MAX_REFERRAL_REWARD };
       },
     }),
   ];

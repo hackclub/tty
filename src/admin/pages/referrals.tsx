@@ -1,6 +1,7 @@
 import * as React from "react"
 import { cn } from "cn"
-import { FlagIcon, TrophyIcon } from "lucide-react"
+import { DownloadIcon, FlagIcon, TrophyIcon } from "lucide-react"
+import { Button } from "@/admin/components/ui/button"
 import { Badge } from "@/admin/components/ui/badge"
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/admin/components/ui/sheet"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/admin/components/ui/table"
@@ -8,7 +9,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/admin/components/ui/t
 import { Empty, Failure, FurthestBadge, Mono, PageHeader, Pager, Panel, RowsSkeleton, SearchBox, Section, Segmented, Stat } from "@/admin/components/common"
 import { DayChart } from "@/admin/components/lazy-charts"
 import { query, useResource, type ReferralFlag, type ReferralOverview, type ReferrerDetail } from "@/admin/lib/api"
-import { ago, count, date, displayName, hours, percent } from "@/admin/lib/format"
+import { ago, count, date, displayName, hours, percent, shells } from "@/admin/lib/format"
 import { Link, useLocation, useQueryState } from "@/admin/lib/router"
 
 const SHOW = [
@@ -104,13 +105,22 @@ export function ReferralsPage() {
       <PageHeader
         title="Referrals"
         description={`A referral is active once the person who signed up has at least ${data?.activeHours ?? 2} approved hours, otherwise it's passive. Ranked by active referrals, then total.`}
+        actions={
+          <Button variant="outline" size="sm" asChild>
+            <a href="/api/admin/referrals.csv" download>
+              <DownloadIcon data-icon="inline-start" />
+              Export CSV
+            </a>
+          </Button>
+        }
       />
       {data ? (
-        <div className="mb-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <div className="mb-6 grid grid-cols-2 gap-3 lg:grid-cols-5">
           <Stat label="Links created" value={count(data.totals.codes)} hint={`${count(data.totals.referrers)} have referred someone`} />
           <Stat label="Referred signups" value={count(data.totals.referrals)} hint={`${percent(data.totals.share)} of all signups`} />
           <Stat label="Active" value={count(data.totals.active)} hint={`${count(data.totals.passive)} passive`} />
           <Stat label="Conversion" value={percent(data.totals.conversion)} hint="passive to active" />
+          <Stat label="Rewards paid" value={shells(data.totals.earnedPassive + data.totals.earnedActive)} hint={`${shells(data.totals.earnedPassive)} passive, ${shells(data.totals.earnedActive)} active`} />
         </div>
       ) : null}
       {data ? (
@@ -129,7 +139,7 @@ export function ReferralsPage() {
         {error && !data ? (
           <Failure error={error} onRetry={reload} />
         ) : !data ? (
-          <RowsSkeleton columns={5} />
+          <RowsSkeleton columns={6} />
         ) : !data.leaders.length ? (
           <Empty title={flagged ? "No odd patterns" : q ? "No matching referrers" : "No referrals yet"} icon={TrophyIcon}>
             {flagged ? "Nothing here looks unusual right now." : "Referrers show up here once someone signs up through their link."}
@@ -144,6 +154,7 @@ export function ReferralsPage() {
                   <TableHead className="text-right">Active</TableHead>
                   <TableHead className="text-right">Passive</TableHead>
                   <TableHead className="hidden text-right md:table-cell">Total</TableHead>
+                  <TableHead className="hidden text-right lg:table-cell">Shells earned</TableHead>
                   <TableHead className="hidden text-right lg:table-cell">Their hours</TableHead>
                   <TableHead className="hidden md:table-cell">Latest</TableHead>
                 </TableRow>
@@ -164,6 +175,10 @@ export function ReferralsPage() {
                     <TableCell className="text-right font-medium tabular-nums">{r.active}</TableCell>
                     <TableCell className="text-right text-muted-foreground tabular-nums">{r.passive}</TableCell>
                     <TableCell className="hidden text-right tabular-nums md:table-cell">{r.referrals}</TableCell>
+                    <TableCell className="hidden text-right tabular-nums lg:table-cell">
+                      {shells(r.earnedPassive + r.earnedActive)}
+                      <span className="block text-xs text-muted-foreground">{r.earnedPassive} passive, {r.earnedActive} active</span>
+                    </TableCell>
                     <TableCell className="hidden text-right tabular-nums lg:table-cell">{hours(r.hours)}</TableCell>
                     <TableCell className="hidden text-muted-foreground md:table-cell">{ago(r.latest)}</TableCell>
                   </TableRow>

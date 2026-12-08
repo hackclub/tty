@@ -68,6 +68,10 @@ export function referralMessage({ name, amount, appUrl }) {
   return [`${escape(name)} reached the approved hours that count your referral as active. You earned ${formatShells(amount)} as a referral reward.`, "", `Your shells: ${appUrl.replace(/\/+$/, "")}/me/shop`].join("\n");
 }
 
+export function referralPassiveMessage({ name, amount, appUrl }) {
+  return [`${escape(name)} signed up to tty through your link with a verified Hack Club identity. You earned ${formatShells(amount)} as a referral reward.`, "", `Your shells: ${appUrl.replace(/\/+$/, "")}/me/shop`].join("\n");
+}
+
 export function orderMessage({ action, order, note, hasFulfilmentNote, appUrl }) {
   const name = `"${escape(order.prizeName)}"${order.quantity > 1 ? ` x${order.quantity}` : ""}`;
   const link = `${appUrl.replace(/\/+$/, "")}/me/shop`;

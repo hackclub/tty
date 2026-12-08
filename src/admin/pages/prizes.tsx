@@ -1,6 +1,6 @@
 import * as React from "react"
 import { toast } from "sonner"
-import { ArrowDownIcon, ArrowUpIcon, GiftIcon, PlusIcon } from "lucide-react"
+import { ArrowDownIcon, ArrowUpIcon, GiftIcon, PlusIcon, UploadIcon } from "lucide-react"
 import { Button } from "@/admin/components/ui/button"
 import { Checkbox } from "@/admin/components/ui/checkbox"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/admin/components/ui/dialog"
@@ -10,7 +10,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/admin/components/ui/table"
 import { Textarea } from "@/admin/components/ui/textarea"
 import { Empty, Failure, Mono, PageHeader, Panel, RowsSkeleton, SearchBox, StatusBadge, Toolbar } from "@/admin/components/common"
-import { post, put, useResource } from "@/admin/lib/api"
+import { post, put, upload, useResource } from "@/admin/lib/api"
 import { dollars } from "@/admin/lib/format"
 
 type PerKind = "none" | "dollar" | "month"
@@ -129,6 +129,8 @@ function PrizeDialog({ prize, regions, open, onClose, onSaved }: { prize: AdminP
   const creating = !prize
   const [draft, setDraft] = React.useState<Draft>(() => draftOf(prize, regions))
   const [busy, setBusy] = React.useState(false)
+  const [uploading, setUploading] = React.useState(false)
+  const fileInput = React.useRef<HTMLInputElement>(null)
   React.useEffect(() => {
     if (open) setDraft(draftOf(prize, regions))
   }, [open, prize, regions])
@@ -136,6 +138,24 @@ function PrizeDialog({ prize, regions, open, onClose, onSaved }: { prize: AdminP
   const problems = problemsOf(draft, creating)
   const set = <K extends keyof Draft>(key: K, value: Draft[K]) => setDraft((d) => ({ ...d, [key]: value }))
   const setRegion = (code: string, patch: Partial<Draft["regions"][string]>) => setDraft((d) => ({ ...d, regions: { ...d.regions, [code]: { ...d.regions[code]!, ...patch } } }))
+
+  const pickImage = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    event.target.value = ""
+    if (!file) return
+    if (!["image/png", "image/jpeg", "image/webp", "image/gif"].includes(file.type)) return toast.error("Couldn't upload", { description: "Pick a png, jpeg, webp or gif image." })
+    if (file.size > 5 * 1024 * 1024) return toast.error("Couldn't upload", { description: "The image is over 5 MB." })
+    setUploading(true)
+    try {
+      const { url } = await upload<{ url: string }>("/api/admin/prizes/image", file)
+      set("imageUrl", url)
+      toast.success("Uploaded the image", { description: "It's on the Hack Club CDN. Save the prize to use it." })
+    } catch (err) {
+      toast.error("Couldn't upload", { description: err instanceof Error ? err.message : String(err) })
+    } finally {
+      setUploading(false)
+    }
+  }
 
   const save = async () => {
     setBusy(true)
@@ -183,7 +203,14 @@ function PrizeDialog({ prize, regions, open, onClose, onSaved }: { prize: AdminP
               )}
               <div className="grid gap-1.5">
                 <Label htmlFor="prize-image">Image URL</Label>
-                <Input id="prize-image" value={draft.imageUrl} onChange={(e) => set("imageUrl", e.target.value)} placeholder="/prizes/name.jpg or https://..." />
+                <div className="flex gap-2">
+                  <Input id="prize-image" value={draft.imageUrl} onChange={(e) => set("imageUrl", e.target.value)} placeholder="https://cdn.hackclub.com/... or upload" />
+                  <Button type="button" variant="outline" disabled={uploading} onClick={() => fileInput.current?.click()}>
+                    <UploadIcon aria-hidden="true" />
+                    {uploading ? "Uploading..." : "Upload image"}
+                  </Button>
+                  <input ref={fileInput} type="file" accept="image/png,image/jpeg,image/webp,image/gif" className="hidden" onChange={pickImage} />
+                </div>
               </div>
             </div>
             <div className="flex aspect-square items-center justify-center overflow-hidden rounded-lg border border-border bg-field">

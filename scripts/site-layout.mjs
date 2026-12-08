@@ -12,7 +12,6 @@ export const TABS = [
 
 export const ARROW_ICON = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4"/></svg>`;
 export const CLOSE_ICON = `<svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7"/></svg>`;
-const PLUS_ICON = `<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M6 1.5v9M1.5 6h9"/></svg>`;
 
 export const BASE_CSS = `@font-face{font-family:"Geist";font-style:normal;font-weight:100 900;font-display:swap;src:url("/fonts/geist-latin.woff2") format("woff2")}
 :root{--gutter:#000;--panel:#161617;--raise:#1d1d20;--line:#2c2c31;--text:#eeedf2;--mute:#6f6e76;--soft:#a3a2ab;
@@ -37,13 +36,11 @@ a{color:inherit}
 .tab:hover .close,.tab[data-current] .close,.close:focus-visible{opacity:1}
 .close:hover{background:#3d4047;color:#fff}
 .close svg{width:10px;height:10px}
-.new-tab{display:grid;place-items:center;width:30px;height:30px;border-radius:8px;color:var(--mute);flex:none}
-.new-tab:hover{background:#1f1f22;color:var(--text)}
-.new-tab svg{width:12px;height:12px}
-.avatar{display:grid;place-items:center;width:38px;height:38px;border-radius:50%;background:linear-gradient(135deg,#3b3e45,#26272b);font-weight:600;font-size:15px;flex:none}
+.avatar{overflow:hidden;display:grid;place-items:center;width:38px;height:38px;border-radius:50%;background:linear-gradient(135deg,#3b3e45,#26272b);font-weight:600;font-size:15px;flex:none}
 .me-chip{display:inline-flex;align-items:center;gap:8px;height:34px;padding:0 12px 0 4px;border:1px solid transparent;border-radius:999px;flex:none;color:var(--soft);font-size:13.5px;font-weight:500;text-decoration:none;transition:background-color .15s,color .15s}
 .me-chip:hover{background:#1f1f22;color:var(--text)}
 .me-chip[data-current]{background:#2a2c31;border-color:#3b3e45;color:#fff}
+.avatar img{width:100%;height:100%;object-fit:cover;display:block}
 .me-chip .avatar{width:26px;height:26px;font-size:12px}
 .me-chip .me-name{max-width:16ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media (max-width:599px),(hover:none){.tab:not([data-current]) .close{display:none}.tab:not([data-current]) a{padding-right:14px}}
@@ -62,7 +59,6 @@ export function tabBar(current) {
     const on = href === current;
     return `<div class="tab"${on ? " data-current" : ""}><a href="${href}"${on ? ' aria-current="page"' : ""}>${label}</a><button class="close" type="button" aria-label="Close ${label} tab">${CLOSE_ICON}</button></div>`;
   });
-  items.push(`<a class="new-tab" href="/terminal" target="_blank" rel="noopener" aria-label="Open a new terminal tab">${PLUS_ICON}</a>`);
   const chip = `<a class="me-chip" href="/me"${current === "/me" ? ' data-current aria-current="page"' : ""} hidden><span class="avatar" aria-hidden="true"></span><span class="me-name"></span></a>`;
   return `<div class="bar">\n<nav class="tabs" aria-label="site">\n${items.join("\n")}\n</nav>\n${chip}\n</div>`;
 }

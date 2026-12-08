@@ -21,7 +21,6 @@ type Liability = {
   reserved: number
   rate: number
   baseRate: number
-  promoRate: number | null
   liabilityCents: number
   spentCents: number
   pendingOrderCents: number
@@ -320,7 +319,7 @@ function Body({ data, query }: { data: Report; query: string }) {
           <Grid head={["Region", "Orders", "Makers", "Shells", "Value"]} rows={data.shop.regions.map((r) => [r.label, count(r.orders), count(r.makers), shells(r.shells), dollars(r.cents)])} empty="No orders in this period." />
         </Section>
         <Section title="Earn rates used" description="Approved projects by the shells per hour they locked in." actions={csv("shop_rates")}>
-          <Grid head={["Rate", "Projects", "Shells"]} rows={data.shop.rates.map((r) => [`${r.rate} shells per hour, ${r.kind === "other" ? "earlier rate" : r.kind === "promo" ? "event" : r.kind}`, count(r.projects), shells(r.shells)])} empty="No approved projects in this period." />
+          <Grid head={["Rate", "Projects", "Shells"]} rows={data.shop.rates.map((r) => [`${r.rate} shells per hour, ${r.kind === "other" ? "earlier rate" : r.kind}`, count(r.projects), shells(r.shells)])} empty="No approved projects in this period." />
         </Section>
         <Section title="Referrals" description="Links copied, who signed up through one, and who went on to earn." actions={csv("referrals")}>
           <div className="grid grid-cols-2 gap-x-6 sm:grid-cols-4 [&>*]:min-w-0">

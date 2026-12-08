@@ -8,23 +8,24 @@ import path from "node:path";
 import { createChat } from "./server/chat.mjs";
 import { authPage, authPageHeaders } from "./server/auth-page.mjs";
 import { baseUrl, clientIp, createRateLimiter, html, json, normalizedPath, origin, parseCookies, sameOrigin, send, serializeCookie, withSecurityHeaders } from "./server/http.mjs";
-import { HCA, SCOPES, STATE_COOKIE, exchangeCode, hcaConfig, redirectUri, slackDisplayName, userInfo } from "./server/hca.mjs";
+import { HCA, SCOPES, STATE_COOKIE, exchangeCode, hcaConfig, redirectUri, userInfo } from "./server/hca.mjs";
 import { clearSession, getSession, isBannedNow, isLocalRequest, setSession, tokenFromRequest } from "./server/session.mjs";
 import { refreshRevokedSessions, revokeSession } from "./server/revoked-sessions.mjs";
 import { verifySession } from "./src/lib/session-token.mjs";
 import { inviteToChannel, isSlackId, slackConfig } from "./server/slack-invite.mjs";
 import { rsvpStore } from "./server/rsvp-store.mjs";
+import { nameForLogin, sendAvatar, slackAvatar, startNameRefresh } from "./server/slack-profile.mjs";
 import { appStore, REFERRAL_CODE } from "./server/app-store.mjs";
 import { MOVED_PAGES, appRoutes, isAccountPage } from "./server/app-api.mjs";
 import { adminPage, adminRoutes, isAdminPage } from "./server/admin-api.mjs";
 import { mcpRoutes } from "./server/mcp/routes.mjs";
 import { galleryRoutes } from "./server/gallery.mjs";
 import { refreshIdentity } from "./server/identity-store.mjs";
+import { rewardPassiveReferralOnLogin } from "./server/referral-rewards.mjs";
 import { refreshBans } from "./server/bans.mjs";
 import { startUnifiedWorker } from "./server/unified.mjs";
 import { checkHackatimeStartDate } from "./server/hackatime.mjs";
 import { assertSecureForProduction, report as envReport, summary as envSummary } from "./server/env-check.mjs";
-import { sanitize } from "./src/lib/chat-shared.mjs";
 import { createBeacon, serverEvent, startTrafficJob } from "./server/traffic.mjs";
 
 const dist = fileURLToPath(new URL("./dist/", import.meta.url));
@@ -32,7 +33,6 @@ const port = Number(process.env.PORT ?? 3000);
 const dev = process.env.NODE_ENV !== "production";
 const host = process.env.HOST || (dev ? "127.0.0.1" : undefined);
 const secure = process.env.NODE_ENV === "production";
-const MAX_NAME = 32;
 const authLimit = createRateLimiter({ limit: 20, windowMs: 60_000 });
 const LEGACY_SUBMIT = "/submit";
 
@@ -240,6 +240,7 @@ const REF_COOKIE = "tty_ref";
 async function recordSignup(signup, ref) {
   try {
     const { created } = await rsvpStore.add(signup);
+    if (!created && signup.nameSource === "slack") await rsvpStore.setSlackName(signup.slackId, signup.name);
     if (created && ref) await appStore.recordReferral(signup.slackId, ref);
   } catch (err) {
     console.error("signup record failed", err);
@@ -304,8 +305,7 @@ async function callback(req, res, url) {
     if (!isSlackId(info.slack_id)) return fail("no Slack account linked", "the Slack account on your Hack Club Auth profile isn't valid.");
     if (await isBannedNow(info.slack_id)) return fail("this account can't sign in", "contact the organizers if you think this is a mistake.", 403);
 
-    const raw = (await slackDisplayName(info.slack_id)) ?? info.nickname ?? info.name ?? info.slack_id;
-    const name = sanitize(raw).slice(0, MAX_NAME) || info.slack_id;
+    const { name, source: nameSource } = await nameForLogin(info.slack_id);
     const headers = { "cache-control": "no-store" };
     setSession(headers, { sub: info.sub, slackId: info.slack_id, name });
     headers["set-cookie"] = [
@@ -317,9 +317,10 @@ async function callback(req, res, url) {
     if (ref) headers["set-cookie"].push(clearAuthCookie(REF_COOKIE), serializeCookie(REF_COOKIE, "", { path: "/", maxAge: 0 }));
     const [slack] = await Promise.all([
       inviteToChannel(info.slack_id),
-      recordSignup({ slackId: info.slack_id, name, sub: info.sub }, ref),
+      recordSignup({ slackId: info.slack_id, name, nameSource, sub: info.sub }, ref),
       refreshIdentity(info.slack_id, accessToken, info),
     ]);
+    await rewardPassiveReferralOnLogin(info.slack_id, process.env.APP_URL || origin(req));
     pendingSlack.set(info.slack_id, { slack, expires: Date.now() + PENDING_TTL_MS });
     serverEvent("login_completed");
     if (next) return send(res, 303, "", { ...headers, location: next });
@@ -351,6 +352,16 @@ async function logout(req, res) {
   return json(res, 200, { ok: true }, headers);
 }
 
+const avatarLimit = createRateLimiter({ limit: 60, windowMs: 60_000 });
+
+async function avatarRoute(req, res) {
+  if (req.method !== "GET") return json(res, 405, { error: "method not allowed" });
+  const user = getSession(req);
+  if (!user) return json(res, 401, { error: "log in first" });
+  if (!avatarLimit(user.slackId)) return json(res, 429, { error: "too many requests" }, { "retry-after": "60" });
+  return sendAvatar(res, await slackAvatar(user.slackId));
+}
+
 function limited(handler) {
   return (req, res, url) => {
     if (authLimit(clientIp(req))) return handler(req, res, url);
@@ -367,6 +378,7 @@ const routes = {
   "/api/auth/callback": limited((req, res, url) =>
     req.method === "GET" ? callback(req, res, url) : json(res, 405, { error: "method not allowed" })),
   "/api/auth/me": (req, res) => (req.method === "GET" ? me(req, res) : json(res, 405, { error: "method not allowed" })),
+  "/api/me/avatar": avatarRoute,
   "/api/auth/logout": (req, res) => (req.method === "POST" ? logout(req, res) : json(res, 405, { error: "method not allowed" })),
   "/api/t": createBeacon(),
   ...appRoutes,
@@ -474,6 +486,7 @@ if (dev) {
 
 startUnifiedWorker();
 startTrafficJob();
+startNameRefresh();
 void refreshBans();
 await Promise.race([refreshRevokedSessions(), new Promise((resolve) => setTimeout(resolve, 3000))]);
 server.listen(port, host, () => console.log(`> ready on http://localhost:${port} (${dev ? "dev" : "production"}, listening on ${host ?? "all interfaces"})`));

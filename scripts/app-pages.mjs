@@ -312,6 +312,7 @@ const REFER = `<header class="head">
 <p class="lede">Send your link to friends who like building things. Anyone who signs in to tty for the first time through it shows up here as passive, and turns active once they have <span data-active-hours>2h</span> of approved projects.</p>
 </div>
 </header>
+<p class="notice" data-rewards hidden></p>
 <div class="share">
 <input readonly aria-label="Your referral link" data-link value="">
 <button class="btn primary" type="button" data-copy disabled>Copy link</button>
@@ -329,7 +330,6 @@ function shopBody() {
 </div>
 <div class="balance"><div class="label">Available</div><div class="value" data-balance>0 shells</div></div>
 </header>
-<p class="notice promo" data-promo hidden></p>
 <p class="notice" data-zero hidden>You have 0 shells to spend. You earn them once a reviewer approves one of your <a href="/me/projects">projects</a>.</p>
 <p class="notice" data-region hidden></p>
 <ul class="prizes" data-prizes aria-label="Prizes"></ul>
