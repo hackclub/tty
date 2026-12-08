@@ -175,6 +175,27 @@ async function walk(dir, base = "") {
   return out;
 }
 
+async function tuiEntries(dir, prefix = "") {
+  const found = [];
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const rel = `${prefix}${entry.name}`;
+    found.push({ rel, link: entry.isSymbolicLink() });
+    if (entry.isDirectory()) found.push(...(await tuiEntries(path.join(dir, entry.name), `${rel}/`)));
+  }
+  return found;
+}
+
+export async function tuiSourceProblem(dir, name, wasm) {
+  const found = await tuiEntries(dir);
+  const link = found.find((entry) => entry.link);
+  if (link) return `${link.rel}: symlinks are not allowed`;
+  const sources = found.filter((entry) => /\.was?t$/i.test(entry.rel)).map((entry) => entry.rel);
+  const stray = sources.find((file) => file !== `${name}.wat`);
+  if (stray) return `${stray}: the only .wat or .wast source allowed is ${name}.wat next to manifest.json`;
+  if (sources.length && wasm !== `${name}.wasm`) return `wasm must be ${name}.wasm, the file built from ${name}.wat`;
+  return null;
+}
+
 async function buildTuis() {
   const entries = [];
   let dirs = [];
@@ -221,13 +242,8 @@ async function buildTuis() {
     if (typeof wasm !== "string" || !/^[a-z0-9._-]+\.wasm$/.test(wasm)) {
       throw new Error(`${base}: wasm must be a .wasm filename`);
     }
-    const watFiles = (await readdir(new URL(`${dir.name}/`, tuisDir))).filter((file) => file.endsWith(".wat"));
-    if (watFiles.some((file) => file !== `${name}.wat`)) {
-      throw new Error(`${base}: a .wat source must be named ${name}.wat`);
-    }
-    if (watFiles.length && wasm !== `${name}.wasm`) {
-      throw new Error(`${base}: wasm must be ${name}.wasm, the file built from ${name}.wat`);
-    }
+    const sourceProblem = await tuiSourceProblem(fileURLToPath(new URL(`${dir.name}/`, tuisDir)), name, wasm);
+    if (sourceProblem) throw new Error(`${base}: ${sourceProblem}`);
     const source = new URL(`${dir.name}/${wasm}`, tuisDir);
     const info = await assertRegularFile(source, tuisDir).catch((err) => {
       if (err.code === "ENOENT") return null;

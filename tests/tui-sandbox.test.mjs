@@ -1,12 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import wabtFactory from "wabt";
 import { Ghostty } from "ghostty-web";
 import { tuiModuleProblem } from "../scripts/tui-build.mjs";
-import { RESERVED } from "../scripts/client-build.mjs";
+import { RESERVED, tuiSourceProblem } from "../scripts/client-build.mjs";
 
 const root = new URL("../", import.meta.url);
 const ESC = "\x1b";
@@ -154,7 +156,7 @@ test("random output split into random chunks stays well formed", () => {
 
 const wabt = await wabtFactory();
 function wat(source) {
-  const module = wabt.parseWat("test.wat", source, { multi_memory: true });
+  const module = wabt.parseWat("test.wat", source, { multi_memory: true, reference_types: true, exceptions: true });
   module.resolveNames();
   const { buffer } = module.toBinary({ log: false, write_debug_names: false });
   module.destroy();
@@ -164,7 +166,90 @@ function wat(source) {
 const PROC_EXIT = `(import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))`;
 const HOST_MEMORY = `(import "env" "memory" (memory 1))`;
 const hello = new Uint8Array(await readFile(new URL("tuis/hello/hello.wasm", root)));
+
+const leb = (n) => {
+  const out = [];
+  do {
+    let byte = n & 0x7f;
+    n >>>= 7;
+    if (n) byte |= 0x80;
+    out.push(byte);
+  } while (n);
+  return out;
+};
+const sleb = (n) => {
+  const out = [];
+  for (;;) {
+    const byte = n & 0x7f;
+    n >>= 7;
+    if ((n === 0 && !(byte & 0x40)) || (n === -1 && byte & 0x40)) return [...out, byte];
+    out.push(byte | 0x80);
+  }
+};
+const name = (text) => [...leb(text.length), ...Buffer.from(text)];
+const vec = (items) => [...leb(items.length), ...items.flat()];
+const section = (id, body) => [id, ...leb(body.length), ...body];
+const binary = (...sections) => new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, ...sections.flat()]);
+const MEMORY_IMPORT = section(2, vec([[...name("env"), ...name("memory"), 0x02, 0x00, 0x01]]));
+const START_EXPORT = section(7, vec([[...name("_start"), 0x00, 0x00]]));
+
+function gcArrayModule(iterations, bytesEach) {
+  const body = [
+    0x01, 0x01, 0x7f,
+    0x02, 0x40, 0x03, 0x40,
+    0x20, 0x00, 0x41, ...sleb(iterations), 0x4f, 0x0d, 0x01,
+    0x41, ...sleb(bytesEach), 0xfb, 0x07, 0x00,
+    0x41, 0x01, 0xfc, 0x0f, 0x00, 0x1a,
+    0x20, 0x00, 0x41, 0x01, 0x6a, 0x21, 0x00,
+    0x0c, 0x00,
+    0x0b, 0x0b, 0x0b,
+  ];
+  return binary(
+    section(1, vec([[0x5e, 0x78, 0x01], [0x60, 0x00, 0x00]])),
+    MEMORY_IMPORT,
+    section(3, vec([[0x01]])),
+    section(4, vec([[0x6e, 0x00, 0x00]])),
+    START_EXPORT,
+    section(10, vec([[...leb(body.length), ...body]])),
+  );
+}
+
+function typesModule(types, body = [0x0b]) {
+  return binary(section(1, vec(types)), MEMORY_IMPORT, section(3, vec([[types.length - 1]])), START_EXPORT, section(10, vec([[...leb(body.length + 1), 0x00, ...body]])));
+}
+
+const tableModule = (table) => binary(section(1, vec([[0x60, 0x00, 0x00]])), MEMORY_IMPORT, section(3, vec([[0x00]])), section(4, vec([table])), START_EXPORT, section(10, vec([[0x02, 0x00, 0x0b]])));
+
+const TABLE_MODULES = {
+  "four externref tables without a maximum grown by 10M each": wat(`(module ${HOST_MEMORY}
+    (table $t0 0 externref) (table $t1 0 externref) (table $t2 0 externref) (table $t3 0 externref)
+    (func (export "_start")
+      (drop (table.grow $t0 (ref.null extern) (i32.const 10000000)))
+      (drop (table.grow $t1 (ref.null extern) (i32.const 10000000)))
+      (drop (table.grow $t2 (ref.null extern) (i32.const 10000000)))
+      (drop (table.grow $t3 (ref.null extern) (i32.const 10000000)))))`),
+  "a 10M entry table": wat(`(module ${HOST_MEMORY} (table 10000000 externref) (func (export "_start")))`),
+  "an imported table without a maximum": wat(`(module ${HOST_MEMORY} (import "env" "tui_size" (table 0 funcref)) (func (export "_start")))`),
+  "an imported table above 65536 entries": wat(`(module ${HOST_MEMORY} (import "env" "t" (table 0 65537 funcref)) (func (export "_start")))`),
+  "a table above 65536 entries": wat(`(module ${HOST_MEMORY} (table 0 65537 externref) (func (export "_start")))`),
+  "tables above 65536 entries together": wat(`(module ${HOST_MEMORY} (table 32768 32768 funcref) (table 0 32769 externref) (func (export "_start")))`),
+  "a 64-bit table": tableModule([0x6f, 0x05, 0x00, 0x0a]),
+  "an anyref table": tableModule([0x6e, 0x01, 0x00, 0x0a]),
+  "a typed funcref table": tableModule([0x63, 0x70, 0x01, 0x00, 0x0a]),
+};
+
+const GC_MODULES = {
+  "a wasm gc array filling a table": gcArrayModule(5, 64 * 1024 * 1024),
+  "a wasm gc array": typesModule([[0x5e, 0x78, 0x01], [0x60, 0x00, 0x00]], [0x41, ...sleb(1024), 0xfb, 0x07, 0x00, 0x1a, 0x0b]),
+  "a wasm gc struct": typesModule([[0x5f, 0x01, 0x7f, 0x01], [0x60, 0x00, 0x00]], [0xfb, 0x01, 0x00, 0x1a, 0x0b]),
+  "a function type in a rec group": typesModule([[0x4e, 0x01, 0x60, 0x00, 0x00]]),
+  "a final sub function type": typesModule([[0x4f, 0x00, 0x60, 0x00, 0x00]]),
+  "a function type taking a typed reference": typesModule([[0x60, 0x01, 0x63, 0x70, 0x00], [0x60, 0x00, 0x00]]),
+};
+
 const BAD_MODULES = {
+  ...TABLE_MODULES,
+  ...GC_MODULES,
   "own memory with a start function": wat(`(module ${PROC_EXIT} (memory 1) (func $s (call $exit (i32.const 7))) (start $s))`),
   "host memory plus its own memory": wat(
     `(module ${PROC_EXIT} ${HOST_MEMORY} (memory $own 1) (func (export "_start") (call $exit (i32.ne (memory.grow $own (i32.const 16384)) (i32.const -1)))))`,
@@ -177,10 +262,94 @@ const BAD_MODULES = {
   "not a module": new TextEncoder().encode("\0asm not really"),
 };
 
-test("the build check accepts hello and rejects modules that break the memory rules", async () => {
-  assert.equal(await tuiModuleProblem(hello), null);
+const GOOD_MODULES = {
+  hello,
+  "a bounded funcref table": wat(
+    `(module ${PROC_EXIT} ${HOST_MEMORY} (type $v (func)) (table 2 2 funcref) (elem (i32.const 0) $a $b) (func $a) (func $b)
+      (func (export "_start") (call_indirect (type $v) (i32.const 1)) (call $exit (i32.const 5))))`,
+  ),
+  "tables of 65536 entries together": wat(`(module ${PROC_EXIT} ${HOST_MEMORY} (table 0 32768 funcref) (table 32768 32768 externref) (func (export "_start") (call $exit (i32.const 5))))`),
+  "every plain value type and import kind": wat(
+    `(module ${PROC_EXIT} ${HOST_MEMORY} (import "env" "g" (global i32)) (import "env" "f" (func (param i64 f32 f64 v128 funcref externref) (result i32)))
+      (import "env" "t" (table 1 4 funcref)) (import "env" "e" (tag (param i32))) (tag (param f64)) (func (export "_start") (call $exit (i32.const 5))))`,
+  ),
+};
+
+test("the build check accepts plain modules and rejects modules that break the memory rules", async () => {
+  for (const [label, bytes] of Object.entries(GOOD_MODULES)) assert.equal(await tuiModuleProblem(bytes), null, label);
   for (const [label, bytes] of Object.entries(BAD_MODULES)) {
     assert.ok(await tuiModuleProblem(bytes), `build accepted a module with ${label}`);
+  }
+});
+
+test("the gc and table fixtures compile, so only the layout rules refuse them", async () => {
+  for (const [label, bytes] of Object.entries({ ...GC_MODULES, ...TABLE_MODULES })) {
+    if (label === "a 64-bit table") continue;
+    await assert.doesNotReject(WebAssembly.compile(bytes), label);
+  }
+  assert.match(await tuiModuleProblem(GC_MODULES["a wasm gc array"]), /function types/);
+  assert.match(await tuiModuleProblem(TABLE_MODULES["a 10M entry table"]), /65536/);
+});
+
+test("malformed and truncated modules are refused quickly", async () => {
+  const valid = [hello, GOOD_MODULES["every plain value type and import kind"], ...Object.values(GC_MODULES), ...Object.values(TABLE_MODULES)];
+  const started = Date.now();
+  const check = async (bytes, context) => {
+    const problem = await tuiModuleProblem(bytes);
+    if (!WebAssembly.validate(bytes)) assert.equal(problem, "is not a valid WebAssembly module", context);
+    else assert.notEqual(problem, "is not a valid WebAssembly module", context);
+  };
+  for (const bytes of valid) {
+    for (let length = 0; length < bytes.length; length++) await check(bytes.slice(0, length), `cut at ${length}`);
+    for (let at = 8; at < bytes.length; at++) {
+      for (const value of [0x00, 0x01, 0x05, 0x60, 0x6f, 0x70, 0x7f, 0x80, 0xff]) {
+        const mutated = bytes.slice();
+        mutated[at] = value;
+        await check(mutated, `byte ${at} set to ${value}`);
+      }
+    }
+  }
+  for (const bytes of [
+    binary([0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01]),
+    binary([0x00, 0x80]),
+    binary([0x00, 0xff, 0xff, 0xff, 0xff, 0x0f]),
+    binary(section(1, [0xff, 0xff, 0xff, 0xff, 0x0f])),
+    binary(section(4, [0xff, 0xff, 0xff, 0xff, 0x0f, 0x70, 0x01])),
+    binary(section(1, vec([[0x60, 0x00, 0x00]])), MEMORY_IMPORT, section(3, vec([[0x00]])), START_EXPORT, section(10, vec([[0x02, 0x00, 0x0b]])), [0x00]),
+  ]) {
+    assert.ok(await tuiModuleProblem(bytes));
+  }
+  assert.ok(Date.now() - started < 20_000);
+});
+
+test("only the top-level <name>.wat may be a wat or wast source", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "tty-tui-"));
+  const tui = path.join(dir, "demo");
+  const reset = async (files) => {
+    await rm(tui, { recursive: true, force: true });
+    await mkdir(tui);
+    for (const file of files) {
+      await mkdir(path.dirname(path.join(tui, file)), { recursive: true });
+      await writeFile(path.join(tui, file), "");
+    }
+  };
+  try {
+    await reset(["manifest.json", "demo.wasm", "demo.wat", "src/main.c", "src/lib/util.rs", "README.md"]);
+    assert.equal(await tuiSourceProblem(tui, "demo", "demo.wasm"), null);
+    assert.match(await tuiSourceProblem(tui, "demo", "other.wasm"), /wasm must be demo\.wasm/);
+    await reset(["manifest.json", "other.wasm", "src/main.c"]);
+    assert.equal(await tuiSourceProblem(tui, "demo", "other.wasm"), null);
+    for (const stray of ["demo.WAT", "demo.Wat", "other.wat", "demo.wast", "demo.WAST", "src/demo.wat", "src/deep/er/demo.wat", "src/x.WaSt", "demo/demo.wat", "a.wat/readme"]) {
+      await reset(["manifest.json", "demo.wasm", "demo.wat", stray]);
+      assert.match(await tuiSourceProblem(tui, "demo", "demo.wasm") ?? "", /only \.wat or \.wast source allowed is demo\.wat/, stray);
+      await reset(["manifest.json", "other.wasm", stray]);
+      assert.ok(await tuiSourceProblem(tui, "demo", "other.wasm"), stray);
+    }
+    await reset(["manifest.json", "demo.wasm", "src/main.c"]);
+    await symlink(path.join(tui, "src"), path.join(tui, "linked"));
+    assert.match(await tuiSourceProblem(tui, "demo", "demo.wasm"), /linked: symlinks are not allowed/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
   }
 });
 
@@ -216,6 +385,13 @@ test("the worker runs hello", async () => {
     { type: "out", data: "hello from wasm\r\n" },
     { type: "exit", code: 0 },
   ]);
+});
+
+test("the worker runs modules with bounded tables", async () => {
+  for (const label of ["a bounded funcref table", "tables of 65536 entries together"]) {
+    const { messages } = await runWorker(GOOD_MODULES[label]);
+    assert.deepEqual(messages, [{ type: "ready", cols: 80, rows: 24 }, { type: "exit", code: 5 }], label);
+  }
 });
 
 test("the worker refuses bad modules before any of their code runs", async () => {

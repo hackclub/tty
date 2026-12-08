@@ -1,13 +1,17 @@
 import path from "node:path";
 
+const COOKIE_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const trimSpaces = (text) => text.replace(/^[ \t]+|[ \t]+$/g, "");
+
 export function parseCookies(header = "") {
   const jar = new Map();
   const repeated = new Set();
   for (const part of String(header ?? "").split(";")) {
     const i = part.indexOf("=");
     if (i <= 0) continue;
-    const name = part.slice(0, i).trim();
-    const value = part.slice(i + 1).trim();
+    const name = trimSpaces(part.slice(0, i));
+    if (!COOKIE_NAME.test(name)) continue;
+    const value = trimSpaces(part.slice(i + 1));
     if (repeated.has(name)) continue;
     if (jar.has(name)) {
       jar.delete(name);

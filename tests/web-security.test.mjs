@@ -1,6 +1,7 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
+import { connect } from "node:net";
 import { createHash, randomBytes } from "node:crypto";
 
 delete process.env.DEV_USER;
@@ -152,6 +153,85 @@ test("production reads only the __Host- session cookie", () => {
     assert.equal(tokenFromRequest({ headers: { cookie: "tty_session=plain; __Host-tty_session=t" } }), "t");
     assert.equal(tokenFromRequest({ headers: { cookie: "__Host-tty_session=t; __Host-tty_session=u" } }), undefined);
   });
+});
+
+const LOOKALIKE_BYTES = ["\xa0", "\x0b", "\x0c", "\r", "\n", "\x00", "\x01", "\x1f", "\x7f", "\x85", " ", "　", "﻿", "\xc2\xa0"];
+const LOOKALIKE_NAMES = (name) => [
+  ...LOOKALIKE_BYTES.flatMap((extra) => [`${extra}${name}`, `${name}${extra}`, `${extra}${name}${extra}`]),
+  name.toLowerCase(),
+  name.toUpperCase(),
+  name.replace("Host", "host"),
+  name.replace("Host", "HOST"),
+  name.replace(/_/g, "%5F"),
+  name.replace(/_/g, "%5f"),
+  name.replace("-", "%2D"),
+  `%5F%5F${name.slice(2)}`,
+  encodeURIComponent(`\xa0${name}`),
+  `"${name}"`,
+  `${name},`,
+  `${name.slice(0, 6)} ${name.slice(6)}`,
+  `${name}\\`,
+  `${name}/`,
+  `x=${name}`,
+].filter((fake) => fake !== name);
+
+test("only the exact cookie name is read, and look-alike names are not duplicates", () => {
+  for (const production of [true, false]) {
+    const run = production ? inProduction : (fn) => fn();
+    run(() => {
+      const name = cookieName("session");
+      assert.equal(name, production ? "__Host-tty_session" : "tty_session");
+      for (const fake of LOOKALIKE_NAMES(name)) {
+        const context = JSON.stringify(fake);
+        assert.equal(parseCookies(`${fake}=evil`).get(name), undefined, context);
+        assert.equal(tokenFromRequest({ headers: { cookie: `${fake}=evil` } }), undefined, context);
+        assert.equal(tokenFromRequest({ headers: { cookie: `${name}=good; ${fake}=evil` } }), "good", context);
+        assert.equal(tokenFromRequest({ headers: { cookie: `${fake}=evil; ${name}=good` } }), "good", context);
+        assert.equal(readCookie({ headers: { cookie: `${fake.replace("session", "ref")}=attack01; ${cookieName("ref")}=abcd1234` } }, "ref"), "abcd1234", context);
+      }
+      for (const nameless of [`=${name}=evil`, ` =${name}=evil`, `\t=${name}=evil`, `\xa0=${name}=evil`]) {
+        assert.equal(tokenFromRequest({ headers: { cookie: nameless } }), undefined, JSON.stringify(nameless));
+        assert.equal(tokenFromRequest({ headers: { cookie: `${name}=good; ${nameless}` } }), "good", JSON.stringify(nameless));
+      }
+    });
+  }
+});
+
+test("cookie names and values are trimmed of spaces and tabs only", () => {
+  inProduction(() => {
+    assert.equal(tokenFromRequest({ headers: { cookie: "a=1;\t __Host-tty_session \t= \tgood\t ;b=2" } }), "good");
+    assert.equal(tokenFromRequest({ headers: { cookie: "__Host-tty_session=\xa0good\xa0" } }), "\xa0good\xa0");
+    assert.equal(tokenFromRequest({ headers: { cookie: "__Host-tty_session=good%20" } }), "good ");
+    assert.equal(tokenFromRequest({ headers: { cookie: "__Host-tty_session=a; \t__Host-tty_session=b" } }), undefined);
+  });
+  const jar = parseCookies("ok=1; \xa0ok=2; bad name=3; =4; !#$%&'*+-.^_`|~=5");
+  assert.deepEqual([...jar], [["ok", "1"], ["!#$%&'*+-.^_`|~", "5"]]);
+});
+
+test("raw header bytes from the network can't forge the session cookie name", async () => {
+  const echo = createServer((req, res) => res.end(JSON.stringify({ session: tokenFromRequest(req) ?? null, ref: readCookie(req, "ref") ?? null })));
+  await new Promise((resolve) => echo.listen(0, "127.0.0.1", resolve));
+  const send = (cookie) =>
+    new Promise((resolve, reject) => {
+      const socket = connect(echo.address().port, "127.0.0.1", () => {
+        socket.end(Buffer.concat([Buffer.from("GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nCookie: "), cookie, Buffer.from("\r\n\r\n")]));
+      });
+      let out = "";
+      socket.on("data", (chunk) => (out += chunk.toString("latin1")));
+      socket.on("end", () => resolve(out.slice(out.indexOf("\r\n\r\n") + 4)));
+      socket.on("error", reject);
+    });
+  try {
+    for (const prefix of [[0xa0], [0xc2, 0xa0], [0xe2, 0x80, 0x80], [0x85], [0x09, 0xa0]]) {
+      const tossed = Buffer.concat([Buffer.from(prefix), Buffer.from("tty_session=evil")]);
+      assert.deepEqual(JSON.parse(await send(tossed)), { session: null, ref: null }, String(prefix));
+      const both = Buffer.concat([Buffer.from("tty_session=good; tty_ref=abcd1234; "), Buffer.from(prefix), Buffer.from("tty_session=evil; "), Buffer.from(prefix), Buffer.from("tty_ref=attack01")]);
+      assert.deepEqual(JSON.parse(await send(both)), { session: "good", ref: "abcd1234" }, String(prefix));
+    }
+    assert.deepEqual(JSON.parse(await send(Buffer.from("\ttty_session=good"))), { session: "good", ref: null });
+  } finally {
+    await new Promise((resolve) => echo.close(resolve));
+  }
 });
 
 test("authorize errors render a page and never redirect to the client", async () => {
