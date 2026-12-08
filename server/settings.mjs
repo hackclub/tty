@@ -1,5 +1,6 @@
 import { rsvpStore } from "./rsvp-store.mjs";
 import { appStore, StoreError } from "./app-store.mjs";
+import { requireOwner } from "./owner.mjs";
 
 const CACHE_MS = 10_000;
 export const MAX_REFERRAL_REWARD = 100;
@@ -32,7 +33,8 @@ function validAmount(amount, label) {
   return n;
 }
 
-export async function setReferralRewards({ active, passive }) {
+export async function setReferralRewards(actor, { active, passive } = {}) {
+  requireOwner(actor, "set the referral rewards");
   if (active === undefined && passive === undefined) throw new StoreError(400, "give an active or a passive referral reward");
   const next = {};
   if (active !== undefined) next.active = validAmount(active, "active");

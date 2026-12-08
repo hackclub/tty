@@ -165,6 +165,8 @@ export type UnifiedPush = {
   status: "pending" | "sending" | "sent" | "dry_run" | "failed" | "cancelled"
   attempts: number
   lastError: string
+  identityBlocked?: boolean
+  needsAgeJustification?: boolean
   airtableRecordId: string | null
   nextAttemptAt: string | null
   sentAt: string | null

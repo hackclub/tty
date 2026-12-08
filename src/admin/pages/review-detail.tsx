@@ -1343,7 +1343,14 @@ export function ReviewDetailPage({ id }: { id: string }) {
                       <TextField id="deflation" label={`Deflation reason (${round(claimed)}h to ${round(approved)}h)`} value={form.deflationReason} onChange={set("deflationReason")} required rows={2} />
                     ) : null}
                     {openDuplicate ? <TextField id="duplicate" label="Duplicate or update justification" value={form.duplicateJustification} onChange={set("duplicateJustification")} required rows={3} /> : null}
-                    <TextField id="age" label="Age justification" value={form.ageJustification} onChange={set("ageJustification")} rows={2} hint="Needed if the maker is 19 now, e.g. turned 19 between submission and review. Age isn't connected yet." />
+                    <TextField
+                      id="age"
+                      label="Age justification"
+                      value={form.ageJustification}
+                      onChange={set("ageJustification")}
+                      rows={2}
+                      hint={unifiedPush?.needsAgeJustification ? "Needed: the last Unified push was held until the final review has an age justification, e.g. the maker turned 19 between submission and review." : "Needed if the maker is 19 now, e.g. turned 19 between submission and review. Age isn't connected yet."}
+                    />
                     <TextField id="additional" label="Additional justification" value={form.additionalJustification} onChange={set("additionalJustification")} rows={2} />
                   </div>
                 ) : null}

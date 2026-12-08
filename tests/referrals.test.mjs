@@ -8,7 +8,7 @@ process.env.SLACK_SYNC = "off";
 delete process.env.NODE_ENV;
 
 const { appStore } = await import("../server/app-store.mjs");
-const { adminStore, grantReferralReward } = await import("../server/admin-store.mjs");
+const { ACTIVE_REFERRAL_REASON, adminStore, grantReferralReward } = await import("../server/admin-store.mjs");
 const { getReferralRewards, setReferralRewards } = await import("../server/settings.mjs");
 const { PASSIVE_REASON, grantPassiveReferralReward } = await import("../server/referral-rewards.mjs");
 const { referralPassiveMessage } = await import("../server/maker-dm.mjs");
@@ -27,6 +27,9 @@ const OTHER_REFERRED = "UFAKETRF007";
 const INELIGIBLE = "UFAKETRF008";
 const ADMIN = { slackId: "UFAKETRFADM", name: "Test Admin" };
 const NOT_OWNER = { slackId: "UFAKETRFNOP", name: "Nobody" };
+const OWNER = { slackId: "UFAKETRFOWN", name: "Test Owner" };
+const REVIEWED_BY_REFERRER = "UFAKETRF009";
+const SEEDED_IN_PRODUCTION = "UFAKETRF010";
 
 let db;
 let original;
@@ -55,27 +58,30 @@ before(async () => {
   await rsvpStore.db();
   original = await getReferralRewards();
   await cleanup();
+  process.env.ADMIN_SLACK_IDS = [process.env.ADMIN_SLACK_IDS, OWNER.slackId].filter(Boolean).join(",");
   for (const id of [REFERRER, VERIFIED, UNVERIFIED, ACTIVE, BANNED_REFERRED, BANNED_REFERRER, OTHER_REFERRED, INELIGIBLE]) {
     await db.query("INSERT INTO rsvps (slack_id, name, sub, name_source, name_rule) VALUES ($1, $2, $3, 'slack', $4) ON CONFLICT DO NOTHING", [id, `Test ${id.slice(-3)}`, id, NAME_RULE]);
   }
-  await setReferralRewards({ passive: 2, active: 10 });
+  await setReferralRewards(OWNER, { passive: 2, active: 10 });
 });
 
 after(async () => {
-  await setReferralRewards({ passive: original.passive, active: original.active });
+  await setReferralRewards(OWNER, { passive: original.passive, active: original.active });
   await cleanup();
 });
 
 test("settings validate amounts and need an owner", async () => {
   assert.throws(() => requireOwner(NOT_OWNER, "set the referral rewards"), /only owners/);
-  await assert.rejects(setReferralRewards({ passive: -1 }), /0 to 100/);
-  await assert.rejects(setReferralRewards({ active: 1.234 }), /2 decimals/);
-  await assert.rejects(setReferralRewards({ active: 101 }), /0 to 100/);
-  await assert.rejects(setReferralRewards({ active: "abc" }), /0 to 100/);
-  await assert.rejects(setReferralRewards({}), /active or a passive/);
+  await assert.rejects(setReferralRewards(NOT_OWNER, { passive: 1 }), /only owners/);
+  await assert.rejects(setReferralRewards(undefined, { active: 1 }), /only owners/);
+  await assert.rejects(setReferralRewards(OWNER, { passive: -1 }), /0 to 100/);
+  await assert.rejects(setReferralRewards(OWNER, { active: 1.234 }), /2 decimals/);
+  await assert.rejects(setReferralRewards(OWNER, { active: 101 }), /0 to 100/);
+  await assert.rejects(setReferralRewards(OWNER, { active: "abc" }), /0 to 100/);
+  await assert.rejects(setReferralRewards(OWNER, {}), /active or a passive/);
   assert.deepEqual(await getReferralRewards(), { passive: 2, active: 10 });
-  assert.deepEqual(await setReferralRewards({ passive: 3.5 }), { passive: 3.5, active: 10 });
-  await setReferralRewards({ passive: 2 });
+  assert.deepEqual(await setReferralRewards(OWNER, { passive: 3.5 }), { passive: 3.5, active: 10 });
+  await setReferralRewards(OWNER, { passive: 2 });
 });
 
 test("the old single reward becomes the active reward", async () => {
@@ -89,7 +95,7 @@ test("the old single reward becomes the active reward", async () => {
   } finally {
     await pool.query("DELETE FROM app_settings WHERE key IN ('referral_reward', 'referral_reward_active', 'referral_reward_passive')");
     for (const row of saved.rows) await pool.query("INSERT INTO app_settings (key, value) VALUES ($1, $2)", [row.key, row.value]);
-    await setReferralRewards({ passive: 2, active: 10 });
+    await setReferralRewards(OWNER, { passive: 2, active: 10 });
   }
 });
 
@@ -163,11 +169,11 @@ test("passive reward is not paid for self referrals or banned people", async () 
 });
 
 test("passive reward stays off at 0", async () => {
-  await setReferralRewards({ passive: 0 });
+  await setReferralRewards(OWNER, { passive: 0 });
   await refer(ACTIVE, REFERRER);
   await identify(ACTIVE, "verified");
   assert.equal(await grantPassiveReferralReward(db, ACTIVE, ADMIN), null);
-  await setReferralRewards({ passive: 2 });
+  await setReferralRewards(OWNER, { passive: 2 });
 });
 
 test("active reward is paid at 2 approved hours with its own amount, next to the passive one", async () => {
@@ -193,4 +199,31 @@ test("the refer counts split active from passive and total the earnings", async 
   assert.equal(account.referrals, account.activeReferrals + account.passiveReferrals);
   assert.equal(account.activeReferrals, 1);
   assert.equal(await appStore.referralEarned(REFERRER), 2 + 2 + 10 + 2);
+});
+
+test("active reward is not paid when the approving reviewer is the referrer, and its reason names nobody", async () => {
+  await refer(REVIEWED_BY_REFERRER, REFERRER);
+  await approve(REVIEWED_BY_REFERRER, 2);
+  const asReferrer = await adminStore.transaction((client) => grantReferralReward(client, REVIEWED_BY_REFERRER, { slackId: REFERRER, name: "Test Referrer" }));
+  assert.equal(asReferrer, null);
+  assert.equal((await adjustments(REFERRER)).filter((r) => r.ref === REVIEWED_BY_REFERRER).length, 0);
+  const skipped = await db.query("SELECT details FROM admin_log WHERE action = 'referral.reward_skipped' AND actor_slack_id = $1", [REFERRER]);
+  assert.equal(skipped.rows[0].details.referred, REVIEWED_BY_REFERRER);
+  const reward = await activeGrant(REVIEWED_BY_REFERRER);
+  assert.equal(reward.slackId, REFERRER);
+  const stored = await db.query("SELECT reason FROM shell_adjustments WHERE slack_id = $1 AND ref = $2", [REFERRER, REVIEWED_BY_REFERRER]);
+  assert.equal(stored.rows[0].reason, ACTIVE_REFERRAL_REASON);
+  assert.equal(ACTIVE_REFERRAL_REASON, "referral reward: someone you referred got a project approved");
+});
+
+test("active reward is never paid for seeded users in production", async () => {
+  await refer(SEEDED_IN_PRODUCTION, REFERRER);
+  await approve(SEEDED_IN_PRODUCTION, 3);
+  process.env.NODE_ENV = "production";
+  try {
+    assert.equal(await activeGrant(SEEDED_IN_PRODUCTION), null);
+  } finally {
+    delete process.env.NODE_ENV;
+  }
+  assert.equal((await adjustments(REFERRER)).filter((r) => r.ref === SEEDED_IN_PRODUCTION).length, 0);
 });

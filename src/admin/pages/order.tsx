@@ -95,7 +95,7 @@ export function OrderPage({ id }: { id: string }) {
               <p className="text-sm whitespace-pre-line text-pretty">{order.statusNote}</p>
             </Section>
           ) : null}
-          <FulfilmentNote order={order} onSaved={(next) => setOrder(next)} />
+          {order.status === "fulfilled" ? <FulfilmentNote order={order} onSaved={(next) => setOrder(next)} /> : null}
           <Section title="Buyer">
             <div className="mb-3">
               <UserLink user={data.user} showId />

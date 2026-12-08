@@ -2,7 +2,6 @@ import { z } from "zod";
 import { adminStore } from "../../admin-store.mjs";
 import { note } from "../../admin-api.mjs";
 import * as prizes from "../../admin-prizes.mjs";
-import { requireOwner } from "../../owner.mjs";
 import { MAX_REFERRAL_REWARD, getReferralRewards, setReferralRewards } from "../../settings.mjs";
 import { REGIONS } from "../../../src/lib/regions.mjs";
 import { idSchema, orderOutput, pick, readTool, slackIdSchema, writeTool } from "../define.mjs";
@@ -192,7 +191,7 @@ export function extraTools() {
     writeTool({
       name: "set_order_fulfilment_note",
       title: "Set an order's fulfilment note",
-      description: "Sets or clears (empty note) the internal fulfilment note on an order, such as a tracking number. The note is stored encrypted and never returned by the MCP; only whether one exists.",
+      description: "Sets or clears (empty note) the fulfilment note on a fulfilled order, such as a tracking number. A note can only be set once the order is fulfilled, so fulfil it with decide_order first; clearing works on any order. Refuses your own order. The note is stored encrypted and never returned by the MCP; only whether one exists.",
       minRole: "admin",
       input: { id: idSchema.describe("order id"), note: z.string().max(4000) },
       target: (a) => `order:${a.id}`,
@@ -214,14 +213,13 @@ export function extraTools() {
     writeTool({
       name: "set_referral_reward",
       title: "Set the referral rewards",
-      description: `Sets the shells paid to a referrer: passive when a referred person signs up through the link with a verified Hack Club identity, active when they reach the approved hours (each 0 to ${MAX_REFERRAL_REWARD}, at most 2 decimals; 0 turns that reward off). Give active, passive or both; the other stays as it is. Applies to future grants.`,
+      description: `Sets the shells paid to a referrer: passive when a referred person signs up through the link with a verified Hack Club identity, active when they reach the approved hours (each 0 to ${MAX_REFERRAL_REWARD}, at most 2 decimals; 0 turns that reward off). Give active, passive or both; the other stays as it is. Applies to future grants. Owners only.`,
       minRole: "admin",
       input: { active: z.number().optional(), passive: z.number().optional() },
       target: () => "shop:referral_reward",
       run: async (actor, a) => {
-        requireOwner(actor, "set the referral rewards");
         const before = await getReferralRewards();
-        const after = await setReferralRewards({ active: a.active, passive: a.passive });
+        const after = await setReferralRewards(actor, { active: a.active, passive: a.passive });
         await adminStore.log(actor, "shop.referral_reward", "shop:referral_reward", null, { before, after });
         return { ...after, max: MAX_REFERRAL_REWARD };
       },

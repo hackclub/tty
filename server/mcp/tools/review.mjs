@@ -14,7 +14,7 @@ const decisionFields = {
 };
 
 const t2Fields = {
-  trackedHours: z.number().min(0).max(1000).optional().describe("hours Hackatime tracked (approval only)"),
+  trackedHours: z.number().min(0).max(1000).optional().describe("hours Hackatime tracked (approval only); refused when it is more than Hackatime shows for the project, or for an update more than it shows since the last approval"),
   approvedHours: z.number().min(0).max(1000).optional().describe("hours approved, never more than trackedHours (approval only)"),
   challengeHours: z.number().min(0).max(1000).optional().describe("hours tracked inside the challenge window, for projects entered in a running challenge (approval only; no challenge bonus without it)"),
   hackatimeRanges: longText("Hackatime time ranges you verified (approval only)"),
@@ -55,11 +55,11 @@ export const reviewTools = [
     name: "get_review",
     makerText: true,
     title: "Get a project for review",
-    description: "The full review view of one project: details (including the pinned commit the maker shipped, its link, the claimed-hours fast pass and any challenge), review history, flags, related projects, maker balance, queue position and unified push status. No personal identity data. Read only.",
+    description: "The full review view of one project: details (including the pinned commit the maker shipped, its link, the claimed-hours fast pass and any challenge), review history, flags, related projects, maker balance, queue position and unified push status. No personal identity data: for reviewers who are not admins, a push blocked by the maker's identity checks shows only that, plus needsAgeJustification when the final review needs an age justification. Projects that were never shipped are admin only. Read only.",
     minRole: "reviewer",
     input: { id: idSchema.describe("project id") },
     target: (a) => `project:${a.id}`,
-    run: (actor, a) => adminStore.reviewDetail(actor.slackId, a.id),
+    run: (actor, a) => adminStore.reviewDetail(actor.slackId, a.id, { role: actor.role }),
   }),
   readTool({
     name: "get_review_evidence",
@@ -69,7 +69,7 @@ export const reviewTools = [
     minRole: "reviewer",
     input: { id: idSchema.describe("project id") },
     target: (a) => `project:${a.id}`,
-    run: (_actor, a) => evidence(a.id, false),
+    run: (actor, a) => evidence(a.id, false, actor.role),
   }),
   writeTool({
     name: "refresh_review_evidence",
@@ -79,7 +79,7 @@ export const reviewTools = [
     minRole: "reviewer",
     input: { id: idSchema.describe("project id") },
     target: (a) => `project:${a.id}`,
-    run: (_actor, a) => evidence(a.id, true),
+    run: (actor, a) => evidence(a.id, true, actor.role),
   }),
   writeTool({
     name: "claim_review",

@@ -17,7 +17,8 @@ ALTER TABLE projects
   ADD COLUMN IF NOT EXISTS reviewed_at timestamptz,
   ADD COLUMN IF NOT EXISTS reviewer_slack_id text,
   ADD COLUMN IF NOT EXISTS review_claimed_by text,
-  ADD COLUMN IF NOT EXISTS review_claimed_at timestamptz;
+  ADD COLUMN IF NOT EXISTS review_claimed_at timestamptz,
+  ADD COLUMN IF NOT EXISTS approved_snapshot jsonb;
 CREATE INDEX IF NOT EXISTS projects_queue ON projects (status, review_stage, submitted_at);
 CREATE OR REPLACE FUNCTION projects_on_ship() RETURNS trigger LANGUAGE plpgsql AS $fn$
 BEGIN

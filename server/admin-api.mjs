@@ -102,8 +102,8 @@ function search(url) {
   return sanitize(url.searchParams.get("q") ?? "").trim().slice(0, 100);
 }
 
-export async function evidence(id, refresh) {
-  const project = await adminStore.projectForEvidence(id);
+export async function evidence(id, refresh, role = null) {
+  const project = await adminStore.projectForEvidence(id, { unshipped: role === "admin" });
   const found = await evidenceFor(project, { refresh });
   return { evidence: found, flags: evidenceFlags(project, found, { eventStart: hackatimeStartDate() }) };
 }
@@ -267,7 +267,7 @@ function adminGate(handler, limiter, minRole = "admin") {
     }
     if (!role) return json(res, 404, { error: "not found" });
     if (!(limiter ?? (req.method === "GET" ? readLimit : writeLimit))(user.slackId)) return json(res, 429, { error: "too many requests, slow down" }, { "retry-after": "60" });
-    return handler(req, res, url, user);
+    return handler(req, res, url, user, role);
   };
 }
 
@@ -275,10 +275,10 @@ const unifiedRoutes = Object.fromEntries(
   Object.entries(unifiedAdminRoutes({ requireAdmin: async (req) => { const user = getSession(req); return user && !staffSessionProblem(user) && (await gateRole(user, "admin")) ? user : null; } })).map(([path, handler]) => [path, adminGate(handler)]),
 );
 
-const screenshot = adminGate(async (req, res, url) => {
+const screenshot = adminGate(async (req, res, url, _user, role) => {
   if (req.method !== "GET") return json(res, 405, { error: "method not allowed" });
   try {
-    const project = await adminStore.projectForEvidence(idParam(url));
+    const project = await adminStore.projectForEvidence(idParam(url), { unshipped: role === "admin" });
     if (!project.screenshotUrl) return json(res, 404, { error: "no screenshot" });
     const image = await fetchImage(project.screenshotUrl);
     if (image.error) return json(res, 422, { error: image.error });
@@ -410,13 +410,13 @@ export const adminRoutes = {
     },
   }),
   "/api/admin/review": reviewerEndpoint({
-    GET: (admin, _req, url) => adminStore.reviewDetail(admin.slackId, idParam(url)),
+    GET: (admin, _req, url) => adminStore.reviewDetail(admin.slackId, idParam(url), { role: admin.role }),
   }),
   "/api/admin/review/evidence": reviewerEndpoint({
-    GET: (_admin, _req, url) => evidence(idParam(url), false),
+    GET: (admin, _req, url) => evidence(idParam(url), false, admin.role),
     POST: (admin, _req, url) => {
       if (!evidenceLimit(admin.slackId)) throw new StoreError(429, "too many refreshes, wait a minute");
-      return evidence(idParam(url), true);
+      return evidence(idParam(url), true, admin.role);
     },
   }),
   "/api/admin/review/claim": reviewerEndpoint({
@@ -483,10 +483,9 @@ export const adminRoutes = {
   "/api/admin/referral-reward": adminEndpoint({
     GET: async () => ({ ...(await getReferralRewards()), max: MAX_REFERRAL_REWARD }),
     POST: async (admin, req) => {
-      requireOwner(admin, "set the referral rewards");
       const body = await readJson(req);
       const before = await getReferralRewards();
-      const after = await setReferralRewards({ active: body.active, passive: body.passive });
+      const after = await setReferralRewards(admin, { active: body.active, passive: body.passive });
       await adminStore.log(admin, "shop.referral_reward", "shop:referral_reward", null, { before, after });
       return { ...after, max: MAX_REFERRAL_REWARD };
     },
