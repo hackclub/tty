@@ -41,7 +41,7 @@ const RULES = `<h1>Rules</h1>
 <p class="lede">tty is a Hack Club YSWS (You Ship, We Ship). Build a terminal app, ship it, and get prizes for the hours a reviewer approves. These are the rules, kept short.</p>
 
 <h2>Who can take part</h2>
-<p>Teens 18 and under, as in the YSWS guidelines. You need a Hack Club account with a linked Slack ID, and a verified identity on Hack Club Auth to ship. Reviewers check your age against the birthday on your account.</p>
+<p>Teens 18 and under, as in the YSWS guidelines. You need a Hack Club account with a linked Slack ID, and a verified identity on Hack Club Auth to ship. tty checks your age against the birthday on your Hack Club account.</p>
 
 <h2>What to build</h2>
 <p>A terminal app: a TUI or a CLI that you wrote. It has to be your own work. Not allowed: school assignments, tutorial copies, paid Hack Club work, hours also counted for another event, and block coding.</p>
@@ -76,10 +76,10 @@ const RULES = `<h1>Rules</h1>
 <p>From time to time tty runs a challenge, a limited-time event such as a launch week. Pick a running challenge on the project form and ship before it ends. When the project is approved, the hours you tracked during the challenge earn more shells each, as set by the challenge, even if the review happens after it ends. Approved hours always stay the real hours.</p>
 
 <h2>Shells and the shop</h2>
-<p>Every approved hour earns 5 shells. The rate in force when you ship a project is locked in for that project. When you ship an update, the rate in force at that moment applies to the new hours. Prizes are priced in shells. Prizes are priced for your region, taken from the country on your Hack Club account, and some are not available everywhere. Physical prizes can only be ordered once your region is known and your account details are complete. Orders take shells right away and stay pending until Hack Club sends them out. You can cancel a pending order to get the shells back. Prizes are not exchangeable for cash. If a reviewer later reverts an approval, those shells are taken back.</p>
+<p>Every approved hour earns 5 shells. The rate in force when you ship a project is locked in for that project. When you ship an update, the rate in force at that moment applies to the new hours. Prizes are priced in shells. Prizes are priced for your region, taken from the country on your Hack Club account, and some are not available everywhere. Physical prizes can only be ordered once your region is known and your account details are complete. Orders take shells right away and stay pending until Hack Club sends them out. You can cancel a pending order to get the shells back, unless it is already being fulfilled. Prizes are not exchangeable for cash. If a reviewer later reverts an approval, those shells are taken back.</p>
 
 <h2>Referrals</h2>
-<p>Share your referral link. Someone who signs in to tty for the first time through it is a <strong>passive</strong> referral, and becomes <strong>active</strong> once they have 2 hours of approved projects. Referring yourself or an account you control does not count.</p>
+<p>Share your referral link. Someone who signs in to tty for the first time through it is a <strong>passive</strong> referral, and becomes <strong>active</strong> once they have 2 hours of approved projects. Referring yourself or an account you control does not count. When referral rewards are on, a passive referral earns its reward only once that person has a verified Hack Club identity.</p>
 
 <h2>Fraud and bans</h2>
 <p>Fake Hackatime data, plagiarism, manufactured commit history, duplicate accounts and anything else meant to fool a review are fraud. Fraudulent projects are rejected, and the account can lose its shells and orders and be banned from tty. Hack Club may also pass it on to its own review team. If you think a decision is wrong, ask in #tty on the Hack Club Slack.</p>
@@ -90,7 +90,7 @@ const PRIVACY = `<h1>Privacy</h1>
 <p class="lede">What tty collects about you, why, and who can see it.</p>
 
 <h2>What we collect</h2>
-<p>When you log in, Hack Club Auth sends tty your <strong>name, email, phone number, home address, birthday and verification status</strong>, along with your Slack ID. tty also stores what you add yourself: your projects (name, description, links, screenshot, AI declaration), your orders, your referrals and the Hackatime projects you pick. Staff actions on your account (a review decision, an order update, a shell adjustment, a ban) are written to an audit log with your Slack ID. The chat is not stored by tty, except that it can be mirrored to #tty on Slack when that is switched on. Approved projects are shown in a public gallery with the project name, description, links, screenshot and your display name unless you opt out on the project form.</p>
+<p>When you log in, Hack Club Auth sends tty your <strong>name, legal first and last name (if you have set one), email, phone number, home address, birthday, verification status and YSWS eligibility</strong>, along with your Slack ID. tty also stores what you add yourself: your projects (name, description, links, screenshot, AI declaration), your orders, your referrals and the Hackatime projects you pick. Staff actions on your account (a review decision, an order update, a shell adjustment, a ban) are written to an audit log with your Slack ID. The chat is not stored by tty, except that it can be mirrored to #tty on Slack when that is switched on. Approved projects are shown in a public gallery with the project name, description, links, screenshot and your Slack display name. You can hide a project from the gallery, or show it again, at any time from its card on your projects page, and tty stops showing it straight away.</p>
 
 <h2>Why</h2>
 <ul>
@@ -100,22 +100,22 @@ const PRIVACY = `<h1>Privacy</h1>
 </ul>
 
 <h2>Where it is stored</h2>
-<p>In tty's Postgres database. Your Hack Club Auth details and your Hackatime token are encrypted before they are stored, with keys that are kept outside the database. The session cookie is signed and httpOnly, and tty sets a few short-lived cookies only for logging in, connecting Hackatime and following a referral link. Hack Club Auth details are refreshed when you log in, and tty asks you to log in again if they are more than 30 days old.</p>
+<p>In tty's Postgres database. Your Hack Club Auth details and your Hackatime token are encrypted before they are stored, with keys that are kept outside the database. The session cookie is signed and httpOnly, and tty sets a few other cookies only for logging in, connecting Hackatime (both last 10 minutes) and following a referral link (30 days). Hack Club Auth details are refreshed when you log in, and tty asks you to log in again if they are more than 30 days old.</p>
 
 <h2>Who can see it</h2>
-<p>Only tty admins and the reviewers who handle your projects, and only what they need for review and shipping. Other users never see your personal details. The chat shows your Slack display name and a random id, never your Slack ID.</p>
+<p>Only tty admins and the reviewers who handle your projects, and only what they need for review and shipping. Inside tty, your legal name, phone number and address are shown only to admins, to ship your prizes. Other users never see your personal details. They do see your Slack display name (or "Hack Clubber" if you have none): the chat shows it with a random id, never your Slack ID, and the gallery shows it next to your approved projects. If you signed up through someone's referral link, that person sees your display name, when you joined and whether you became an active referral, and when a referral reward depends on Hack Club verification they can tell that you verified.</p>
 
 <h2>Hackatime</h2>
 <p>When you connect Hackatime, tty stores an encrypted token that lets it read your Hackatime projects and the hours on them for review. Ask for deletion below and the token is removed with the rest of your data.</p>
 
 <h2>Slack</h2>
-<p>tty invites you to #tty when you log in, and a bot sends you a direct message when a reviewer decides on one of your projects or an order changes status. Approved projects can be announced in #tty with a mention of you, the project name, a short description and its links. Slack and Airtable process this data for tty. To show your Slack display name and profile picture, tty looks up your Slack ID on <a href="https://cachet.dunkirk.sh">Cachet</a>, a public Slack profile service, and tty reads the public repo details (licence, README, latest commit) from GitHub, GitLab or Codeberg when you ship.</p>
+<p>tty invites you to #tty when you log in, and a bot sends you a direct message when a reviewer decides on one of your projects, an order changes status or you earn a referral reward. Approved projects can be announced in #tty with a mention of you, the project name, a short description and its links. Slack and Airtable process this data for tty. To show your Slack display name and profile picture, tty looks up your Slack ID on <a href="https://cachet.dunkirk.sh">Cachet</a>, a public Slack profile service, and tty reads the public repo details (licence, README, latest commit) from GitHub, GitLab or Codeberg when you ship.</p>
 
 <h2>Analytics</h2>
 <p>tty counts visits with its own small first-party counter, with no cookies and no third-party trackers. It records the page, the site you came from, whether you are on a phone or a computer, the country when the host provides one, whether you are logged in, and the names of a few actions such as starting a login or running a terminal command (the command name only, never what you typed after it). To count unique visitors it keeps a one-way hash of your IP address and browser that changes every day, so it cannot follow you from one day to the next. Your IP address and browser details are never stored. Raw rows are deleted after 30 days and only daily totals remain, which are kept for 2 years. If your browser sends Do Not Track or Global Privacy Control, nothing is sent.</p>
 
 <h2>How long we keep it</h2>
-<p>Your projects, orders, reviews and the audit log are kept for as long as the program runs, so we can ship your orders and answer questions about reviews. Your Hack Club Auth details are replaced each time you log in. The chat is never stored by tty. Analytics are kept as described above. Records that went to the Unified YSWS database or to Slack are kept by Hack Club and Slack under their own policies.</p>
+<p>Your projects, orders, reviews and the audit log are kept for as long as the program runs, so we can ship your orders and answer questions about reviews. Your Hack Club Auth details are updated each time you log in. The chat is never stored by tty. Analytics are kept as described above. Records that went to the Unified YSWS database or to Slack are kept by Hack Club and Slack under their own policies.</p>
 
 <h2>Deleting your data</h2>
 <p>There is no delete button yet. Ask in #tty on the Hack Club Slack or message the person who runs tty, and an admin will remove your account data from tty's database by hand. We cannot remove records that Hack Club already holds in the Unified YSWS database, but you can ask Hack Club about those too.</p>

@@ -8,7 +8,7 @@ Include what you found, the steps to reproduce it, and the impact. Please give u
 
 ## Scope
 
-- this repository (github.com/cloudglides/tty)
+- this repository: github.com/hackclub/tty, which production deploys from, and github.com/cloudglides/tty
 - https://tty.hackclub.com and https://tty.dino.icu
 
 Hack Club's security program rules apply to all testing: https://security.hackclub.com/. Test only against your own account, do not access other people's data, and do not run denial-of-service or social-engineering attacks.
