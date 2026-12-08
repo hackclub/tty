@@ -35,6 +35,8 @@ export const MOVED_PAGES = new Map([
 
 const MAX_BODY = 16 * 1024;
 const DEMO_REQUIRED = "add a playable link before shipping it: a release page, install instructions or a web demo all count";
+const HACKATIME_REQUIRED = "pick the Hackatime project you tracked this in before shipping it";
+const UPDATE_HACKATIME_REQUIRED = "this project lists no Hackatime project, so new hours can't be counted. ask in #tty to get one added";
 export const MIN_UPDATE_HOURS = 2;
 const UNSENT_PUSH = new Set(["pending", "sending", "failed"]);
 const writeLimit = createRateLimiter({ limit: 60, windowMs: 60_000 });
@@ -332,7 +334,7 @@ export const appRoutes = {
         adminStore.queueStatus(user.slackId).catch(() => ({ projects: {}, queue: null })),
         activeChallenges().catch(() => []),
       ]);
-      return { projects: projects.map((p) => ({ ...p, queue: status.projects[p.id] ?? null })), queue: status.queue, challenges };
+      return { projects: projects.map((p) => ({ ...p, queue: status.projects[p.id] ?? null })), queue: status.queue, challenges, hackatimeRequired: hackatimeConfigured() };
     },
     POST: async (user, req) => {
       const fields = projectFields(await readJson(req));
@@ -364,6 +366,7 @@ export const appRoutes = {
       if (!project) throw new StoreError(404, "that project doesn't exist");
       if (project.status !== "approved" || project.isUpdate) throw new StoreError(409, "only an approved project can get an update");
       if (hackatimeConfigured() && !(await hackatimeConnected(user.slackId))) throw new StoreError(409, "connect your Hackatime account before shipping");
+      if (hackatimeConfigured() && !project.hackatimeProjects.length) throw new StoreError(409, UPDATE_HACKATIME_REQUIRED);
       await assertOwnHackatimeProjects(user.slackId, project.hackatimeProjects, { shipping: true });
       const identityMissing = user.dev ? null : await identityProblem(user.slackId, { requireVerified: true });
       if (identityMissing) throw new StoreError(409, identityMissing);
@@ -397,6 +400,7 @@ export const appRoutes = {
       if (hackatimeConfigured() && !(await hackatimeConnected(user.slackId))) throw new StoreError(409, "connect your Hackatime account before shipping");
       const project = (await appStore.listProjects(user.slackId)).find((p) => p.id === id);
       if (!project) throw new StoreError(404, "that project doesn't exist");
+      if (hackatimeConfigured() && !project.hackatimeProjects.length) throw new StoreError(409, HACKATIME_REQUIRED);
       await assertOwnHackatimeProjects(user.slackId, project.hackatimeProjects, { shipping: true });
       if (!project.screenshotUrl) throw new StoreError(409, "add a screenshot of the app before shipping it");
       if (!project.demoUrl) throw new StoreError(409, DEMO_REQUIRED);
@@ -410,7 +414,7 @@ export const appRoutes = {
         status,
         {
           ...checks,
-          claimedHours: await claimedHoursFor(user, project),
+          claimedHours: await claimedHoursFor(user, project, { since: project.isUpdate ? project.trackedBaselineHours : 0 }),
           challengeMultiplier: challenge?.multiplier ?? null,
           shellRate: await currentRate(),
         },

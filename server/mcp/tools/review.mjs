@@ -14,7 +14,7 @@ const decisionFields = {
 };
 
 const t2Fields = {
-  trackedHours: z.number().min(0).max(1000).optional().describe("hours Hackatime tracked (approval only); refused when it is more than Hackatime shows for the project, or for an update more than it shows since the last approval"),
+  trackedHours: z.number().min(0).max(1000).optional().describe("hours Hackatime tracked (approval only); refused when it is more than Hackatime shows for the project, or for an update more than it shows since the last approval. When Hackatime can't answer, only owners can approve more than the hours it showed when the project shipped, and only owners can approve when that number is unknown"),
   approvedHours: z.number().min(0).max(1000).optional().describe("hours approved, never more than trackedHours (approval only)"),
   challengeHours: z.number().min(0).max(1000).optional().describe("hours tracked inside the challenge window, for projects entered in a running challenge (approval only; no challenge bonus without it)"),
   hackatimeRanges: longText("Hackatime time ranges you verified (approval only)"),

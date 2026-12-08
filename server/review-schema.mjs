@@ -1,3 +1,7 @@
+export const REVIEWED_FIELDS = ["name", "description", "code_url", "demo_url", "screenshot_url", "hackatime_projects", "used_ai", "ai_usage", "challenge_slug"];
+
+export const approvedSnapshot = (table = "", reviewedAt = `${table}reviewed_at`) => `jsonb_build_object(${REVIEWED_FIELDS.map((field) => `'${field}', ${table}${field}`).join(", ")}, 'reviewed_at', ${reviewedAt})`;
+
 export const REVIEW_SCHEMA = `
 DO $$
 BEGIN
@@ -72,4 +76,13 @@ ALTER TABLE project_reviews
   ADD COLUMN IF NOT EXISTS update_note text NOT NULL DEFAULT '';
 UPDATE projects SET tracked_baseline = tracked_hours WHERE tracked_baseline = 0 AND status = 'approved' AND tracked_hours > 0;
 CREATE INDEX IF NOT EXISTS project_reviews_project ON project_reviews (project_id, created_at DESC);
+WITH last_approval AS (
+  SELECT p.id, (SELECT max(a.created_at) FROM project_reviews a WHERE a.project_id = p.id AND a.stage = 't2' AND a.decision = 'approved') AS at
+  FROM projects p WHERE p.is_update AND p.status = 'submitted' AND p.approved_snapshot IS NULL
+)
+UPDATE projects p SET approved_snapshot = ${approvedSnapshot("p.", "coalesce(l.at, p.reviewed_at)")}
+  FROM last_approval l
+  WHERE p.id = l.id AND NOT EXISTS (
+    SELECT 1 FROM project_reviews r WHERE r.project_id = p.id AND r.decision = 'changes' AND r.created_at > coalesce(l.at, '-infinity'::timestamptz)
+  );
 `;

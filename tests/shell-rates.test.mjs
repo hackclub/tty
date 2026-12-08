@@ -108,11 +108,11 @@ test("a project in the launch challenge keeps the bonus when approved after it e
   assert.equal(await currentRate(), 5);
 
   const entered = await appStore.createProject(MAKER, fields("tstrate-launch-in", { challengeSlug: "tstrate-launch" }));
-  const shipped = await appStore.setProjectStatus(MAKER, entered.id, "submitted", { shellRate: await currentRate(), challengeMultiplier: 1.4 });
+  const shipped = await appStore.setProjectStatus(MAKER, entered.id, "submitted", { shellRate: await currentRate(), challengeMultiplier: 1.4, claimedHours: 4 });
   assert.equal(shipped.shellRate, 5);
   assert.equal(shipped.challengeMultiplier, 1.4);
   const outside = await appStore.createProject(MAKER, fields("tstrate-launch-out"));
-  const outsideShipped = await appStore.setProjectStatus(MAKER, outside.id, "submitted", { shellRate: await currentRate() });
+  const outsideShipped = await appStore.setProjectStatus(MAKER, outside.id, "submitted", { shellRate: await currentRate(), claimedHours: 4 });
   assert.equal(outsideShipped.shellRate, 5);
   assert.equal(outsideShipped.challengeMultiplier, null);
 
@@ -154,14 +154,14 @@ test("a re-ship after changes never lowers the rate and keeps a still-valid chal
 
 test("an update starts a new cycle at the current rate, only the new hours use it, and rejecting restores the balance", async () => {
   const project = await appStore.createProject(MAKER, fields("tstrate-update"));
-  await appStore.setProjectStatus(MAKER, project.id, "submitted", { shellRate: 7 });
+  await appStore.setProjectStatus(MAKER, project.id, "submitted", { shellRate: 7, claimedHours: 5 });
   await decide(project.id, t1);
   await decide(project.id, t2(5));
   const approved = await row(project.id);
   assert.equal(num(approved.approved_shells), 35);
   const before = (await appStore.balance(MAKER)).approved;
 
-  const update = await appStore.shipUpdate(MAKER, project.id, "more features", { shellRate: 5 });
+  const update = await appStore.shipUpdate(MAKER, project.id, "more features", { shellRate: 5, claimedHours: 2 });
   assert.equal(update.shellRate, 5);
   assert.equal(update.baselineShells, 35);
   assert.equal(update.approvedShells, 35);
@@ -191,7 +191,7 @@ test("the challenge bonus is paid in shells at the project's locked rate", async
   const day = 86_400_000;
   await createChallenge(ADMIN, { slug: SLUG, title: "Launch week", description: "d", multiplier: 1.5, startsAt: new Date(Date.now() - day).toISOString(), endsAt: new Date(Date.now() + day).toISOString() });
   const project = await appStore.createProject(MAKER, fields("tstrate-bonus", { challengeSlug: SLUG }));
-  await appStore.setProjectStatus(MAKER, project.id, "submitted", { shellRate: 7, challengeMultiplier: 1.5 });
+  await appStore.setProjectStatus(MAKER, project.id, "submitted", { shellRate: 7, challengeMultiplier: 1.5, claimedHours: 4 });
   await setRates({ baseRate: 5 });
   const priorAdjustments = (await appStore.balance(MAKER)).adjustments;
   await decide(project.id, t1);

@@ -1318,6 +1318,15 @@ export function ReviewDetailPage({ id }: { id: string }) {
                           {typeof project.shellRate === "number" && Number.isFinite(approved) && form.approvedHours ? ` This approval grants ${shells(round(approved * project.shellRate))}.` : ""}
                         </p>
                         {liveHackatime?.status === "not_connected" ? <p className="text-warn">The maker hasn't connected Hackatime, so nothing was prefilled.</p> : null}
+                        {liveHackatime && liveHackatime.status !== "ok" ? (
+                          <p className="text-warn">
+                            {owner
+                              ? "Hackatime can't confirm these hours. As an owner you can approve without a cap, and the approval is logged as uncapped."
+                              : typeof project.claimedHours === "number"
+                                ? `Hackatime can't confirm these hours, so you can approve at most ${hours(project.claimedHours)}, what it showed when this shipped. An owner has to approve more.`
+                                : "Hackatime can't confirm these hours and gave no number when this shipped, so an owner has to approve it."}
+                          </p>
+                        ) : null}
                         {project.usedAi ? (
                           <p className="text-warn">
                             The maker declared AI use. AI-assisted work counts at one third at most

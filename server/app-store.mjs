@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { REVIEW_SCHEMA } from "./review-schema.mjs";
+import { REVIEW_SCHEMA, approvedSnapshot } from "./review-schema.mjs";
 import { BASE_RATE, formatShells } from "../src/lib/shells.mjs";
 import { openFulfilment } from "./sealed.mjs";
 import { rsvpStore } from "./rsvp-store.mjs";
@@ -368,7 +368,7 @@ class AppStore {
         `UPDATE projects SET status = 'submitted', review_stage = 't1', submitted_at = now(), maker_note = '', review_claimed_by = NULL, review_claimed_at = NULL,
            is_update = true, baseline_hours = approved_hours, baseline_shells = approved_shells, shell_rate = coalesce($9::numeric, shell_rate), cycle = cycle + 1, update_note = $3,
            pinned_sha = $4, pinned_branch = $5, pinned_url = $6, pinned_at = CASE WHEN $4::text IS NULL THEN NULL ELSE now() END,
-           repo_check = $7, claimed_hours = $8, challenge_multiplier = NULL, updated_at = now()
+           repo_check = $7, claimed_hours = $8, challenge_multiplier = NULL, approved_snapshot = ${approvedSnapshot()}, updated_at = now()
          WHERE id = $1 AND slack_id = $2 RETURNING *`,
         [id, slackId, note, ...shipValues(ship).slice(0, 5), ship.shellRate ?? null],
       );

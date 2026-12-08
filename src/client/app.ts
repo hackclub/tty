@@ -694,6 +694,7 @@ async function projectsPage() {
   const picker = hackatimePicker(connectHackatime);
   let projects: Project[] = [];
   let challenges: Challenge[] = [];
+  let hackatimeRequired = false;
   let editing: Project | null = null;
   const challengeField = $("[data-challenge-field]");
   const challengeSelect = field("challengeSlug") as unknown as HTMLSelectElement;
@@ -774,9 +775,10 @@ async function projectsPage() {
   };
 
   const reload = async () => {
-    const data = await api<{ projects: Project[]; queue?: { busy: boolean } | null; challenges?: Challenge[] }>("/api/projects");
+    const data = await api<{ projects: Project[]; queue?: { busy: boolean } | null; challenges?: Challenge[]; hackatimeRequired?: boolean }>("/api/projects");
     projects = data.projects;
     challenges = data.challenges ?? [];
+    hackatimeRequired = data.hackatimeRequired === true;
     render();
     showNotices(data.queue ?? null);
   };
@@ -890,6 +892,7 @@ async function projectsPage() {
     }
     if (EDITABLE.includes(project.status) && typeof project.usedAi !== "boolean") info.append(h("p", { class: "review-line" }, "Edit it to say whether you used AI before you ship it."));
     if (EDITABLE.includes(project.status) && !project.screenshotUrl) info.append(h("p", { class: "review-line" }, "Edit it to add a screenshot before you ship it."));
+    if (EDITABLE.includes(project.status) && hackatimeRequired && !project.hackatimeProjects.length) info.append(h("p", { class: "review-line" }, "Edit it to pick the Hackatime project you tracked it in before you ship it."));
     if (EDITABLE.includes(project.status) && !project.demoUrl) info.append(h("p", { class: "review-line" }, "Edit it to add a playable link before you ship it: a release page, install instructions or a web demo."));
 
     const actions = h("div", { class: "actions" });

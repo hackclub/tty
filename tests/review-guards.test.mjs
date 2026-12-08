@@ -113,11 +113,18 @@ test("reviewers can't open a project that was never shipped, admins can", async 
   assert.equal(adminDetail.maker.projects.some((p) => p.id === project.id), true);
 });
 
-test("a T2 approval without Hackatime evidence records that its hours were not capped", async () => {
+test("a T2 approval without Hackatime evidence is for owners only and records that its hours were not capped", async () => {
   const project = await appStore.createProject(MAKER, fields("tstfix-uncapped"));
   await appStore.setProjectStatus(MAKER, project.id, "submitted", { shellRate: 5 });
   await decide(REVIEWER, project.id, { stage: "t1", decision: "approved", checklist });
-  await decide(REVIEWER, project.id, t2(3));
+  await assert.rejects(decide(REVIEWER, project.id, t2(3)), /an owner has to approve it/);
+  const owners = process.env.ADMIN_SLACK_IDS;
+  process.env.ADMIN_SLACK_IDS = ADMIN.slackId;
+  try {
+    await decide(ADMIN, project.id, t2(3));
+  } finally {
+    process.env.ADMIN_SLACK_IDS = owners;
+  }
   const log = await db.query("SELECT details FROM admin_log WHERE target = $1 AND action = 'review.t2.approved'", [`project:${project.id}`]);
   assert.equal(log.rows[0].details.hoursUncapped, true);
 });
@@ -187,7 +194,7 @@ test("approving an update after changes keeps the reviewed edits and clears the 
   await decide(REVIEWER, project.id, { stage: "t1", decision: "changes", noteToMaker: "describe the screen", checklist: {} });
   assert.ok((await row(project.id)).approved_snapshot);
   await appStore.updateProject(MAKER, project.id, fields("tstfix-update-ok", { description: "now with a settings screen" }));
-  await appStore.setProjectStatus(MAKER, project.id, "submitted", {});
+  await appStore.setProjectStatus(MAKER, project.id, "submitted", { claimedHours: 2 });
   await decide(REVIEWER, project.id, { stage: "t1", decision: "approved", checklist });
   await decide(REVIEWER, project.id, t2(2));
   const after = await row(project.id);

@@ -248,6 +248,7 @@ test("the challenge multiplier is credited only before the deadline, and Unified
 
   const checklist = Object.fromEntries(Array.from({ length: 16 }, (_, i) => [i + 1, true]));
   const t2 = (id, hours) => ({ decision: "approved", trackedHours: hours, approvedHours: hours, challengeHours: hours, hackatimeRanges: "app 1/1/2026-1/2/2026", technicalNotes: "A custom renderer with keyboard navigation, config loading and saved state.", justification: "Matches the commit history.", noteToMaker: "nice", duplicateJustification: "test projects share a repo" });
+  await db.query("UPDATE projects SET claimed_hours = 5 WHERE id = ANY($1::bigint[])", [[early.id, late.id]]);
   for (const project of [early, late]) {
     await adminStore.decide(REVIEWER, project.id, { decision: "approved", checklist, stage: "t1" }, { appUrl: origin });
     const done = await adminStore.decide(REVIEWER, project.id, { ...t2(project.id, 5), stage: "t2" }, { appUrl: origin });

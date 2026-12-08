@@ -12,10 +12,10 @@ import { announceShip } from "./announce.mjs";
 import { NOTIFY, orderMessage, referralMessage, reviewMessage, sendMakerDm } from "./maker-dm.mjs";
 import { earnedShells, formatShells } from "../src/lib/shells.mjs";
 import { currentRate } from "./rates.mjs";
-import { REVIEW_SCHEMA } from "./review-schema.mjs";
+import { REVIEWED_FIELDS, REVIEW_SCHEMA } from "./review-schema.mjs";
 import { cachedEvidence, evidenceFlags, evidenceFor, normaliseRepoUrl } from "./review-evidence.mjs";
 import { BUSY_QUEUE_LENGTH, QUEUE_ORDER, REVIEW_GAP_MAX_MINUTES, isFastPass, perReviewMinutes, waitMinutes } from "./queue-config.mjs";
-import { cancelUnifiedPush, enqueueUnifiedPush, kickUnifiedWorker, screenshotUrlProblem, unifiedPushFor } from "./unified.mjs";
+import { IDENTITY_FIELDS, cancelUnifiedPush, enqueueUnifiedPush, kickUnifiedWorker, screenshotUrlProblem, unifiedPushFor } from "./unified.mjs";
 import { forgetGalleryProject } from "./gallery.mjs";
 
 export const ACTIVE_REFERRAL_REASON = "referral reward: someone you referred got a project approved";
@@ -110,9 +110,11 @@ const toUser = (slackId, name) => ({ slackId, name: name ?? null });
 const HOURS_SLACK = 0.05;
 export const IDENTITY_BLOCKED = "blocked by the maker's identity checks, an admin can see why";
 const IDENTITY_REASON = /identity|birthday|eligib|under 13|over 18|\bage\b|verif|\[redacted\]/i;
+const IDENTITY_FIELD_NAME = new RegExp(`(?<!\\w)(?:${Object.values(IDENTITY_FIELDS).map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})(?!\\w)`);
+const identityClause = (text) => IDENTITY_REASON.test(text) || IDENTITY_FIELD_NAME.test(text);
 const AGE_REASON = /over 18 at review/;
-const PUSH_PREFIX = /^((?:attempt \d+ failed, retrying: |gave up after \d+ attempts: )?not ready for Unified: )([\s\S]*)$/;
-const REVIEWED_FIELDS = ["name", "description", "code_url", "demo_url", "screenshot_url", "hackatime_projects", "used_ai", "ai_usage", "challenge_slug"];
+const PUSH_PREFIX = /^((?:attempt \d+ failed, retrying: |gave up after \d+ attempts: )?(?:not ready for Unified: )?)([\s\S]*)$/;
+const keepsApprovedVersion = (saved) => Boolean(saved) && typeof saved === "object" && REVIEWED_FIELDS.every((field) => Object.hasOwn(saved, field));
 
 const PROJECT_SELECT = `SELECT p.*, s.name AS user_name, rv.name AS reviewer_name, cl.name AS claimer_name, ch.title AS challenge_title, ch.starts_at AS challenge_starts_at, ch.ends_at AS challenge_ends_at, ${bannedOf("p.slack_id")} AS user_banned
   FROM projects p
@@ -240,10 +242,10 @@ export function pushForViewer(push, role) {
   if (!rest) return null;
   const error = String(rest.lastError ?? "");
   const needsAgeJustification = AGE_REASON.test(error);
-  if (role === "admin") return { ...rest, identityBlocked: IDENTITY_REASON.test(error), needsAgeJustification };
+  if (role === "admin") return { ...rest, identityBlocked: identityClause(error), needsAgeJustification };
   const [, prefix = "", body = error] = error.match(PUSH_PREFIX) ?? [];
   const parts = body.split("; ").reduce((out, part) => (out.length && /^they /.test(part) ? [...out.slice(0, -1), `${out.at(-1)}; ${part}`] : [...out, part]), []);
-  const kept = parts.filter((part) => !IDENTITY_REASON.test(part));
+  const kept = parts.filter((part) => !identityClause(part));
   const identityBlocked = kept.length !== parts.length;
   return { ...rest, lastError: identityBlocked ? `${prefix}${[...kept, IDENTITY_BLOCKED].join("; ")}` : rest.lastError, identityBlocked, needsAgeJustification };
 }
@@ -363,7 +365,7 @@ function relatedProjects(project, all) {
   for (const other of all) {
     if (other.id === project.id) continue;
     const ref = { id: other.id, name: other.name, status: other.status, approvedHours: other.approvedHours, sameMaker: other.slackId === project.user.slackId };
-    if (code && normaliseRepoUrl(other.codeUrl) === code) sameRepo.push(ref);
+    if ((code && normaliseRepoUrl(other.codeUrl) === code) || (project.pinnedSha && other.pinnedSha === project.pinnedSha)) sameRepo.push(ref);
     if (other.slackId === project.user.slackId && other.hackatimeProjects.some((n) => names.has(n.toLowerCase()))) sharedHackatime.push(ref);
   }
   return { sameRepo, sharedHackatime };
@@ -412,7 +414,7 @@ export function databaseFlags(project, related, viewer) {
   const mine = related.sameRepo.filter((r) => r.sameMaker);
   if (others.length) {
     flags.push(
-      flag("DUPLICATE_CODE_URL", "blocking", `Another maker submitted this repo (#${others.map((r) => r.id).join(", #")})`, "Two makers point at the same code. It's either a team project or a copy.", "Confirm it's a team project and approve only this maker's part with a duplicate justification, otherwise reject.", { duplicate: true, related: others }),
+      flag("DUPLICATE_CODE_URL", "blocking", `Another maker shipped this repo (#${others.map((r) => r.id).join(", #")})`, "Two makers point at the same code. It's either a team project or a copy.", "Confirm it's a team project and approve only this maker's part with a duplicate justification, otherwise reject.", { duplicate: true, related: others }),
     );
   }
   if (mine.length) {
@@ -504,7 +506,7 @@ class AdminStore {
   }
 
   async allProjects(db) {
-    const { rows } = await db.query("SELECT id, slack_id, name, code_url, hackatime_projects, status, approved_hours FROM projects");
+    const { rows } = await db.query("SELECT id, slack_id, name, code_url, hackatime_projects, status, approved_hours, pinned_sha FROM projects WHERE status <> 'building'");
     return rows.map((r) => ({
       id: String(r.id),
       slackId: r.slack_id,
@@ -513,6 +515,7 @@ class AdminStore {
       hackatimeProjects: r.hackatime_projects,
       status: r.status,
       approvedHours: hours(r.approved_hours),
+      pinnedSha: r.pinned_sha,
     }));
   }
 
@@ -725,7 +728,7 @@ class AdminStore {
       return { claim: null };
     }
     const before = await db.query(`${PROJECT_SELECT} WHERE p.id = $1`, [id]);
-    if (!before.rows[0]) throw new StoreError(404, "project not found");
+    if (!before.rows[0] || (before.rows[0].status === "building" && actor.role !== "admin")) throw new StoreError(404, "project not found");
     const current = toProject(before.rows[0]);
     if (current.status !== "submitted") return { claim: current.claim };
     if (current.user.slackId === actor.slackId && !ownerIds().has(actor.slackId)) throw new StoreError(409, "only owners can review their own project");
@@ -766,16 +769,17 @@ class AdminStore {
     let stage = null;
     let fetchedEvidence = null;
     if (decision === "approved") {
-      const current = await this.projectForEvidence(id, { unshipped: true });
+      const current = await this.projectForEvidence(id, { unshipped: actor.role === "admin" });
       if (current.status === "submitted" && current.reviewStage === "t2" && current.hackatimeProjects.length) {
         fetchedEvidence = await evidenceFor(current).catch(() => null);
       }
     }
     let challengeUncapped = false;
     let hoursUncapped = false;
+    let hoursCappedAtShip = null;
     const result = await this.transaction(async (client) => {
-      const found = await client.query("SELECT slack_id FROM projects WHERE id = $1", [id]);
-      if (!found.rows[0]) throw new StoreError(404, "project not found");
+      const found = await client.query("SELECT slack_id, status FROM projects WHERE id = $1", [id]);
+      if (!found.rows[0] || (found.rows[0].status === "building" && actor.role !== "admin")) throw new StoreError(404, "project not found");
       const slackId = found.rows[0].slack_id;
       if (slackId === actor.slackId && !ownerIds().has(actor.slackId)) throw new StoreError(409, "only owners can review their own project");
       await lockBalance(client, slackId);
@@ -785,6 +789,10 @@ class AdminStore {
       if (!where) throw new StoreError(409, `a project that is ${project.status} isn't in review`);
       if (body.stage && body.stage !== where) throw new StoreError(409, `this project moved to ${where === "approved" ? "approved" : where.toUpperCase()} since you opened it, reload the page`);
       if (!STAGE_DECISIONS[where].includes(decision)) throw new StoreError(400, `${decision || "that decision"} isn't possible here`);
+      const saved = locked.rows[0].approved_snapshot;
+      if (project.isUpdate && decision === "rejected" && !keepsApprovedVersion(saved)) {
+        throw new StoreError(409, "tty has no copy of the approved version of this update, so rejecting it can't restore it. ask for changes or approve it instead");
+      }
       stage = where === "approved" ? "t2" : where;
       if (project.claim?.active && project.claim.slackId !== actor.slackId) {
         throw new StoreError(409, `${project.claim.name ?? project.claim.slackId} is reviewing this. Take it over first.`);
@@ -826,8 +834,14 @@ class AdminStore {
         fields.approvedHours = hoursInput(body.approvedHours, "approved hours");
         if (fields.approvedHours > fields.trackedHours) throw new StoreError(400, "approved hours can't be more than the tracked hours");
         const cap = trackedHoursCap(project, evidence?.hackatime);
-        if (cap === null) {
+        if (cap === null && ownerIds().has(actor.slackId)) {
           hoursUncapped = true;
+        } else if (cap === null) {
+          if (project.claimedHours === null) throw new StoreError(409, "Hackatime can't confirm the hours for this project, so an owner has to approve it");
+          if (fields.trackedHours > project.claimedHours + HOURS_SLACK) {
+            throw new StoreError(400, `Hackatime can't confirm the hours right now, so the tracked hours can't be more than the ${project.claimedHours}h it showed when this shipped. an owner has to approve more`);
+          }
+          hoursCappedAtShip = project.claimedHours;
         } else if (fields.trackedHours > cap + HOURS_SLACK) {
           throw new StoreError(
             400,
@@ -958,12 +972,10 @@ class AdminStore {
       } else if (decision === "reverted") {
         stillUpdate = false;
       }
-      const saved = locked.rows[0].approved_snapshot;
-      const restored = updateRejected && saved && typeof saved === "object" ? REVIEWED_FIELDS.filter((field) => Object.hasOwn(saved, field)) : [];
+      const restored = updateRejected ? REVIEWED_FIELDS : [];
       if (restored.length) {
         await client.query(`UPDATE projects SET ${restored.map((field, i) => `${field} = $${i + 2}`).join(", ")} WHERE id = $1`, [id, ...restored.map((field) => saved[field])]);
       }
-      const snapshotNow = project.isUpdate && next.status !== "approved" ? JSON.stringify(Object.fromEntries([...REVIEWED_FIELDS, "reviewed_at"].map((field) => [field, locked.rows[0][field] ?? null]))) : null;
       const { rows } = await client.query(
         `UPDATE projects SET status = $2,
            review_stage = $3,
@@ -974,8 +986,8 @@ class AdminStore {
            tracked_baseline = coalesce($11::numeric, tracked_baseline),
            tracked_hours = coalesce($5, tracked_hours),
            maker_note = CASE WHEN $6 THEN $7 ELSE maker_note END,
-           reviewed_at = CASE WHEN $15::boolean THEN coalesce((approved_snapshot->>'reviewed_at')::timestamptz, reviewed_at) ELSE now() END,
-           approved_snapshot = CASE WHEN $2 = 'approved' THEN NULL ELSE coalesce(approved_snapshot, $14::jsonb) END,
+           reviewed_at = CASE WHEN $14::boolean THEN coalesce((approved_snapshot->>'reviewed_at')::timestamptz, reviewed_at) ELSE now() END,
+           approved_snapshot = CASE WHEN $2 = 'approved' THEN NULL ELSE approved_snapshot END,
            reviewer_slack_id = $8,
            review_claimed_by = $9,
            review_claimed_at = CASE WHEN $9::text IS NULL THEN NULL ELSE now() END,
@@ -995,7 +1007,6 @@ class AdminStore {
           trackedBaseline,
           storedShells,
           rate,
-          snapshotNow,
           updateRejected,
         ],
       );
@@ -1008,6 +1019,7 @@ class AdminStore {
         ...(fields.approvedHours !== null && { trackedHours: fields.trackedHours, approvedHours: fields.approvedHours, shellRate: rate, approvedShells: storedShells, ...(project.shellRate === null && { shellRateFallback: true }) }),
         ...(decision === "reverted" && { approvedHoursBefore: project.approvedHours, approvedShellsBefore: project.approvedShells }),
         ...(hoursUncapped && { hoursUncapped: true }),
+        ...(hoursCappedAtShip !== null && { hoursCappedAtShip }),
         ...(challengeUncapped && { challengeHours: fields.challengeHours, challengeUncapped: true }),
         ...(restored.length && { restoredFields: restored }),
         ...(slackId === actor.slackId && { selfReview: true }),
