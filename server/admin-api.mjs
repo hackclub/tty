@@ -180,7 +180,7 @@ function offsetParam(url) {
 function rateValue(value, label) {
   const n = typeof value === "string" && value.trim() ? Number(value) : value;
   if (typeof n !== "number" || !Number.isFinite(n) || n < MIN_RATE || n > MAX_RATE || Math.round(n * 100) / 100 !== n) {
-    throw new BadRequest(`${label} must be between ${MIN_RATE} and ${MAX_RATE}, with at most 2 decimals`);
+    throw new BadRequest(`${label} must be between ${MIN_RATE} and ${MAX_RATE} shells per approved hour, with at most 2 decimals`);
   }
   return n;
 }
@@ -210,18 +210,18 @@ export async function shopSettings() {
 }
 
 export async function saveShopSettings(admin, body) {
-  requireOwner(admin, "change shop rates and promos");
-  const baseRate = rateValue(body.baseRate, "the base rate");
+  requireOwner(admin, "change the shell earn rates");
+  const baseRate = rateValue(body.baseRate, "the earn rate");
   const promo = body.promoRate === null || body.promoRate === "" || body.promoRate === undefined;
   const changes = promo
     ? { baseRate, promoRate: null, promoStartsAt: null, promoEndsAt: null }
     : {
         baseRate,
-        promoRate: rateValue(body.promoRate, "the promo rate"),
-        promoStartsAt: dateValue(body.promoStartsAt, "the promo start"),
-        promoEndsAt: dateValue(body.promoEndsAt, "the promo end"),
+        promoRate: rateValue(body.promoRate, "the event rate"),
+        promoStartsAt: dateValue(body.promoStartsAt, "the event start"),
+        promoEndsAt: dateValue(body.promoEndsAt, "the event end"),
       };
-  if (changes.promoEndsAt && changes.promoEndsAt <= changes.promoStartsAt) throw new BadRequest("the promo has to end after it starts");
+  if (changes.promoEndsAt && changes.promoEndsAt <= changes.promoStartsAt) throw new BadRequest("the event has to end after it starts");
   const before = ratesJson(await getRates());
   const after = ratesJson(await setRates(changes));
   await adminStore.log(admin, "shop.rates", "shop:rates", null, { before, after });

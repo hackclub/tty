@@ -1,5 +1,5 @@
 import { ARROW_ICON, BASE_CSS, CLOSE_ICON, escapeHtml, headTags, siteFooter, tabBar } from "./site-layout.mjs";
-import { HOUR_VALUE_CENTS, formatDollars } from "../src/lib/shells.mjs";
+import { BASE_RATE } from "../src/lib/shells.mjs";
 
 const APP_CSS = `.app{flex:1;width:100%;max-width:1040px;margin:0 auto;padding:clamp(36px,7vh,72px) clamp(8px,3vw,32px) 56px;min-width:0}
 .head{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:20px 32px;margin-bottom:clamp(32px,5vh,48px)}
@@ -237,7 +237,7 @@ const ME = `<header class="head me-head">
 <div class="total"><dt>Available</dt><dd data-available></dd></div>
 </dl>
 <ul class="list" data-adjustment-list hidden></ul>
-<p class="hint">You earn 1 shell for every hour a reviewer approves on a shipped project. Spend them in the <a href="/me/shop">shop</a>.</p>
+<p class="hint">Every hour a reviewer approves on a shipped project earns <span data-rate>${BASE_RATE}</span> shells. Spend them in the <a href="/me/shop">shop</a>.</p>
 </section>
 <section>
 <h2>Your stuff</h2>
@@ -326,7 +326,6 @@ function shopBody() {
   return `<header class="head">
 <div>
 <h1>Shop</h1>
-<p class="lede">You earn 1 shell for every approved hour, and each shell is worth <span data-rate>${formatDollars(HOUR_VALUE_CENTS)}</span> in prizes. Orders stay pending until Hack Club sends them out.</p>
 </div>
 <div class="balance"><div class="label">Available</div><div class="value" data-balance>0 shells</div></div>
 </header>

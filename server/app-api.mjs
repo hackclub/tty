@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { DEFAULT_REGION, REGIONS, isRegion } from "../src/lib/regions.mjs";
 import { formatShells } from "../src/lib/shells.mjs";
 import { llmsTxt, shopCatalogJson } from "../scripts/agent-files.mjs";
-import { rateInfo } from "./rates.mjs";
+import { currentRate, rateInfo } from "./rates.mjs";
 import { catalogFor, makerRegion, orderedUnitsBySlug, quoteOrder } from "./prize-store.mjs";
 import { sanitize } from "../src/lib/chat-shared.mjs";
 import { ACTIVE_REFERRAL_HOURS, appStore, StoreError } from "./app-store.mjs";
@@ -378,6 +378,7 @@ export const appRoutes = {
         {
           ...(await shipChecks(project, { enforce: false })),
           claimedHours: await claimedHoursFor(user, project, { since: project.trackedBaselineHours, fresh: true }),
+          shellRate: await currentRate(),
         },
         { codeUrl: project.codeUrl, updatedAt: project.updatedAt },
       );
@@ -407,6 +408,7 @@ export const appRoutes = {
           ...checks,
           claimedHours: project ? await claimedHoursFor(user, project) : null,
           challengeMultiplier: challenge?.multiplier ?? null,
+          shellRate: await currentRate(),
         },
         project ? { codeUrl: project.codeUrl, updatedAt: project.updatedAt } : null,
       );

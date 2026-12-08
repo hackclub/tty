@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { REVIEW_SCHEMA } from "./review-schema.mjs";
-import { formatShells } from "../src/lib/shells.mjs";
+import { BASE_RATE, formatShells } from "../src/lib/shells.mjs";
 import { openFulfilment } from "./sealed.mjs";
 import { rsvpStore } from "./rsvp-store.mjs";
 
@@ -105,6 +105,16 @@ ALTER TABLE projects
   ADD COLUMN IF NOT EXISTS claimed_hours numeric(8, 2),
   ADD COLUMN IF NOT EXISTS challenge_slug text,
   ADD COLUMN IF NOT EXISTS challenge_multiplier numeric(4, 2);
+ALTER TABLE projects
+  ADD COLUMN IF NOT EXISTS shell_rate numeric(6, 2),
+  ADD COLUMN IF NOT EXISTS approved_shells numeric(10, 2) NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS baseline_shells numeric(10, 2) NOT NULL DEFAULT 0;
+UPDATE projects SET shell_rate = ${BASE_RATE}
+  WHERE shell_rate IS NULL AND (status <> 'building' OR approved_hours > 0 OR is_update);
+UPDATE projects SET approved_shells = round(approved_hours * shell_rate, 2)
+  WHERE approved_shells = 0 AND approved_hours > 0 AND shell_rate IS NOT NULL;
+UPDATE projects SET baseline_shells = round(baseline_hours * shell_rate, 2)
+  WHERE baseline_shells = 0 AND baseline_hours > 0 AND shell_rate IS NOT NULL;
 CREATE TABLE IF NOT EXISTS challenges (
   id bigserial PRIMARY KEY,
   slug text NOT NULL UNIQUE,
@@ -158,6 +168,7 @@ const shipValues = (ship) => [
   ship.repoCheck ? JSON.stringify(ship.repoCheck) : null,
   ship.claimedHours ?? null,
   ship.challengeMultiplier ?? null,
+  ship.shellRate ?? null,
 ];
 
 const REFERRAL_IS_ACTIVE = `(SELECT coalesce(sum(p.approved_hours), 0) FROM projects p
@@ -183,6 +194,9 @@ const toProject = (r) => ({
   hackatimeProjects: r.hackatime_projects,
   status: r.status,
   approvedHours: hours(r.approved_hours),
+  approvedShells: hours(r.approved_shells ?? 0),
+  baselineShells: hours(r.baseline_shells ?? 0),
+  shellRate: r.shell_rate === null || r.shell_rate === undefined ? null : Number(r.shell_rate),
   usedAi: typeof r.used_ai === "boolean" ? r.used_ai : null,
   aiUsage: r.ai_usage ?? "",
   screenshotUrl: r.screenshot_url ?? "",
@@ -235,7 +249,7 @@ async function lockedError(db, slackId, id, guarded = false) {
 export async function balanceWith(client, slackId) {
   const { rows } = await client.query(
     `SELECT
-      (SELECT coalesce(sum(approved_hours), 0) FROM projects WHERE slack_id = $1 AND (status = 'approved' OR is_update)) AS approved,
+      (SELECT coalesce(sum(approved_shells), 0) FROM projects WHERE slack_id = $1 AND (status = 'approved' OR is_update)) AS approved,
       (SELECT coalesce(sum(amount), 0) FROM shell_adjustments WHERE slack_id = $1) AS adjustments,
       (SELECT coalesce(sum(hours), 0) FROM orders WHERE slack_id = $1 AND status IN ('pending', 'fulfilled')) AS spent`,
     [slackId],
@@ -296,7 +310,8 @@ class AppStore {
   async updateProject(slackId, id, fields) {
     const db = await this.db();
     const { rows } = await db.query(
-      `UPDATE projects SET name = $3, description = $4, code_url = $5, demo_url = $6, hackatime_projects = $7, used_ai = $9, ai_usage = $10, screenshot_url = $11, show_in_gallery = $12, challenge_slug = $13, updated_at = now()
+      `UPDATE projects SET name = $3, description = $4, code_url = $5, demo_url = $6, hackatime_projects = $7, used_ai = $9, ai_usage = $10, screenshot_url = $11, show_in_gallery = $12, challenge_slug = $13,
+         challenge_multiplier = CASE WHEN challenge_slug IS DISTINCT FROM $13::text THEN NULL ELSE challenge_multiplier END, updated_at = now()
        WHERE id = $1 AND slack_id = $2 AND status = ANY($8) RETURNING *`,
       [id, slackId, fields.name, fields.description, fields.codeUrl, fields.demoUrl, fields.hackatimeProjects, EDITABLE_STATUSES, fields.usedAi, fields.aiUsage, fields.screenshotUrl ?? "", fields.showInGallery !== false, fields.challengeSlug || null],
     );
@@ -309,9 +324,11 @@ class AppStore {
     const db = await this.db();
     const { rows } = await db.query(
       `UPDATE projects SET status = 'submitted', pinned_sha = $4, pinned_branch = $5, pinned_url = $6, pinned_at = CASE WHEN $4::text IS NULL THEN NULL ELSE now() END,
-         repo_check = $7, claimed_hours = $8, challenge_multiplier = CASE WHEN is_update THEN NULL ELSE $9::numeric END, updated_at = now()
+         repo_check = $7, claimed_hours = $8,
+         challenge_multiplier = CASE WHEN is_update THEN NULL ELSE coalesce($9::numeric, challenge_multiplier) END,
+         shell_rate = greatest(coalesce(shell_rate, 0), $10::numeric), updated_at = now()
        WHERE id = $1 AND slack_id = $2 AND status = ANY($3) AND used_ai IS NOT NULL
-         AND ($10::text IS NULL OR (code_url = $10 AND date_trunc('milliseconds', updated_at) = $11::timestamptz)) RETURNING *`,
+         AND ($11::text IS NULL OR (code_url = $11 AND date_trunc('milliseconds', updated_at) = $12::timestamptz)) RETURNING *`,
       [id, slackId, SHIPPABLE_STATUSES, ...shipValues(ship), checked?.codeUrl ?? null, checked?.updatedAt ?? null],
     );
     if (!rows[0]) throw await lockedError(db, slackId, id, Boolean(checked));
@@ -339,11 +356,11 @@ class AppStore {
       if (checked && (project.code_url !== checked.codeUrl || project.updated_at.toISOString() !== checked.updatedAt)) throw new StoreError(409, CHANGED_WHILE_CHECKING);
       const updated = await client.query(
         `UPDATE projects SET status = 'submitted', review_stage = 't1', submitted_at = now(), maker_note = '', review_claimed_by = NULL, review_claimed_at = NULL,
-           is_update = true, baseline_hours = approved_hours, cycle = cycle + 1, update_note = $3,
+           is_update = true, baseline_hours = approved_hours, baseline_shells = approved_shells, shell_rate = coalesce($9::numeric, shell_rate), cycle = cycle + 1, update_note = $3,
            pinned_sha = $4, pinned_branch = $5, pinned_url = $6, pinned_at = CASE WHEN $4::text IS NULL THEN NULL ELSE now() END,
            repo_check = $7, claimed_hours = $8, challenge_multiplier = NULL, updated_at = now()
          WHERE id = $1 AND slack_id = $2 RETURNING *`,
-        [id, slackId, note, ...shipValues(ship).slice(0, 5)],
+        [id, slackId, note, ...shipValues(ship).slice(0, 5), ship.shellRate ?? null],
       );
       await client.query("COMMIT");
       return toProject(updated.rows[0]);

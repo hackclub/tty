@@ -1,11 +1,11 @@
-import { BASE_RATE, formatDollars, perLabel, toCents } from "../src/lib/shells.mjs";
+import { BASE_RATE } from "../src/lib/shells.mjs";
 
 const NAME = "tty prize shop";
 
 const BASE = { rate: BASE_RATE, baseRate: BASE_RATE, promo: null };
 
 const summary = (rate) =>
-  `tty is a Hack Club YSWS (You Ship, We Ship) for teens 18 and under. Build a terminal app, track the time you spend on it with Hackatime and ship it. Once a reviewer approves the project, every approved hour earns 1 shell to spend in the tty shop, where a shell is worth ${formatDollars(toCents(rate.rate))} of prizes${rate.promo ? ` until ${rate.promo.endsAt} (normally ${formatDollars(toCents(rate.baseRate))})` : ""}.`;
+  `tty is a Hack Club YSWS (You Ship, We Ship) for teens 18 and under. Build a terminal app, track the time you spend on it with Hackatime and ship it. Once a reviewer approves the project, every approved hour earns ${rate.rate} shells to spend in the tty shop${rate.promo ? ` until ${rate.promo.endsAt}, instead of ${rate.baseRate}. Projects shipped before then keep that rate even when they are approved later` : ""}.`;
 
 const ORDERING = "Prizes cost shells, not money. Anyone can browse the shop; ordering needs a Hack Club login.";
 
@@ -17,12 +17,6 @@ const linkText = (s) => s.replace(/[[\]]/g, "\\$&");
 
 const escapeXml = (s) =>
   s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;" })[c]);
-
-function costText(prize) {
-  const regular = prize.regularShells !== prize.shells ? ` (normally ${prize.regularLabel})` : "";
-  const worth = prize.per?.startsWith("$") ? "" : `, worth ${formatDollars(prize.valueCents)}${perLabel(prize.per)}`;
-  return `${prize.label}${regular}${worth}`;
-}
 
 export function shopCatalogJson({ origin, catalog, rate = BASE, region = "us" }) {
   return {
@@ -36,10 +30,10 @@ export function shopCatalogJson({ origin, catalog, rate = BASE, region = "us" })
     regionNote: "Prices and availability depend on the maker's region (us, ca, gb, eu, in, au, other). Pass ?region= to see another.",
     currency: {
       name: "shell",
-      earned: "1 shell per approved Hackatime hour",
-      usdPerShell: rate.rate,
-      regularUsdPerShell: rate.baseRate,
-      promo: rate.promo,
+      earned: `${rate.rate} shells per approved Hackatime hour`,
+      shellsPerHour: rate.rate,
+      regularShellsPerHour: rate.baseRate,
+      event: rate.promo ? { shellsPerHour: rate.promo.rate, startsAt: rate.promo.startsAt, endsAt: rate.promo.endsAt, note: "projects shipped during the event keep this rate even when approved later" } : null,
     },
     prizes: catalog.map((prize) => ({
       slug: prize.slug,
@@ -50,10 +44,8 @@ export function shopCatalogJson({ origin, catalog, rate = BASE, region = "us" })
       available: prize.available,
       physical: prize.physical,
       perPersonLimit: prize.personLimit,
-      valueUsd: prize.valueCents === null ? null : prize.valueCents / 100,
       per: prize.per,
       shells: prize.shells,
-      regularShells: prize.regularShells,
       label: prize.label,
       maxQuantity: prize.maxQuantity,
       externalUrl: prize.url,
@@ -65,7 +57,7 @@ export function llmsTxt({ origin, catalog, guides, rate = BASE }) {
   const guideLinks = guides.map((g) => `- [${linkText(g.title)}](${origin}${g.url}): ${g.description}`);
   const prizes = catalog.filter((prize) => prize.available).map((prize) => {
     const name = prize.url ? `[${linkText(prize.name)}](${prize.url})` : prize.name;
-    return `- ${name}: ${costText(prize)}, ${prize.category}. ${prize.description}`;
+    return `- ${name}: ${prize.label}, ${prize.category}. ${prize.description}`;
   });
   return `# tty
 

@@ -48,16 +48,16 @@ export async function sendMakerDm(slackId, text) {
 
 export const NOTIFY = new Set(["t1:changes", "t1:rejected", "t2:approved", "t2:changes", "t2:rejected"]);
 
-export function reviewMessage({ decision, project, approvedHours, note, appUrl, isUpdate = false, challengeBonus = 0 }) {
+export function reviewMessage({ decision, project, approvedShells, note, appUrl, isUpdate = false, challengeBonus = 0 }) {
   const name = `"${escape(project)}"`;
   const link = `${appUrl.replace(/\/+$/, "")}/me/projects`;
   const what = isUpdate ? "update to your tty project" : "tty project";
   const lines =
     decision === "approved"
-      ? [isUpdate ? `Your update to your tty project ${name} was approved for ${approvedHours} more hours. They're added to your balance.` : `Your tty project ${name} was approved for ${approvedHours} hours. They're added to your balance.`]
+      ? [isUpdate ? `Your update to your tty project ${name} was approved and earned ${formatShells(approvedShells)}. They're added to your balance.` : `Your tty project ${name} was approved and earned ${formatShells(approvedShells)}. They're added to your balance.`]
       : decision === "changes"
         ? [`A reviewer asked for changes to your ${what} ${name} before it can be approved.`]
-        : [isUpdate ? `Your update to your tty project ${name} was rejected. The project stays approved with the hours it already earned.` : `Your tty project ${name} was rejected. Rejected projects can't be shipped again.`];
+        : [isUpdate ? `Your update to your tty project ${name} was rejected. The project stays approved with the shells it already earned.` : `Your tty project ${name} was rejected. Rejected projects can't be shipped again.`];
   if (decision === "approved" && challengeBonus > 0) lines.push(`Your challenge bonus adds ${formatShells(challengeBonus)} on top.`);
   if (note) lines.push("", "Note from the reviewer:", quote(note));
   lines.push("", decision === "changes" ? `Update it and ship it again: ${link}` : `Your projects: ${link}`);

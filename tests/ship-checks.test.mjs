@@ -235,6 +235,8 @@ test("the challenge multiplier is credited only before the deadline, and Unified
   const earlyShip = await call(`/api/projects/status?id=${early.id}`, "POST", { status: "submitted" });
   assert.deepEqual(earlyShip.body.challenge, { slug: SLUG, applied: true });
   assert.equal(earlyShip.body.project.challengeMultiplier, 1.1);
+  const rate = earlyShip.body.project.shellRate;
+  assert.ok(rate > 0);
 
   await updateChallenge(admin, SLUG, { endsAt: new Date(Date.now() - 1000).toISOString(), startsAt: new Date(Date.now() - day).toISOString() });
   const late = await makeProject(MAKER, "tstship-late", { challengeSlug: SLUG });
@@ -253,12 +255,12 @@ test("the challenge multiplier is credited only before the deadline, and Unified
     assert.equal(done.project.approvedHours, 5);
   }
   const bonus = async (slackId, ref) => (await db.query("SELECT amount FROM shell_adjustments WHERE slack_id = $1 AND kind = 'challenge' AND ref LIKE $2", [slackId, `${ref}:%`])).rows.map((r) => Number(r.amount));
-  assert.deepEqual(await bonus(MAKER, early.id), [0.5]);
+  assert.deepEqual(await bonus(MAKER, early.id), [Math.round(5 * 0.1 * rate * 100) / 100]);
   assert.deepEqual(await bonus(MAKER, late.id), []);
   const balance = await appStore.balance(MAKER);
-  assert.equal(balance.approved, 10);
-  assert.equal(balance.adjustments, 0.5);
-  assert.equal(balance.available, 10.5);
+  assert.equal(balance.approved, 10 * rate);
+  assert.equal(balance.adjustments, Math.round(5 * 0.1 * rate * 100) / 100);
+  assert.equal(balance.available, Math.round((10 * rate + 5 * 0.1 * rate) * 100) / 100);
 
   const final = await loadFinalReview(db, early.id);
   assert.equal(final.approvedHours, 5);
@@ -267,5 +269,5 @@ test("the challenge multiplier is credited only before the deadline, and Unified
 
   const reverted = await adminStore.decide(REVIEWER, early.id, { decision: "reverted", internalNote: "test revert", stage: "approved" }, { appUrl: origin });
   assert.equal(reverted.balance.adjustments, 0);
-  assert.equal(reverted.balance.approved, 5);
+  assert.equal(reverted.balance.approved, 5 * rate);
 });

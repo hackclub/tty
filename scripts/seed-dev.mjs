@@ -23,10 +23,8 @@ const pool = await rsvpStore.db();
 const { adminStore } = await import("../server/admin-store.mjs");
 const { identityStore } = await import("../server/identity-store.mjs");
 const { hackatimeStore } = await import("../server/hackatime-store.mjs");
-const { getRates, rateAt } = await import("../server/rates.mjs");
 const { aggregateTraffic, trafficDb } = await import("../server/traffic.mjs");
 const { catalogFor } = await import("../server/prize-store.mjs");
-const { shellsFor } = await import("../src/lib/shells.mjs");
 const db = await adminStore.db();
 
 async function exists(table) {
@@ -218,7 +216,6 @@ async function generatedProject(u, n) {
   const id = await insertProject(u, { ...p, status: "approved", hours: approved, tracked, submittedAt, reviewedAt: t2At, reviewer: r2[0], updatedAt: t2At });
   await review(id, u, p, { stage: "t1", decision: "approved", reviewer: r1, since: submittedAt, when: t1At });
   await review(id, u, p, { stage: "t2", decision: "approved", reviewer: r2, since: t1At, when: t2At, tracked, approved, dm: dm() });
-  balances.set(u.id, (balances.get(u.id) ?? 0) + approved);
   return id;
 }
 
@@ -244,6 +241,12 @@ await db.query(
    WHERE slack_id LIKE $1 AND status IN ('submitted', 'approved')`,
   [LIKE],
 );
+await db.query(
+  `UPDATE projects SET shell_rate = CASE WHEN approved_hours > 0 AND id % 4 = 0 THEN 7 ELSE 5 END WHERE slack_id LIKE $1 AND status <> 'building'`,
+  [LIKE],
+);
+await db.query("UPDATE projects SET approved_shells = round(approved_hours * shell_rate, 2) WHERE slack_id LIKE $1 AND status = 'approved'", [LIKE]);
+for (const row of (await db.query("SELECT slack_id, sum(approved_shells) AS shells FROM projects WHERE slack_id LIKE $1 AND status = 'approved' GROUP BY slack_id", [LIKE])).rows) balances.set(row.slack_id, Number(row.shells));
 await db.query("UPDATE projects SET challenge_slug = 'ufake-launch-week' WHERE slack_id LIKE $1 AND status = 'building' AND id % 4 = 0", [LIKE]);
 
 const makers = (await db.query("SELECT DISTINCT slack_id FROM projects WHERE slack_id LIKE $1", [LIKE])).rows.map((r) => r.slack_id);
@@ -274,7 +277,6 @@ for (const u of users) {
   });
 }
 
-const rates = await getRates();
 const catalog = await catalogFor(null);
 const spent = new Map();
 let orders = 0;
@@ -283,13 +285,12 @@ for (const row of approvedRows) {
   for (let i = 0, tries = Math.floor(between(0, 4)); i < tries; i++) {
     const prize = pick(catalog);
     const when = Math.min(now - HOUR, row.last.getTime() + between(0.1, 12) * DAY);
-    const rate = rateAt(rates, at(when));
-    const shells = shellsFor(prize.valueCents, rate);
+    const shells = prize.shells;
     if (shells > (balances.get(row.slack_id) ?? 0) - (spent.get(row.slack_id) ?? 0)) continue;
     const status = now - when < 2 * DAY ? "pending" : chance(0.8) ? "fulfilled" : chance(0.5) ? "cancelled" : "rejected";
     const { rows } = await db.query(
       "INSERT INTO orders (slack_id, prize, prize_name, quantity, hours, rate, value_cents, status, created_at) VALUES ($1, $2, $3, 1, $4, $5, $6, $7, $8) RETURNING id",
-      [row.slack_id, prize.slug, prize.name, shells, rate, prize.valueCents, status, at(when)],
+      [row.slack_id, prize.slug, prize.name, shells, 1, Math.round(shells * 100), status, at(when)],
     );
     orders++;
     if (status === "pending" || status === "fulfilled") spent.set(row.slack_id, (spent.get(row.slack_id) ?? 0) + shells);

@@ -23,8 +23,6 @@ type Liability = {
   baseRate: number
   promoRate: number | null
   liabilityCents: number
-  liabilityAtCurrentCents: number
-  worstCaseCents: number
   spentCents: number
   pendingOrderCents: number
   pendingOrders: number
@@ -58,7 +56,7 @@ type Report = {
     regionChanges: { region: string; label: string; views: number; visitors: number }[]
     limitHits: number
     limitHitsPrevious: number
-    rates: { rate: number; kind: string; orders: number; shells: number; cents: number }[]
+    rates: { rate: number; kind: string; projects: number; shells: number }[]
   }
   referrals: { linksCopied: number; linksCopiedPrevious: number; signups: number; referrers: number; active: number }
   review: {
@@ -172,17 +170,13 @@ export function LiabilityPanel({ data, title = "Shell liability" }: { data: Liab
   return (
     <Section
       title={title}
-      description={`Shells makers have earned and not spent, valued at the base rate of $${data.baseRate} per shell. This is what the shop owes if every one is spent.`}
+      description={`Shells makers have earned and not spent, at $1 per shell. This is what the shop owes if every one is spent.`}
     >
       <div className="grid grid-cols-2 gap-x-6 lg:grid-cols-4 [&>*]:min-w-0">
         <Stat label="Outstanding liability" value={dollars(data.liabilityCents)} hint={`${shells(data.outstanding)} unspent`} />
-        <Stat
-          label="Worst case"
-          value={dollars(data.worstCaseCents)}
-          hint={data.promoRate && data.promoRate > data.baseRate ? `at the $${data.promoRate} promo rate` : "no promo above the base rate"}
-        />
+        <Stat label="Reserved" value={shells(data.reserved)} hint="held by pending orders" />
         <Stat label="Issued" value={shells(data.issued)} hint={`${shells(data.approvedHours)} approved, ${shells(data.bonus)} bonus`} />
-        <Stat label="Spent" value={shells(data.spent)} hint={`${dollars(data.spentCents)} at base, ${count(data.pendingOrders)} pending worth ${dollars(data.pendingOrderCents)}`} />
+        <Stat label="Spent" value={shells(data.spent)} hint={`${dollars(data.spentCents)}, ${count(data.pendingOrders)} pending worth ${dollars(data.pendingOrderCents)}`} />
       </div>
     </Section>
   )
@@ -325,8 +319,8 @@ function Body({ data, query }: { data: Report; query: string }) {
         <Section title="Demand by region" description={`${count(data.shop.limitHits)} per-person limit hits, ${delta(data.shop.limitHits, data.shop.limitHitsPrevious)}.`} actions={csv("shop_regions")}>
           <Grid head={["Region", "Orders", "Makers", "Shells", "Value"]} rows={data.shop.regions.map((r) => [r.label, count(r.orders), count(r.makers), shells(r.shells), dollars(r.cents)])} empty="No orders in this period." />
         </Section>
-        <Section title="Promo and base revenue" description="Orders by the shell rate they were placed at." actions={csv("shop_rates")}>
-          <Grid head={["Rate", "Orders", "Shells", "Value"]} rows={data.shop.rates.map((r) => [`$${r.rate} per shell, ${r.kind === "other" ? "earlier rate" : r.kind}`, count(r.orders), shells(r.shells), dollars(r.cents)])} empty="No orders in this period." />
+        <Section title="Earn rates used" description="Approved projects by the shells per hour they locked in." actions={csv("shop_rates")}>
+          <Grid head={["Rate", "Projects", "Shells"]} rows={data.shop.rates.map((r) => [`${r.rate} shells per hour, ${r.kind === "other" ? "earlier rate" : r.kind === "promo" ? "event" : r.kind}`, count(r.projects), shells(r.shells)])} empty="No approved projects in this period." />
         </Section>
         <Section title="Referrals" description="Links copied, who signed up through one, and who went on to earn." actions={csv("referrals")}>
           <div className="grid grid-cols-2 gap-x-6 sm:grid-cols-4 [&>*]:min-w-0">

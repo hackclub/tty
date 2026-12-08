@@ -9,7 +9,7 @@ import { FulfilmentPanel } from "@/admin/components/fulfilment"
 import { AdjustmentsSection, ModerationSection } from "@/admin/components/user-moderation"
 import { OrderTable } from "@/admin/pages/orders"
 import { useResource, type Order, type UserDetail } from "@/admin/lib/api"
-import { ago, date, displayName, hours, initials } from "@/admin/lib/format"
+import { ago, date, displayName, hours, initials, shells } from "@/admin/lib/format"
 import { Link } from "@/admin/lib/router"
 
 function Section({ title, count, children }: { title: string; count?: number; children: React.ReactNode }) {
@@ -76,10 +76,10 @@ export function UserPage({ slackId }: { slackId: string }) {
       </header>
 
       <div className="mb-8 grid grid-cols-2 gap-3 lg:grid-cols-5">
-        <Stat label="Approved" value={hours(balance.approved)} />
-        <Stat label="Adjustments" value={hours(balance.adjustments ?? 0)} />
-        <Stat label="Spent" value={hours(balance.spent)} />
-        <Stat label="Available" value={hours(balance.available)} />
+        <Stat label="Approved" value={shells(balance.approved)} />
+        <Stat label="Adjustments" value={shells(balance.adjustments ?? 0)} />
+        <Stat label="Spent" value={shells(balance.spent)} />
+        <Stat label="Available" value={shells(balance.available)} />
         <Stat
           label="Referrals"
           value={data.referrals.length}
@@ -110,7 +110,7 @@ export function UserPage({ slackId }: { slackId: string }) {
                     </div>
                     <div className="flex items-center gap-3">
                       {project.isUpdate ? <Badge variant="outline" className="border-info/40 bg-info/10 text-warn">Update</Badge> : null}
-                      {project.status === "approved" ? <span className="text-sm tabular-nums">{hours(project.approvedHours)}</span> : null}
+                      {project.status === "approved" ? <span className="text-sm tabular-nums">{shells(project.approvedShells ?? 0)}</span> : null}
                       <StatusBadge status={project.status} />
                     </div>
                   </li>

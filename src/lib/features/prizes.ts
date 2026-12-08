@@ -3,7 +3,7 @@ import { imageToAnsi } from "../ansi-image";
 import { sanitize } from "../chat-types";
 import { REGIONS, isRegion } from "../regions.mjs";
 import type { Command, Shell } from "../shell";
-import { dollars, untilText, type RateInfo } from "../shop-rate";
+import { untilText, type RateInfo } from "../shop-rate";
 
 type CatalogPrize = {
   slug: string;
@@ -12,8 +12,6 @@ type CatalogPrize = {
   image: string;
   available: boolean;
   label: string | null;
-  regularLabel: string | null;
-  regularShells: number | null;
   shells: number | null;
 };
 type Catalog = { region: string; prizes: CatalogPrize[]; rate: RateInfo };
@@ -25,8 +23,7 @@ function priceText(prize: CatalogPrize) {
 }
 
 function prizeLine(prize: CatalogPrize, n: number, width: number) {
-  const was = prize.available && prize.regularShells !== prize.shells ? dim(` (was ${short(prize.regularLabel)})`) : "";
-  return `  ${yellow(`[${n}]`.padEnd(4))} ${(prize.available ? green : dim)(priceText(prize).padEnd(width))}  ${bold(prize.name)}${was}`;
+  return `  ${yellow(`[${n}]`.padEnd(4))} ${(prize.available ? green : dim)(priceText(prize).padEnd(width))}  ${bold(prize.name)}`;
 }
 
 async function showPrize(shell: Shell, prize: CatalogPrize, n: number, width: number) {
@@ -37,9 +34,8 @@ async function showPrize(shell: Shell, prize: CatalogPrize, n: number, width: nu
 }
 
 function rateLines(shell: Shell, rate: RateInfo | null) {
-  const value = dollars(rate?.rate ?? 5);
-  shell.println(dim(`1 approved hour = 1 shell = ${value} of prize value`));
-  if (rate?.promo) shell.println(yellow(`promo: shells are worth ${value} until ${untilText(rate.promo.endsAt).toLowerCase()} (normally ${dollars(rate.baseRate)})`));
+  shell.println(dim(`every approved hour earns ${rate?.rate ?? 5} shells`));
+  if (rate?.promo) shell.println(yellow(`event: ${rate.promo.rate} shells per approved hour until ${untilText(rate.promo.endsAt).toLowerCase()} (normally ${rate.baseRate})`));
 }
 
 export const prizesCommand: Command = {

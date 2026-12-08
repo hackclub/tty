@@ -16,6 +16,9 @@ export type Project = {
   status: ProjectStatus
   reviewStage: "t1" | "t2" | null
   approvedHours: number
+  approvedShells?: number
+  baselineShells?: number
+  shellRate?: number | null
   trackedHours: number | null
   usedAi: boolean | null
   aiUsage: string
@@ -101,7 +104,7 @@ export type Analytics = {
   projects: { day: string; building: number; t1: number; t2: number; changes: number; approved: number; rejected: number }[]
   shells: { earnedBefore: number; spentBefore: number; days: { day: string; earned: number; spent: number; cents: number; orders: number }[] }
   prizes: { prize: string; name: string; orders: number; quantity: number; shells: number; cents: number }[]
-  rates: { rate: number; kind: "base" | "promo" | "other"; orders: number; shells: number; cents: number }[]
+  rates: { rate: number; kind: "base" | "promo" | "other"; projects: number; shells: number }[]
   baseRate: number
   reviews: {
     days: { day: string; t1: number; t2: number }[]

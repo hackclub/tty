@@ -57,7 +57,7 @@ export async function getRates() {
 
 function rate(value, label) {
   const n = Number(value);
-  if (!Number.isFinite(n) || n <= 0 || n > MAX_RATE || toCents(n) / 100 !== n) throw new RateError(`${label} must be a dollar amount above 0 with at most 2 decimals`);
+  if (!Number.isFinite(n) || n <= 0 || n > MAX_RATE || toCents(n) / 100 !== n) throw new RateError(`${label} must be a number of shells per approved hour above 0 with at most 2 decimals`);
   return n;
 }
 
@@ -71,11 +71,11 @@ function time(value, label) {
 export async function setRates(changes) {
   const current = await getRates();
   const next = { ...current };
-  if ("baseRate" in changes) next.baseRate = rate(changes.baseRate, "base rate");
-  if ("promoRate" in changes) next.promoRate = changes.promoRate === null ? null : rate(changes.promoRate, "promo rate");
-  if ("promoStartsAt" in changes) next.promoStartsAt = time(changes.promoStartsAt, "promo start");
-  if ("promoEndsAt" in changes) next.promoEndsAt = time(changes.promoEndsAt, "promo end");
-  if (next.promoStartsAt && next.promoEndsAt && next.promoEndsAt <= next.promoStartsAt) throw new RateError("the promo has to end after it starts");
+  if ("baseRate" in changes) next.baseRate = rate(changes.baseRate, "earn rate");
+  if ("promoRate" in changes) next.promoRate = changes.promoRate === null ? null : rate(changes.promoRate, "event rate");
+  if ("promoStartsAt" in changes) next.promoStartsAt = time(changes.promoStartsAt, "event start");
+  if ("promoEndsAt" in changes) next.promoEndsAt = time(changes.promoEndsAt, "event end");
+  if (next.promoStartsAt && next.promoEndsAt && next.promoEndsAt <= next.promoStartsAt) throw new RateError("the event has to end after it starts");
   const { rows } = await (await db()).query(
     `UPDATE shop_rates SET base_rate = $1, promo_rate = $2, promo_starts_at = $3, promo_ends_at = $4, updated_at = now() WHERE id RETURNING *`,
     [next.baseRate, next.promoRate, next.promoStartsAt, next.promoEndsAt],

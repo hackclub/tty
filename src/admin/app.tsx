@@ -60,7 +60,7 @@ const NAV: { label: string | null; items: NavItem[] }[] = [
       { to: "/unified", label: "Unified", badge: null },
       { to: "/prizes", label: "Prizes", badge: null },
       { to: "/challenges", label: "Challenges", badge: null },
-      { to: "/shop-settings", label: "Shop settings", badge: null },
+      { to: "/shop-settings", label: "Earn rates", badge: null },
       { to: "/team", label: "Team", badge: null },
       { to: "/mcp", label: "MCP", badge: null },
       { to: "/activity", label: "Activity", badge: null },
@@ -96,7 +96,7 @@ function route(path: string, role: Role | null): { title: string; page: React.Re
   if (head === "unified") return { title: "Unified", page: <UnifiedPage /> }
   if (head === "prizes") return { title: "Prizes", page: <PrizesPage /> }
   if (head === "challenges") return { title: "Challenges", page: <ChallengesPage /> }
-  if (head === "shop-settings") return { title: "Shop settings", page: <ShopSettingsPage /> }
+  if (head === "shop-settings") return { title: "Earn rates", page: <ShopSettingsPage /> }
   if (head === "system") return { title: "System", page: <SystemPage /> }
   if (head === "team") return { title: "Team", page: <TeamPage /> }
   if (head === "mcp") return { title: "MCP", page: <McpPage /> }

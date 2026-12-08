@@ -54,7 +54,6 @@ export function OrderTable({ orders, onChange, showUser = true, dim = false }: {
             <TableCell className="text-right tabular-nums">{shells(order.shells)}</TableCell>
             <TableCell className="hidden text-right sm:table-cell">
               <span className="tabular-nums">{order.valueCents !== null ? dollars(order.valueCents) : "-"}</span>
-              {order.rate !== null ? <span className="block text-xs text-faint tabular-nums">at ${order.rate}/shell</span> : null}
             </TableCell>
             <TableCell>
               <StatusBadge status={order.status} />

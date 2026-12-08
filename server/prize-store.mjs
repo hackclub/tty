@@ -3,7 +3,6 @@ import { DEFAULT_REGION, REGIONS, isRegion, regionForCountry } from "../src/lib/
 import { formatShells, orderShells, perLabel, shellsFor } from "../src/lib/shells.mjs";
 import { StoreError } from "./app-store.mjs";
 import { identityFor } from "./identity-store.mjs";
-import { getRates, rateAt } from "./rates.mjs";
 import { rsvpStore } from "./rsvp-store.mjs";
 
 const SCHEMA = `
@@ -154,16 +153,15 @@ export function regionTerms(prize, region) {
   return { available, unitValueCents: overridden ? entry.priceCents : prize.valueCents, overridden };
 }
 
-export async function priceFor(prize, region, quantity, now = new Date()) {
+export async function priceFor(prize, region, quantity) {
   const terms = regionTerms(prize, region);
   if (!terms.available) throw new StoreError(409, "this prize isn't available in your region");
-  const rate = rateAt(await getRates(), now);
   return {
     region: region ?? null,
-    rate,
+    rate: 1,
     unitValueCents: terms.unitValueCents,
     valueCents: terms.unitValueCents * quantity,
-    shells: orderShells(terms.unitValueCents, quantity, rate),
+    shells: orderShells(terms.unitValueCents, quantity),
   };
 }
 
@@ -177,7 +175,7 @@ export function unitLabel(per, shells) {
   return `${formatShells(shells)}${perLabel(per)}`;
 }
 
-export function catalogEntry(prize, region, rates, now = new Date()) {
+export function catalogEntry(prize, region) {
   const terms = regionTerms(prize, region);
   const entry = {
     slug: prize.slug,
@@ -191,25 +189,19 @@ export function catalogEntry(prize, region, rates, now = new Date()) {
     personLimit: prize.personLimit,
     physical: prize.physical,
     available: terms.available,
-    valueCents: terms.available ? terms.unitValueCents : null,
     shells: null,
-    regularShells: null,
     label: null,
-    regularLabel: null,
   };
   if (!terms.available) return entry;
-  const rate = rateAt(rates, now);
-  entry.shells = shellsFor(terms.unitValueCents, rate);
-  entry.regularShells = shellsFor(terms.unitValueCents, rates.baseRate);
+  entry.shells = shellsFor(terms.unitValueCents);
   entry.label = unitLabel(prize.per, entry.shells);
-  entry.regularLabel = unitLabel(prize.per, entry.regularShells);
   return entry;
 }
 
-export async function catalogFor(region, now = new Date()) {
+export async function catalogFor(region) {
   if (region !== null && !isRegion(region)) throw new StoreError(400, "unknown region");
-  const [prizes, rates] = await Promise.all([listPrizes(), getRates()]);
-  return prizes.map((prize) => catalogEntry(prize, region, rates, now));
+  const prizes = await listPrizes();
+  return prizes.map((prize) => catalogEntry(prize, region));
 }
 
 export async function orderedUnits(slackId, slug) {
@@ -220,7 +212,7 @@ export async function orderedUnits(slackId, slug) {
   return rows[0].n;
 }
 
-export async function quoteOrder(user, slug, quantity, now = new Date()) {
+export async function quoteOrder(user, slug, quantity) {
   const prize = await getPrize(slug);
   if (!prize || !prize.active) throw new StoreError(400, "unknown prize");
   if (!Number.isInteger(quantity) || quantity < 1 || quantity > prize.maxQuantity) {
@@ -233,7 +225,7 @@ export async function quoteOrder(user, slug, quantity, now = new Date()) {
   if (prize.physical && !region) {
     throw new StoreError(409, "tty doesn't know your country yet. log out and log in again with Hack Club Auth to share your address");
   }
-  return { prize, ...(await priceFor(prize, region, quantity, now)) };
+  return { prize, ...(await priceFor(prize, region, quantity)) };
 }
 
 export async function orderedUnitsBySlug(slackId) {

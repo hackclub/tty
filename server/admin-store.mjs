@@ -9,7 +9,8 @@ import { hackatimeStore } from "./hackatime-store.mjs";
 import { identityFor, identityStore } from "./identity-store.mjs";
 import { announceShip } from "./announce.mjs";
 import { NOTIFY, orderMessage, referralMessage, reviewMessage, sendMakerDm } from "./maker-dm.mjs";
-import { formatShells } from "../src/lib/shells.mjs";
+import { earnedShells, formatShells } from "../src/lib/shells.mjs";
+import { currentRate } from "./rates.mjs";
 import { REVIEW_SCHEMA } from "./review-schema.mjs";
 import { cachedEvidence, evidenceFlags, evidenceFor, normaliseRepoUrl } from "./review-evidence.mjs";
 import { BUSY_QUEUE_LENGTH, QUEUE_ORDER, REVIEW_GAP_MAX_MINUTES, isFastPass, perReviewMinutes, waitMinutes } from "./queue-config.mjs";
@@ -124,6 +125,9 @@ const toProject = (r) => ({
   status: r.status,
   reviewStage: r.status === "submitted" ? r.review_stage ?? "t1" : null,
   approvedHours: hours(r.approved_hours),
+  approvedShells: hours(r.approved_shells ?? 0),
+  baselineShells: hours(r.baseline_shells ?? 0),
+  shellRate: r.shell_rate === null || r.shell_rate === undefined ? null : Number(r.shell_rate),
   trackedHours: r.tracked_hours === null || r.tracked_hours === undefined ? null : hours(r.tracked_hours),
   usedAi: typeof r.used_ai === "boolean" ? r.used_ai : null,
   screenshotUrl: r.screenshot_url ?? "",
@@ -314,7 +318,13 @@ function relatedProjects(project, all) {
 
 export function databaseFlags(project, related, viewer) {
   const flags = [];
-  if (viewer && viewer === project.user.slackId) flags.push(flag("SELF_REVIEW", "blocking", "This is your own project", "Admins can't review their own work.", "Leave it for another reviewer."));
+  if (viewer && viewer === project.user.slackId) {
+    flags.push(
+      ownerIds().has(viewer)
+        ? flag("SELF_REVIEW", "warning", "This is your own project", "You're an owner, so you can review it. The decision is logged as a self review.", "Review it as strictly as anyone else's.")
+        : flag("SELF_REVIEW", "blocking", "This is your own project", "Only owners can review their own work.", "Leave it for another reviewer."),
+    );
+  }
   if (!project.codeUrl) flags.push(flag("NO_CODE_URL", "blocking", "No code URL", "The project has no repository link.", "Request changes: the maker needs to add a public repo."));
   if (!project.demoUrl) flags.push(flag("NO_DEMO_URL", "blocking", "No playable URL", "There's nothing for anyone to try.", "Request changes: ask for a package, a release build or a hosted demo."));
   const screenshot = screenshotUrlProblem(project.screenshotUrl);
@@ -664,7 +674,7 @@ class AdminStore {
     if (!before.rows[0]) throw new StoreError(404, "project not found");
     const current = toProject(before.rows[0]);
     if (current.status !== "submitted") return { claim: current.claim };
-    if (current.user.slackId === actor.slackId) throw new StoreError(409, "you can't review your own project");
+    if (current.user.slackId === actor.slackId && !ownerIds().has(actor.slackId)) throw new StoreError(409, "only owners can review their own project");
     if (current.reviewStage === "t2" && !SAME_REVIEWER_BOTH_STAGES && (await this.t1Approver(db, id)) === actor.slackId) {
       throw new StoreError(409, "you approved this in T1, so someone else has to do T2");
     }
@@ -713,7 +723,7 @@ class AdminStore {
       const found = await client.query("SELECT slack_id FROM projects WHERE id = $1", [id]);
       if (!found.rows[0]) throw new StoreError(404, "project not found");
       const slackId = found.rows[0].slack_id;
-      if (slackId === actor.slackId) throw new StoreError(409, "you can't review your own project");
+      if (slackId === actor.slackId && !ownerIds().has(actor.slackId)) throw new StoreError(409, "only owners can review their own project");
       await lockBalance(client, slackId);
       const locked = await client.query(`${PROJECT_SELECT} WHERE p.id = $1 FOR UPDATE OF p`, [id]);
       const project = toProject(locked.rows[0]);
@@ -793,8 +803,8 @@ class AdminStore {
       if (decision === "reverted") {
         const balance = await balanceWith(client, slackId);
         const bonus = await challengeOutstanding(client, id);
-        if (hours(balance.available - project.approvedHours - bonus) < 0) {
-          throw new StoreError(409, `reverting takes back ${formatShells(hours(project.approvedHours + bonus))} but the maker only has ${formatShells(balance.available)} unspent`);
+        if (hours(balance.available - project.approvedShells - bonus) < 0) {
+          throw new StoreError(409, `reverting takes back ${formatShells(hours(project.approvedShells + bonus))} but the maker only has ${formatShells(balance.available)} unspent`);
         }
       }
 
@@ -814,6 +824,8 @@ class AdminStore {
         statusBefore: project.status,
         stageBefore: project.reviewStage,
         approvedHoursBefore: project.approvedHours,
+        approvedShellsBefore: project.approvedShells,
+        shellRate: project.shellRate,
         isUpdate: project.isUpdate,
         baselineHours: project.baselineHours,
         updateNote: project.updateNote,
@@ -867,16 +879,20 @@ class AdminStore {
 
       let next = TRANSITIONS[`${where}:${decision}`];
       let storedHours = fields.approvedHours ?? 0;
+      let storedShells = 0;
+      const rate = project.shellRate ?? (await currentRate());
       let trackedBaseline = null;
       let stillUpdate = project.isUpdate;
       if (where === "t2" && decision === "approved") {
         const total = evidence?.hackatime?.status === "ok" ? hours(evidence.hackatime.totalSeconds / 3600) : null;
         trackedBaseline = total ?? hours(project.trackedBaseline + fields.trackedHours);
         if (project.isUpdate) storedHours = hours(project.baselineHours + fields.approvedHours);
+        storedShells = hours((project.isUpdate ? project.baselineShells : 0) + earnedShells(fields.approvedHours, rate));
         stillUpdate = false;
       } else if (project.isUpdate && next.status === "rejected") {
         next = { status: "approved", stage: null };
         storedHours = project.baselineHours;
+        storedShells = project.baselineShells;
         stillUpdate = false;
       } else if (decision === "reverted") {
         stillUpdate = false;
@@ -885,6 +901,8 @@ class AdminStore {
         `UPDATE projects SET status = $2,
            review_stage = $3,
            approved_hours = CASE WHEN $2 = 'approved' THEN $4::numeric WHEN $2 = 'submitted' AND status = 'approved' THEN 0 ELSE approved_hours END,
+           approved_shells = CASE WHEN $2 = 'approved' THEN $12::numeric WHEN $2 = 'submitted' AND status = 'approved' THEN 0 ELSE approved_shells END,
+           shell_rate = coalesce(shell_rate, $13::numeric),
            is_update = $10,
            tracked_baseline = coalesce($11::numeric, tracked_baseline),
            tracked_hours = coalesce($5, tracked_hours),
@@ -907,6 +925,8 @@ class AdminStore {
           decision === "reverted" ? actor.slackId : null,
           stillUpdate,
           trackedBaseline,
+          storedShells,
+          rate,
         ],
       );
       await writeLog(client, actor, `review.${stage}.${decision}`, `project:${id}`, slackId, {
@@ -915,9 +935,10 @@ class AdminStore {
         from: where,
         to: next.status === "submitted" ? next.stage : next.status,
         ...(project.isUpdate && { update: true, baselineHours: project.baselineHours }),
-        ...(fields.approvedHours !== null && { trackedHours: fields.trackedHours, approvedHours: fields.approvedHours }),
-        ...(decision === "reverted" && { approvedHoursBefore: project.approvedHours }),
+        ...(fields.approvedHours !== null && { trackedHours: fields.trackedHours, approvedHours: fields.approvedHours, shellRate: rate, approvedShells: storedShells, ...(project.shellRate === null && { shellRateFallback: true }) }),
+        ...(decision === "reverted" && { approvedHoursBefore: project.approvedHours, approvedShellsBefore: project.approvedShells }),
         ...(challengeUncapped && { challengeHours: fields.challengeHours, challengeUncapped: true }),
+        ...(slackId === actor.slackId && { selfReview: true }),
         ...(noteToMaker && { noteToMaker }),
         ...(internalNote && { note: internalNote }),
       });
@@ -926,7 +947,7 @@ class AdminStore {
       if (stage === "t2" && decision === "approved") referralReward = await grantReferralReward(client, slackId, actor);
       if (stage === "t2" && decision === "approved" && project.challengeMultiplier > 1 && fields.approvedHours > 0) {
         const bonusHours = Math.min(fields.challengeHours, fields.approvedHours);
-        const bonus = hours(bonusHours * (project.challengeMultiplier - 1));
+        const bonus = hours(bonusHours * (project.challengeMultiplier - 1) * rate);
         if (bonus > 0) {
           const granted = await insertAdjustment(client, {
             slackId,
@@ -938,7 +959,7 @@ class AdminStore {
           });
           if (granted) {
             challengeBonus = bonus;
-            await writeLog(client, actor, "challenge.bonus", `project:${id}`, slackId, { challenge: project.challenge.slug, multiplier: project.challengeMultiplier, approvedHours: fields.approvedHours, challengeHours: bonusHours, shells: bonus });
+            await writeLog(client, actor, "challenge.bonus", `project:${id}`, slackId, { challenge: project.challenge.slug, multiplier: project.challengeMultiplier, approvedHours: fields.approvedHours, shellRate: rate, challengeHours: bonusHours, shells: bonus });
           }
         }
       }
@@ -958,6 +979,8 @@ class AdminStore {
         name: project.name,
         noteToMaker,
         approvedHours: fields.approvedHours,
+        approvedShells: fields.approvedHours === null ? null : earnedShells(fields.approvedHours, rate),
+        totalApprovedShells: storedShells,
         isUpdate: project.isUpdate,
         challengeBonus,
         referralReward,
@@ -970,7 +993,7 @@ class AdminStore {
       await announceShip(id, { actor, isUpdate: result.isUpdate });
     }
     const dm = NOTIFY.has(`${stage}:${decision}`)
-      ? await notifyMaker(db, result, reviewMessage({ decision, project: result.name, approvedHours: result.approvedHours, note: result.noteToMaker, appUrl, isUpdate: result.isUpdate, challengeBonus: result.challengeBonus }))
+      ? await notifyMaker(db, result, reviewMessage({ decision, project: result.name, approvedShells: result.approvedShells, note: result.noteToMaker, appUrl, isUpdate: result.isUpdate, challengeBonus: result.challengeBonus }))
       : null;
     if (result.referralReward) {
       const reward = result.referralReward;
@@ -979,6 +1002,7 @@ class AdminStore {
     const updated = await db.query(`${PROJECT_SELECT} WHERE p.id = $1`, [id]);
     return {
       project: toProject(updated.rows[0]),
+      approvedShells: result.approvedShells,
       balance: result.balance,
       dm,
       next: decision === "reverted" ? null : await this.nextForReview(db, actor.slackId, id, stage),
@@ -1116,7 +1140,7 @@ class AdminStore {
       referrals: "referrals DESC, u.slack_id",
     };
     const base = `WITH u AS (SELECT slack_id FROM rsvps UNION SELECT slack_id FROM projects UNION SELECT slack_id FROM orders),
-      p AS (SELECT slack_id, count(*)::int AS projects, coalesce(sum(approved_hours) FILTER (WHERE status = 'approved' OR is_update), 0) AS approved FROM projects GROUP BY slack_id),
+      p AS (SELECT slack_id, count(*)::int AS projects, coalesce(sum(approved_shells) FILTER (WHERE status = 'approved' OR is_update), 0) AS approved FROM projects GROUP BY slack_id),
       a AS (SELECT slack_id, sum(amount) AS adjustments FROM shell_adjustments GROUP BY slack_id),
       bn AS (SELECT slack_id FROM bans WHERE lifted_at IS NULL),
       fl AS (SELECT slack_id, count(*)::int AS flags FROM user_flags WHERE cleared_at IS NULL GROUP BY slack_id),

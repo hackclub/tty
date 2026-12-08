@@ -1,8 +1,7 @@
 import { pixelate } from "../lib/ansi-image";
 import { loadMe, setUpSite } from "./site";
 import { track } from "../lib/track";
-import { formatShells, perLabel, shellsFor } from "../lib/shells.mjs";
-import { dollars, promoText, whenPromoEnds, type RateInfo } from "../lib/shop-rate";
+import { earnText, whenPromoEnds, type RateInfo } from "../lib/shop-rate";
 
 type ShopPrize = {
   slug: string;
@@ -13,8 +12,7 @@ type ShopPrize = {
   category: string;
   per: string | null;
   available: boolean;
-  valueCents: number | null;
-  regularLabel: string | null;
+  label: string | null;
 };
 type Catalog = { region: string; prizes: ShopPrize[]; rate: RateInfo };
 
@@ -25,7 +23,7 @@ const SECTIONS = [(p: ShopPrize) => p.category !== "game", (p: ShopPrize) => p.c
 
 const priceTag = (p: ShopPrize, cls = "") =>
   p.available
-    ? `<s data-regular hidden></s><span data-price data-value-cents="${p.valueCents}" data-per="${esc(p.per ?? "")}">${esc(p.regularLabel ?? "")}</span>`
+    ? `<span data-price>${esc(p.label ?? "")}</span>`
     : `<span class="na${cls}">not available in your region</span>`;
 
 function tileHtml(p: ShopPrize, index: number) {
@@ -236,22 +234,11 @@ if (orderLabel) {
 
 function applyRate(rate: RateInfo) {
   const rateText = document.querySelector<HTMLElement>("[data-rate]");
-  if (rateText) rateText.textContent = dollars(rate.rate);
+  if (rateText) rateText.textContent = String(rate.rate);
   const promo = document.querySelector<HTMLElement>("[data-promo]");
   if (promo) {
-    promo.textContent = promoText(rate);
+    promo.textContent = earnText(rate);
     promo.hidden = !rate.promo;
-  }
-  for (const price of document.querySelectorAll<HTMLElement>("[data-price][data-value-cents]")) {
-    const value = Number(price.dataset.valueCents);
-    if (!value) continue;
-    const label = (r: number) => `${formatShells(shellsFor(value, r))}${perLabel(price.dataset.per || null)}`;
-    price.textContent = label(rate.rate);
-    const regular = price.previousElementSibling;
-    if (regular instanceof HTMLElement && regular.hasAttribute("data-regular")) {
-      regular.textContent = label(rate.baseRate);
-      regular.hidden = rate.rate === rate.baseRate;
-    }
   }
 }
 

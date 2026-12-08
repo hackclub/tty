@@ -5,7 +5,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/admin/components/ui/table"
 import { Empty, ExternalLink, Failure, PageHeader, Pager, Panel, RowsSkeleton, SearchBox, StatusBadge, Toolbar, UserLink } from "@/admin/components/common"
 import { query, useResource, type Paged, type Project } from "@/admin/lib/api"
-import { ago, dateTime, hours } from "@/admin/lib/format"
+import { ago, dateTime, hours, shells } from "@/admin/lib/format"
 import { Link, useQueryState } from "@/admin/lib/router"
 
 const STATUSES = [
@@ -87,7 +87,7 @@ export function ProjectsPage() {
                       <StatusBadge status={project.status} />
                     </TableCell>
                     <TableCell className="text-right tabular-nums">
-                      {project.status === "approved" ? hours(project.approvedHours) : project.trackedHours !== null ? <span className="text-muted-foreground">{hours(project.trackedHours)} tracked</span> : <span className="text-faint">-</span>}
+                      {project.status === "approved" ? `${hours(project.approvedHours)}, ${shells(project.approvedShells ?? 0)}` : project.trackedHours !== null ? <span className="text-muted-foreground">{hours(project.trackedHours)} tracked</span> : <span className="text-faint">-</span>}
                     </TableCell>
                     <TableCell className="hidden text-muted-foreground lg:table-cell" title={dateTime(project.updatedAt)}>
                       {ago(project.updatedAt)}

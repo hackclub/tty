@@ -14,6 +14,8 @@ type Project = {
   hackatimeProjects: string[];
   status: string;
   approvedHours: number;
+  approvedShells?: number;
+  shellRate?: number | null;
   usedAi: boolean | null;
   aiUsage: string;
   makerNote?: string;
@@ -59,7 +61,7 @@ function list(shell: Shell, { projects, queue, challenges = [] }: Data) {
   if (!projects.length) return shell.println(dim(`no projects yet, add one at ${link(new URL("/me/projects", location.origin).href, "/me/projects")}`));
   const width = Math.max(...projects.map((p) => sanitize(p.name).length));
   for (const [i, project] of projects.entries()) {
-    const hours = project.status === "approved" ? `${project.approvedHours}h approved` : "";
+    const hours = project.status === "approved" ? `${project.approvedShells ?? 0} shells earned` : "";
     shell.println(`  ${yellow(`[${i + 1}]`.padEnd(5))}${bold(sanitize(project.name).padEnd(width))}  ${statusText(project)}${hours ? `  ${dim(hours)}` : ""}`);
     for (const extra of [queueLine(project), challengeLine(project, challenges)]) if (extra) shell.println(`       ${dim(extra)}`);
     note(shell, project, "       ");
@@ -75,7 +77,8 @@ function detail(shell: Shell, project: Project, challenges: Challenge[]) {
   const row = (label: string, value: string) => shell.println(`${label.padEnd(12)}${value}`);
   shell.println(bold(sanitize(project.name)));
   row("status", statusText(project));
-  if (project.status === "approved") row("approved", `${project.approvedHours}h`);
+  if (project.status === "approved") row("earned", `${project.approvedShells ?? 0} shells (${project.approvedHours}h)`);
+  if (typeof project.shellRate === "number" && project.status !== "rejected") row("rate", `${project.shellRate} shells per approved hour, locked in when shipped`);
   const queued = queueLine(project);
   if (queued) row("queue", queued.replace(/^queue /, ""));
   const challenge = challengeLine(project, challenges);

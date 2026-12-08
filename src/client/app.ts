@@ -1,7 +1,7 @@
 import { initial, setUpSite } from "./site";
 import { track } from "../lib/track";
-import { formatShells, orderShells, perLabel, shellsFor } from "../lib/shells.mjs";
-import { dollars, promoText, whenPromoEnds, type RateInfo } from "../lib/shop-rate";
+import { formatShells, perLabel } from "../lib/shells.mjs";
+import { earnText, loadRate, whenPromoEnds, type RateInfo } from "../lib/shop-rate";
 import { BUSY_LINE, formatWait } from "../lib/queue-wait.mjs";
 
 type Balance = { approved: number; adjustments?: number; spent: number; available: number };
@@ -15,6 +15,9 @@ type Project = {
   hackatimeProjects: string[];
   status: ProjectStatus;
   approvedHours: number;
+  approvedShells?: number;
+  baselineShells?: number;
+  shellRate?: number | null;
   makerNote?: string;
   isUpdate?: boolean;
   updates?: number;
@@ -46,7 +49,7 @@ type Prize = {
   ordered?: number;
   physical: boolean;
   available: boolean;
-  valueCents: number | null;
+  shells: number | null;
 };
 type RegionInfo = { code: string; label: string };
 type Account = {
@@ -233,6 +236,9 @@ async function mePage() {
       location.href = "/";
     }),
   );
+  void loadRate().then((current) => {
+    if (current) fill("[data-rate]", String(current.rate));
+  });
   const account = await api<Account>("/api/account");
   showIdentityNotice(account);
   const name = account.user.name.trim();
@@ -820,7 +826,7 @@ async function projectsPage() {
   }
 
   function row(project: Project) {
-    const label = project.status === "approved" ? `${PROJECT_STATUS.approved}, ${hours(project.approvedHours)}` : project.isUpdate && project.status === "submitted" ? "Update in review" : PROJECT_STATUS[project.status] ?? project.status;
+    const label = project.status === "approved" ? `${PROJECT_STATUS.approved}, ${formatShells(project.approvedShells ?? 0)}` : project.isUpdate && project.status === "submitted" ? "Update in review" : PROJECT_STATUS[project.status] ?? project.status;
     const info = h(
       "div",
       {},
@@ -841,7 +847,10 @@ async function projectsPage() {
     const note = project.makerNote?.trim();
     if (note) info.append(h("div", { class: "review-note", "data-status": project.status }, h("p", { class: "review-label" }, "Note from your reviewer"), h("p", {}, note)));
     if (project.isUpdate && project.updateNote) {
-      info.append(h("p", { class: "review-line" }, `Update in review (${hours(project.baselineHours ?? 0)} already approved stay in your balance): ${project.updateNote}`));
+      info.append(h("p", { class: "review-line" }, `Update in review (${formatShells(project.baselineShells ?? 0)} already earned stay in your balance): ${project.updateNote}`));
+    }
+    if (typeof project.shellRate === "number" && project.status !== "rejected") {
+      info.append(h("p", { class: "review-line" }, `${project.status === "approved" ? "Earned" : "Earns"} ${project.shellRate} shells per approved hour, locked in when you shipped.`));
     }
     const line = REVIEW_LINE[project.status];
     if (line) info.append(h("p", { class: "review-line" }, line));
@@ -1045,13 +1054,11 @@ async function shopPage() {
   const empty = $("[data-empty]");
   const zeroNotice = $("[data-zero]");
   const promoNotice = $("[data-promo]");
-  const rateText = $("[data-rate]");
   const regionNotice = $("[data-region]");
   const grid = $("ul[data-prizes]");
   type Tile = {
     prize: Prize;
     price: HTMLElement | null;
-    regular: HTMLElement | null;
     qty: HTMLSelectElement | null;
     button: HTMLButtonElement | null;
     blocked: string;
@@ -1067,9 +1074,9 @@ async function shopPage() {
     if (prize.per === "month") return plural(q, "month");
     return prize.per ? `$${Number(prize.per.slice(1)) * q}` : String(q);
   };
-  const unitCents = (tile: Tile) => tile.prize.valueCents ?? 0;
+  const unitShells = (tile: Tile) => tile.prize.shells ?? 0;
   const quantity = (tile: Tile) => Number(tile.qty?.value ?? 1);
-  const cost = (tile: Tile) => orderShells(unitCents(tile), quantity(tile), rate.rate);
+  const cost = (tile: Tile) => round(unitShells(tile) * quantity(tile));
   const remaining = (prize: Prize) => (prize.personLimit === null ? prize.maxQuantity : Math.max(0, Math.min(prize.maxQuantity, prize.personLimit - (prize.ordered ?? 0))));
 
   function refreshTile(tile: Tile) {
@@ -1087,20 +1094,16 @@ async function shopPage() {
     tiles.forEach(refreshTile);
   }
 
-  function priceLabel(tile: Tile, r: number) {
-    return `${formatShells(shellsFor(unitCents(tile), r))}${perLabel(tile.prize.per)}`;
+  function priceLabel(tile: Tile) {
+    return `${formatShells(unitShells(tile))}${perLabel(tile.prize.per)}`;
   }
 
   function showPrices() {
     for (const tile of tiles) {
       if (!tile.price) continue;
-      tile.price.textContent = priceLabel(tile, rate.rate);
-      if (tile.regular) {
-        tile.regular.textContent = priceLabel(tile, rate.baseRate);
-        tile.regular.hidden = rate.rate === rate.baseRate;
-      }
+      tile.price.textContent = priceLabel(tile);
       for (const option of tile.qty?.options ?? []) {
-        option.textContent = option.textContent!.replace(/\([^)]*\)$/, `(${formatShells(orderShells(unitCents(tile), Number(option.value), rate.rate))})`);
+        option.textContent = option.textContent!.replace(/\([^)]*\)$/, `(${formatShells(round(unitShells(tile) * Number(option.value)))})`);
       }
       refreshTile(tile);
     }
@@ -1108,23 +1111,21 @@ async function shopPage() {
 
   function applyRate(next: RateInfo) {
     rate = next;
-    rateText.textContent = dollars(rate.rate);
-    promoNotice.textContent = promoText(rate);
+    promoNotice.textContent = earnText(rate);
     promoNotice.hidden = !rate.promo;
     showPrices();
   }
 
   function prizeTile(prize: Prize): { li: HTMLElement; tile: Tile } {
-    const tile: Tile = { prize, price: null, regular: null, qty: null, button: null, blocked: "" };
+    const tile: Tile = { prize, price: null, qty: null, button: null, blocked: "" };
     const left = remaining(prize);
     const children: Node[] = [
       h("div", { class: "pic" }, h("img", { src: prize.image, alt: "", loading: "lazy", decoding: "async" })),
       h("h3", {}, prize.name),
     ];
     if (prize.available) {
-      tile.regular = h("s", { hidden: "" });
       tile.price = h("span", {});
-      children.push(h("p", { class: "cost" }, tile.regular, tile.price));
+      children.push(h("p", { class: "cost" }, tile.price));
     } else {
       children.push(h("p", { class: "cost unavailable" }, "Not available in your region"));
     }

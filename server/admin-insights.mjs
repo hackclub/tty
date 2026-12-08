@@ -1,6 +1,5 @@
 import { ACTIVE_REFERRAL_HOURS, StoreError } from "./app-store.mjs";
 import { adminStore, PAGE_SIZE } from "./admin-store.mjs";
-import { BASE_RATE, HOUR_VALUE_CENTS } from "../src/lib/shells.mjs";
 import { getRates } from "./rates.mjs";
 
 export const RANGES = { "7d": 7, "30d": 30, all: null };
@@ -35,8 +34,7 @@ const utcDay = (column) => `to_char(${column} AT TIME ZONE 'UTC', 'YYYY-MM-DD')`
 const FROM_START = "($1::date::timestamp AT TIME ZONE 'UTC')";
 const DAYS = "WITH days AS (SELECT to_char(d, 'YYYY-MM-DD') AS day FROM generate_series($1::date, $2::date, interval '1 day') AS d)";
 
-const ORDER_VALUE = `coalesce(value_cents, round(hours * ${HOUR_VALUE_CENTS}))`;
-const ORDER_RATE = `coalesce(rate, ${BASE_RATE})`;
+const ORDER_VALUE = `coalesce(value_cents, round(hours * 100))`;
 
 const FURTHEST = `max(CASE
   WHEN status = 'approved' THEN 6
@@ -116,8 +114,8 @@ export function analytics(range) {
         args,
       ),
       db.query(
-        `${DAYS}, e AS (SELECT ${utcDay("reviewed_at")} AS day, approved_hours FROM projects WHERE status = 'approved' AND reviewed_at >= ${FROM_START})
-         SELECT days.day, coalesce(sum(e.approved_hours), 0) AS hours FROM days LEFT JOIN e ON e.day = days.day GROUP BY days.day ORDER BY days.day`,
+        `${DAYS}, e AS (SELECT ${utcDay("reviewed_at")} AS day, approved_shells FROM projects WHERE status = 'approved' AND reviewed_at >= ${FROM_START})
+         SELECT days.day, coalesce(sum(e.approved_shells), 0) AS hours FROM days LEFT JOIN e ON e.day = days.day GROUP BY days.day ORDER BY days.day`,
         args,
       ),
       db.query(
@@ -128,7 +126,7 @@ export function analytics(range) {
       ),
       db.query(
         `SELECT
-           (SELECT coalesce(sum(approved_hours), 0) FROM projects WHERE status = 'approved' AND (reviewed_at IS NULL OR reviewed_at < ${FROM_START})) AS earned,
+           (SELECT coalesce(sum(approved_shells), 0) FROM projects WHERE status = 'approved' AND (reviewed_at IS NULL OR reviewed_at < ${FROM_START})) AS earned,
            (SELECT coalesce(sum(hours), 0) FROM orders WHERE status IN ('pending', 'fulfilled') AND created_at < ${FROM_START}) AS spent`,
         [start],
       ),
@@ -173,8 +171,8 @@ export function analytics(range) {
         [start],
       ),
       db.query(
-        `SELECT ${ORDER_RATE} AS rate, count(*)::int AS orders, sum(hours) AS shells, sum(${ORDER_VALUE})::int AS cents
-         FROM orders WHERE status IN ('pending', 'fulfilled') AND created_at >= ${FROM_START} GROUP BY 1 ORDER BY 1`,
+        `SELECT shell_rate AS rate, count(*)::int AS projects, sum(approved_shells) AS shells
+         FROM projects WHERE status = 'approved' AND shell_rate IS NOT NULL AND reviewed_at >= ${FROM_START} GROUP BY 1 ORDER BY 1`,
         [start],
       ),
       getRates(),
@@ -206,9 +204,8 @@ export function analytics(range) {
       rates: rates.rows.map((r) => ({
         rate: Number(r.rate),
         kind: Number(r.rate) === settings.baseRate ? "base" : settings.promoRate !== null && Number(r.rate) === settings.promoRate ? "promo" : "other",
-        orders: r.orders,
+        projects: r.projects,
         shells: hours(r.shells),
-        cents: r.cents,
       })),
       baseRate: settings.baseRate,
       reviews: {

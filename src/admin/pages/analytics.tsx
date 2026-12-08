@@ -193,7 +193,7 @@ export function AnalyticsPage() {
           <div className="grid gap-6 lg:grid-cols-2">
             <Section
               title="Hours approved and shells spent"
-              description={`1 approved hour is 1 shell. ${hours2(totals.earned)} approved and ${shells(totals.spent)} spent in this period.`}
+              description={`${shells(totals.earned)} earned and ${shells(totals.spent)} spent in this period.`}
               actions={<Segmented label="Shells view" value={shellMode} options={MODES} onChange={setShellMode} />}
             >
               <DayChart data={shellData} series={SHELL_SERIES} kind={shellMode === "day" ? "bar" : "line"} height={240} decimals />
@@ -226,19 +226,17 @@ export function AnalyticsPage() {
                 <p className="text-sm text-muted-foreground">No orders in this period.</p>
               )}
             </Section>
-            <Section title="Rate used" description={`Base rate is $${data.baseRate} per shell. A higher promo rate makes prizes cheaper in shells.`}>
+            <Section title="Earn rate used" description={`Approved projects by the shells per hour they locked in. The base rate is ${data.baseRate}.`}>
               {data.rates.length ? (
                 <ul className="grid gap-3">
                   {data.rates.map((r) => (
                     <li key={r.rate} className="flex items-baseline justify-between gap-3 text-sm">
                       <span>
-                        ${r.rate} per shell <span className="text-xs text-faint">{r.kind === "other" ? "earlier rate" : r.kind}</span>
+                        {r.rate} shells per hour <span className="text-xs text-faint">{r.kind === "other" ? "earlier rate" : r.kind}</span>
                       </span>
                       <span className="text-right tabular-nums">
-                        <span className="font-medium">{count(r.orders)} orders</span>
-                        <span className="block text-xs text-faint">
-                          {dollars(r.cents)}, {shells(r.shells)}
-                        </span>
+                        <span className="font-medium">{count(r.projects)} projects</span>
+                        <span className="block text-xs text-faint">{shells(r.shells)}</span>
                       </span>
                     </li>
                   ))}

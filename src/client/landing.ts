@@ -1,5 +1,5 @@
 import { initial, loadMe, setUpSite, type Slack } from "./site";
-import { dollars, loadRate, promoText } from "../lib/shop-rate";
+import { earnText, loadRate } from "../lib/shop-rate";
 
 const NAMES = ["ghos", "alacri", "ki", ""];
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -76,10 +76,10 @@ if (prefix && sizer && !matchMedia("(prefers-reduced-motion: reduce)").matches) 
 void loadRate().then((rate) => {
   if (!rate) return;
   const rateText = document.querySelector<HTMLElement>("[data-rate]");
-  if (rateText) rateText.textContent = dollars(rate.rate);
+  if (rateText) rateText.textContent = String(rate.rate);
   const promo = document.querySelector<HTMLElement>("[data-promo]");
   if (promo) {
-    promo.textContent = promoText(rate);
+    promo.textContent = earnText(rate);
     promo.hidden = !rate.promo;
   }
 });

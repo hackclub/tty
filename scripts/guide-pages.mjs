@@ -1,7 +1,7 @@
 import { Marked } from "marked";
 import { createHighlighter } from "shiki";
 import { REGIONS } from "../src/lib/regions.mjs";
-import { HOUR_VALUE_CENTS, formatDollars } from "../src/lib/shells.mjs";
+import { BASE_RATE } from "../src/lib/shells.mjs";
 import { ARROW_ICON, BASE_CSS, headTags, tabBar } from "./site-layout.mjs";
 
 const CODE_BACKGROUND = "#0f0f11";
@@ -366,7 +366,7 @@ export function renderShop({ origin, iconVersion, script }) {
 <header class="shop-head">
 <div>
 <h1>Shop</h1>
-<p class="lede">Everything you can get for the shells you earn in tty. Every approved hour earns 1 shell, worth <span data-rate>${formatDollars(HOUR_VALUE_CENTS)}</span> in prizes.</p>
+<p class="lede">Everything you can get for the shells you earn in tty. Every approved hour earns <span data-rate>${BASE_RATE}</span> shells.</p>
 <p class="promo" data-promo hidden></p>
 </div>
 <div class="head-end">

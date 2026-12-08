@@ -35,7 +35,7 @@ export const LOG_FIELDS = ["id", "actor", "action", "target", "details", "at", "
 
 export const orderOutput = (order) => pick(order, ORDER_FIELDS);
 
-const PROJECT_FIELDS = ["id", "name", "description", "codeUrl", "demoUrl", "hackatimeProjects", "status", "reviewStage", "approvedHours", "trackedHours", "usedAi", "screenshotUrl", "aiUsage", "makerNote", "isUpdate", "updates", "updateNote", "baselineHours", "trackedBaseline", "pinnedSha", "pinnedUrl", "pinnedBranch", "pinnedAt", "repoCheck", "claimedHours", "fastPass", "challengeMultiplier", "challenge", "userBanned", "submittedAt", "reviewedAt", "reviewer", "claim", "createdAt", "updatedAt", "user"];
+const PROJECT_FIELDS = ["id", "name", "description", "codeUrl", "demoUrl", "hackatimeProjects", "status", "reviewStage", "approvedHours", "approvedShells", "baselineShells", "shellRate", "trackedHours", "usedAi", "screenshotUrl", "aiUsage", "makerNote", "isUpdate", "updates", "updateNote", "baselineHours", "trackedBaseline", "pinnedSha", "pinnedUrl", "pinnedBranch", "pinnedAt", "repoCheck", "claimedHours", "fastPass", "challengeMultiplier", "challenge", "userBanned", "submittedAt", "reviewedAt", "reviewer", "claim", "createdAt", "updatedAt", "user"];
 const logOutput = (entries) => pickAll(redactSecrets(entries), LOG_FIELDS);
 
 export const orderDetailOutput = (detail) => ({

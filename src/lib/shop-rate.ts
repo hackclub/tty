@@ -1,5 +1,3 @@
-import { formatDollars, toCents } from "./shells.mjs";
-
 export type RateInfo = { rate: number; baseRate: number; promo: { rate: number; startsAt: string; endsAt: string } | null };
 
 export async function loadRate(): Promise<RateInfo | null> {
@@ -13,15 +11,13 @@ export async function loadRate(): Promise<RateInfo | null> {
   }
 }
 
-export const dollars = (rate: number) => formatDollars(toCents(rate));
-
 export function untilText(iso: string) {
   return new Date(iso).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 }
 
-export function promoText(info: RateInfo) {
+export function earnText(info: RateInfo) {
   if (!info.promo) return "";
-  return `Every hour is worth ${dollars(info.promo.rate)} until ${untilText(info.promo.endsAt)}, instead of ${dollars(info.baseRate)}.`;
+  return `Every approved hour earns ${info.promo.rate} shells until ${untilText(info.promo.endsAt)}, instead of ${info.baseRate}.`;
 }
 
 export function whenPromoEnds(info: RateInfo, callback: () => void) {

@@ -3,7 +3,6 @@ import { adminStore } from "./admin-store.mjs";
 import { getRates, rateAt } from "./rates.mjs";
 import { refreshTraffic } from "./traffic.mjs";
 import { REGIONS, regionForCountry } from "../src/lib/regions.mjs";
-import { BASE_RATE, HOUR_VALUE_CENTS } from "../src/lib/shells.mjs";
 
 export const TRAFFIC_RANGES = { "24h": 1, "7d": 7, "30d": 30, all: null, custom: null };
 export const TRAFFIC_TABLES = [
@@ -31,7 +30,7 @@ const DAY_MS = 86_400_000;
 const MAX_DAYS = 730;
 const CACHE_MS = 30_000;
 const TOP = 25;
-const ORDER_VALUE = `coalesce(value_cents, round(hours * ${HOUR_VALUE_CENTS}))`;
+const ORDER_VALUE = `coalesce(value_cents, round(hours * 100))`;
 const DAYS = "WITH days AS (SELECT to_char(d, 'YYYY-MM-DD') AS day FROM generate_series($1::date, $2::date, interval '1 day') AS d)";
 const FROM_START = "($1::date::timestamp AT TIME ZONE 'UTC')";
 const TO_END = "(($2::date + 1)::timestamp AT TIME ZONE 'UTC')";
@@ -147,6 +146,7 @@ async function shellsOverview(db) {
     db.query(
       `SELECT
          (SELECT coalesce(sum(approved_hours), 0) FROM projects WHERE status = 'approved' OR is_update) AS approved,
+         (SELECT coalesce(sum(approved_shells), 0) FROM projects WHERE status = 'approved' OR is_update) AS approved_shells,
          (SELECT coalesce(sum(amount) FILTER (WHERE amount > 0), 0) FROM shell_adjustments) AS bonus,
          (SELECT coalesce(sum(-amount) FILTER (WHERE amount < 0), 0) FROM shell_adjustments) AS clawed,
          (SELECT coalesce(sum(hours), 0) FROM orders WHERE status IN ('pending', 'fulfilled')) AS spent,
@@ -156,12 +156,10 @@ async function shellsOverview(db) {
     getRates(),
   ]);
   const t = totals.rows[0];
-  const issued = hours(Number(t.approved) + Number(t.bonus));
+  const issued = hours(Number(t.approved_shells) + Number(t.bonus));
   const spent = hours(t.spent);
   const clawed = hours(t.clawed);
   const outstanding = Math.max(0, hours(issued - clawed - spent));
-  const current = rateAt(rates);
-  const worst = Math.max(rates.baseRate, rates.promoRate ?? 0);
   return {
     issued,
     approvedHours: hours(t.approved),
@@ -170,17 +168,13 @@ async function shellsOverview(db) {
     spent,
     outstanding,
     reserved: hours(t.reserved),
-    rate: current,
+    rate: rateAt(rates),
     baseRate: rates.baseRate,
     promoRate: rates.promoRate,
-    liabilityCents: Math.round(outstanding * rates.baseRate * 100),
-    liabilityAtCurrentCents: Math.round(outstanding * current * 100),
-    worstCaseCents: Math.round(outstanding * worst * 100),
-    spentCents: Math.round(spent * rates.baseRate * 100),
+    liabilityCents: Math.round(outstanding * 100),
+    spentCents: Math.round(spent * 100),
     pendingOrderCents: pending.rows[0].cents,
     pendingOrders: pending.rows[0].n,
-    hourValueCents: HOUR_VALUE_CENTS,
-    defaultRate: BASE_RATE,
   };
 }
 
@@ -228,8 +222,8 @@ async function compute(query) {
     ),
     db.query(`SELECT count(DISTINCT slack_id)::int AS n FROM orders WHERE status IN ('pending', 'fulfilled') AND created_at >= ${FROM_START} AND created_at < ${TO_END}`, args),
     db.query(
-      `SELECT coalesce(rate, ${BASE_RATE}) AS rate, count(*)::int AS orders, sum(hours) AS shells, sum(${ORDER_VALUE})::int AS cents
-       FROM orders WHERE status IN ('pending', 'fulfilled') AND created_at >= ${FROM_START} AND created_at < ${TO_END} GROUP BY 1 ORDER BY 1`,
+      `SELECT shell_rate AS rate, count(*)::int AS projects, sum(approved_shells) AS shells
+       FROM projects WHERE status = 'approved' AND shell_rate IS NOT NULL AND reviewed_at >= ${FROM_START} AND reviewed_at < ${TO_END} GROUP BY 1 ORDER BY 1`,
       args,
     ),
     db.query(
@@ -267,11 +261,11 @@ async function compute(query) {
       args,
     ),
     db.query(
-      `${DAYS}, e AS (SELECT ${utcDay("reviewed_at")} AS day, approved_hours FROM projects WHERE status = 'approved' AND reviewed_at >= ${FROM_START} AND reviewed_at < ${TO_END}),
+      `${DAYS}, e AS (SELECT ${utcDay("reviewed_at")} AS day, approved_shells FROM projects WHERE status = 'approved' AND reviewed_at >= ${FROM_START} AND reviewed_at < ${TO_END}),
          a AS (SELECT ${utcDay("created_at")} AS day, amount FROM shell_adjustments WHERE amount > 0 AND created_at >= ${FROM_START} AND created_at < ${TO_END}),
          o AS (SELECT ${utcDay("created_at")} AS day, hours, ${ORDER_VALUE} AS cents FROM orders WHERE status IN ('pending', 'fulfilled') AND created_at >= ${FROM_START} AND created_at < ${TO_END})
        SELECT days.day,
-         (SELECT coalesce(sum(approved_hours), 0) FROM e WHERE e.day = days.day) + (SELECT coalesce(sum(amount), 0) FROM a WHERE a.day = days.day) AS issued,
+         (SELECT coalesce(sum(approved_shells), 0) FROM e WHERE e.day = days.day) + (SELECT coalesce(sum(amount), 0) FROM a WHERE a.day = days.day) AS issued,
          (SELECT coalesce(sum(hours), 0) FROM o WHERE o.day = days.day) AS spent,
          (SELECT coalesce(sum(cents), 0) FROM o WHERE o.day = days.day)::int AS cents,
          (SELECT count(*) FROM o WHERE o.day = days.day)::int AS orders
@@ -343,7 +337,7 @@ async function compute(query) {
       regionChanges: now.list("region").map((r) => ({ region: r.key, label: REGIONS.find((x) => x.code === r.key)?.label ?? r.key, views: r.views, visitors: r.visitors })),
       limitHits: count(now, "order_limit_hit"),
       limitHitsPrevious: count(before, "order_limit_hit"),
-      rates: rateRows.rows.map((r) => ({ rate: Number(r.rate), kind: rateKind(r.rate), orders: r.orders, shells: hours(r.shells), cents: r.cents })),
+      rates: rateRows.rows.map((r) => ({ rate: Number(r.rate), kind: rateKind(r.rate), projects: r.projects, shells: hours(r.shells) })),
     },
     referrals: {
       linksCopied: count(now, "referral_link_copied"),
@@ -405,7 +399,7 @@ export function trafficTable(report, table) {
     case "shop_regions":
       return { header: ["region", "orders", "makers", "shells", "dollars"], rows: report.shop.regions.map((r) => [r.label, r.orders, r.makers, r.shells, r.cents / 100]) };
     case "shop_rates":
-      return { header: ["rate", "kind", "orders", "shells", "dollars"], rows: report.shop.rates.map((r) => [r.rate, r.kind, r.orders, r.shells, r.cents / 100]) };
+      return { header: ["shells_per_hour", "kind", "projects", "shells"], rows: report.shop.rates.map((r) => [r.rate, r.kind, r.projects, r.shells]) };
     case "referrals":
       return {
         header: ["links_copied", "signups", "referrers", "active"],

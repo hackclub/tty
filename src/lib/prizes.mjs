@@ -1,4 +1,4 @@
-import { HOUR_VALUE_CENTS } from "./shells.mjs";
+const HOUR_VALUE_CENTS = 500;
 
 export const PRIZES = [
   {

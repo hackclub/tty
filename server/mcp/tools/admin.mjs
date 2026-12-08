@@ -137,17 +137,17 @@ export const adminTools = [
   }),
   readTool({
     name: "get_shop_rates",
-    title: "Get shop rates",
-    description: "The shell exchange rates: the base rate, any scheduled or active promo rate with its window, the rate in force now and the allowed range. Read only.",
+    title: "Get shell earn rates",
+    description: "The shells a maker earns per approved hour: the base rate, any scheduled or active event rate with its window, the rate in force now and the allowed range. Projects lock in the rate in force when they ship. Read only.",
     minRole: "admin",
     input: {},
     run: () => shopSettings(),
   }),
   writeTool({
     name: "set_shop_rates",
-    title: "Set shop rates and promo",
+    title: "Set shell earn rates and event",
     description:
-      "Replaces the shop rates. baseRate is required (1 to 50, at most 2 decimals). Give promoRate with promoStartsAt and promoEndsAt (ISO date-times, end after start) to schedule a promo; omit promoRate to clear any promo. Affects prices of new orders immediately.",
+      "Replaces the earn rates, in shells per approved hour. baseRate is required (1 to 50, at most 2 decimals). Give promoRate with promoStartsAt and promoEndsAt (ISO date-times, end after start) to schedule an event rate; omit promoRate to clear it. Applies to projects shipped from now on, projects already shipped keep the rate they locked in.",
     minRole: "admin",
     input: {
       baseRate: z.number(),

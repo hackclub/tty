@@ -1,12 +1,10 @@
-export const HOUR_VALUE_CENTS = 500;
-export const BASE_RATE = HOUR_VALUE_CENTS / 100;
+export const BASE_RATE = 5;
 
 export const toCents = (dollars) => Math.round(Number(dollars) * 100);
 
-export function shellsFor(valueCents, rate) {
-  const rateCents = toCents(rate);
-  if (!Number.isFinite(valueCents) || valueCents <= 0 || !(rateCents > 0)) throw new Error("shellsFor needs a positive value and rate");
-  return Math.max(1, Math.floor((valueCents * 100) / rateCents)) / 100;
+export function shellsFor(valueCents) {
+  if (!Number.isFinite(valueCents) || valueCents <= 0) throw new Error("shellsFor needs a positive value");
+  return Math.max(1, Math.round(valueCents)) / 100;
 }
 
 export function formatShells(amount) {
@@ -23,6 +21,10 @@ export function perLabel(per) {
   return per ? ` per ${per}` : "";
 }
 
-export function orderShells(unitValueCents, quantity, rate) {
-  return (Math.round(shellsFor(unitValueCents, rate) * 100) * quantity) / 100;
+export function orderShells(unitValueCents, quantity) {
+  return (Math.round(shellsFor(unitValueCents) * 100) * quantity) / 100;
+}
+
+export function earnedShells(hours, rate) {
+  return Math.round(Number(hours) * Number(rate) * 100) / 100;
 }

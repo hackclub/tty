@@ -87,13 +87,13 @@ export function moderationTools() {
       input: { offset: offsetSchema },
       run: async (_actor, a) => {
         const { rows, more } = await page(
-          `SELECT p.id, p.slack_id, p.name, p.status, p.baseline_hours, p.approved_hours, p.update_note, p.cycle, p.updated_at, u.name AS user_name
+          `SELECT p.id, p.slack_id, p.name, p.status, p.baseline_hours, p.baseline_shells, p.approved_hours, p.approved_shells, p.update_note, p.cycle, p.updated_at, u.name AS user_name
            FROM projects p LEFT JOIN rsvps u ON u.slack_id = p.slack_id WHERE p.is_update ORDER BY p.updated_at ASC, p.id ASC`,
           [],
           a.offset,
         );
         return {
-          updates: rows.map((r) => ({ projectId: String(r.id), user: person(r.slack_id, r.user_name), name: r.name, status: r.status, baselineHours: num(r.baseline_hours), cycle: r.cycle, updateNote: r.update_note, updatedAt: iso(r.updated_at) })),
+          updates: rows.map((r) => ({ projectId: String(r.id), user: person(r.slack_id, r.user_name), name: r.name, status: r.status, baselineHours: num(r.baseline_hours), baselineShells: num(r.baseline_shells), approvedShells: num(r.approved_shells), cycle: r.cycle, updateNote: r.update_note, updatedAt: iso(r.updated_at) })),
           more,
         };
       },

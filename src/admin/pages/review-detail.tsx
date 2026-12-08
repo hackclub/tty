@@ -27,8 +27,8 @@ import { Textarea } from "@/admin/components/ui/textarea"
 import { ToggleGroup, ToggleGroupItem } from "@/admin/components/ui/toggle-group"
 import { Failure, Mono, Panel, StatusBadge } from "@/admin/components/common"
 import { Readme } from "@/admin/components/readme"
-import { ApiError, get, post, useResource, type UnifiedPush } from "@/admin/lib/api"
-import { ago, date, dateTime, displayName, hours, safeHref } from "@/admin/lib/format"
+import { ApiError, get, post, useOwner, useResource, type UnifiedPush } from "@/admin/lib/api"
+import { ago, date, dateTime, displayName, hours, safeHref, shells } from "@/admin/lib/format"
 import {
   CHECKLIST,
   decisionLabel,
@@ -662,7 +662,8 @@ export function ReviewDetailPage({ id }: { id: string }) {
 
   const project = data?.project
   const viewer = data?.config.viewer ?? ""
-  const own = Boolean(project && project.user.slackId === viewer)
+  const owner = useOwner() === true
+  const own = Boolean(project && project.user.slackId === viewer) && !owner
   const heldByOther = Boolean(claim?.active && claim.slackId !== viewer)
   const reviewable = project?.status === "submitted" && !own && !heldByOther
 
@@ -811,14 +812,14 @@ export function ReviewDetailPage({ id }: { id: string }) {
                 trackedHours: final ? round(claimed) : undefined,
                 approvedHours: final ? round(approved) : undefined,
               }
-        const result = await post<{ project: { name: string; approvedHours: number }; balance: { available: number }; next: string | null }>(
+        const result = await post<{ project: { name: string; approvedHours: number }; approvedShells?: number; balance: { available: number }; next: string | null }>(
           `/api/admin/review/decision?id=${encodeURIComponent(project.id)}`,
           body,
         )
         const label =
           decision === "approved"
             ? final
-              ? `Approved ${result.project.name} for ${hours(result.project.approvedHours)}`
+              ? `Approved ${result.project.name} for ${hours(result.project.approvedHours)}, ${shells(result.approvedShells ?? 0)} granted`
               : `Sent ${result.project.name} to T2`
             : decision === "returned"
               ? `Sent ${result.project.name} back to T1`
@@ -1272,7 +1273,7 @@ export function ReviewDetailPage({ id }: { id: string }) {
                         {project.challenge.multiplier ? (
                           <p className="mt-1 text-xs text-muted-foreground">
                             Shipped in time, {project.challenge.multiplier}x. Approved hours stay as you enter them
-                            {Number.isFinite(approved) && form.approvedHours && Number(form.challengeHours) >= 0 && form.challengeHours !== "" ? `; the maker is also credited ${hours(round(Math.min(approved, Number(form.challengeHours)) * (project.challenge.multiplier - 1)))} as a separate challenge bonus` : ""}. Only hours tracked from the challenge start to its end or the ship time earn it. Unified receives the real hours.
+                            {Number.isFinite(approved) && form.approvedHours && Number(form.challengeHours) >= 0 && form.challengeHours !== "" ? `; the maker is also credited ${hours(round(Math.min(approved, Number(form.challengeHours)) * (project.challenge.multiplier - 1) * (project.shellRate ?? 0)))} shells as a separate challenge bonus` : ""}. Only hours tracked from the challenge start to its end or the ship time earn it. Unified receives the real hours.
                           </p>
                         ) : (
                           <p className="mt-1 text-xs text-muted-foreground">Shipped after the deadline, so no multiplier applies.</p>
@@ -1311,6 +1312,10 @@ export function ReviewDetailPage({ id }: { id: string }) {
                       </div>
                       <div className="col-span-2 grid gap-1 text-xs text-muted-foreground">
                         <p>Tracked is what Hackatime counted since the event start. Approved can't be higher.</p>
+                        <p>
+                          {typeof project.shellRate === "number" ? `Locked rate: ${project.shellRate} shells per approved hour, set when the maker shipped.` : "No rate was locked in when this shipped, so the current base rate applies."}
+                          {typeof project.shellRate === "number" && Number.isFinite(approved) && form.approvedHours ? ` This approval grants ${shells(round(approved * project.shellRate))}.` : ""}
+                        </p>
                         {liveHackatime?.status === "not_connected" ? <p className="text-warn">The maker hasn't connected Hackatime, so nothing was prefilled.</p> : null}
                         {project.usedAi ? (
                           <p className="text-warn">
@@ -1430,7 +1435,7 @@ export function ReviewDetailPage({ id }: { id: string }) {
             </Panel>
           ) : project.status === "approved" ? (
             <Panel className="pt-4">
-              <h2 className="text-base font-semibold">Approved for {hours(project.approvedHours)}</h2>
+              <h2 className="text-base font-semibold">Approved for {hours(project.approvedHours)}, {shells(project.approvedShells ?? 0)}</h2>
               <p className="mt-1 text-sm text-muted-foreground text-pretty">
                 {project.reviewer ? `By ${displayName(project.reviewer)} ${ago(project.reviewedAt)}. ` : ""}
                 To change the hours, revert it to review and approve it again. Reverting takes the hours off their balance, so it fails if they've spent them.
@@ -1489,7 +1494,7 @@ export function ReviewDetailPage({ id }: { id: string }) {
           <DialogHeader>
             <DialogTitle>Revert {project.name} to review?</DialogTitle>
             <DialogDescription>
-              {hours(project.approvedHours)} comes off {displayName(project.user)}'s balance ({hours(data.maker.balance.available)} available now) and the project goes back to T2 review, claimed by you. This fails if they've already spent it.
+              {shells(project.approvedShells ?? 0)} comes off {displayName(project.user)}'s balance ({shells(data.maker.balance.available)} available now) and the project goes back to T2 review, claimed by you. This fails if they've already spent it.
             </DialogDescription>
           </DialogHeader>
           <TextField id="revert-reason" label="Reason" value={form.internalNote} onChange={set("internalNote")} required rows={3} hint="Internal, kept in the review history." />

@@ -81,7 +81,6 @@ export function OrderPage({ id }: { id: string }) {
           <Section title="Order">
             <dl className="divide-y divide-border">
               <Row label="Shells spent">{shells(order.shells)}</Row>
-              <Row label="Rate">{order.rate !== null ? `$${order.rate} per shell` : "-"}</Row>
               <Row label="Value">{order.valueCents !== null ? dollars(order.valueCents) : "-"}</Row>
               <Row label="Quantity">{order.quantity}</Row>
               <Row label="Ship country">

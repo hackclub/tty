@@ -31,7 +31,7 @@ async function decide(actor, ctx, stage, args) {
   const body = { ...args, stage };
   for (const key of NOTE_KEYS) if (key in body) body[key] = note(body[key]);
   const result = await adminStore.decide(actor, args.id, body, { appUrl: ctx.appUrl });
-  return { project: result.project, balance: result.balance, dm: result.dm, next: result.next };
+  return { project: result.project, approvedShells: result.approvedShells, balance: result.balance, dm: result.dm, next: result.next };
 }
 
 export const reviewTools = [
@@ -120,7 +120,7 @@ export const reviewTools = [
     name: "decide_t2_review",
     title: "Decide a project in T2",
     description:
-      "Records your T2 decision on a project in the T2 queue and notifies the maker by DM. approved awards hours (needs trackedHours, approvedHours, hackatimeRanges, technicalNotes of at least 40 characters, justification, and deflationReason when approving fewer hours than tracked) and queues the unified push; returned sends it back to T1 (internalNote required); changes or rejected need noteToMaker. Same validation as the admin panel.",
+      "Records your T2 decision on a project in the T2 queue and notifies the maker by DM. approved awards shells (the approved hours times the shell rate locked in when the maker shipped; needs trackedHours, approvedHours, hackatimeRanges, technicalNotes of at least 40 characters, justification, and deflationReason when approving fewer hours than tracked) and queues the unified push; returned sends it back to T1 (internalNote required); changes or rejected need noteToMaker. Same validation as the admin panel.",
     minRole: "reviewer",
     input: { ...decisionFields, ...t2Fields, decision: z.enum(["approved", "returned", "changes", "rejected"]) },
     target: (a) => `project:${a.id}`,
