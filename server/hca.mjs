@@ -1,5 +1,5 @@
 export const HCA = (process.env.HCA_URL || "https://auth.hackclub.com").replace(/\/+$/, "");
-const DEFAULT_SCOPES = "openid profile email name slack_id verification_status basic_info birthdate address";
+const DEFAULT_SCOPES = "openid profile email name slack_id verification_status phone birthdate address";
 const REQUIRED_SCOPES = ["openid", "slack_id"];
 
 export function resolveScopes(override = process.env.HCA_SCOPES) {
