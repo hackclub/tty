@@ -3,7 +3,6 @@ export const escapeHtml = (s) =>
 
 export const TABS = [
   ["/", "tty"],
-  ["/terminal", "Terminal"],
   ["/gallery", "Gallery"],
   ["/me/projects", "Projects"],
   ["/me/shop", "Shop"],

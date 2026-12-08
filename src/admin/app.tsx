@@ -106,7 +106,6 @@ function route(path: string, role: Role | null): { title: string; page: React.Re
 
 const SITE_TABS = [
   ["/", "tty"],
-  ["/terminal", "Terminal"],
   ["/me/projects", "Projects"],
   ["/me/shop", "Shop"],
   ["/me/refer", "Refer"],

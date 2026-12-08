@@ -42,6 +42,54 @@ const ACCESS: Record<Access, string[]> = { write: ["tty:read", "tty:write"], rea
 const DAYS = ["7", "30", "90", "365"]
 const SENSITIVE_DAYS = ["1", "3", "7"]
 
+function copy(text: string, what: string) {
+  navigator.clipboard.writeText(text).then(
+    () => toast.success(`${what} copied`),
+    () => toast.error("Couldn't copy"),
+  )
+}
+
+function CopyLine({ text, what }: { text: string; what: string }) {
+  return (
+    <div className="flex items-start gap-2 rounded-md border bg-muted/30 p-2.5">
+      <Mono className="min-w-0 flex-1 break-all text-[12px] text-foreground">{text}</Mono>
+      <Button type="button" variant="outline" size="sm" className="h-7 shrink-0 px-2.5 text-xs" onClick={() => copy(text, what)}>
+        Copy
+      </Button>
+    </div>
+  )
+}
+
+function ConnectSteps({ endpoint }: { endpoint: string }) {
+  return (
+    <div className="grid gap-6 lg:grid-cols-2">
+      <div className="grid content-start gap-2.5">
+        <h3 className="text-sm font-medium">claude.ai connector</h3>
+        <ol className="list-decimal space-y-1 pl-5 text-sm text-muted-foreground">
+          <li>
+            Open{" "}
+            <a href="https://claude.ai/settings/connectors" target="_blank" rel="noreferrer" className="text-foreground underline underline-offset-4">
+              Settings, Connectors
+            </a>{" "}
+            in claude.ai and choose Add custom connector.
+          </li>
+          <li>Name it tty and paste this URL:</li>
+        </ol>
+        <CopyLine text={endpoint} what="URL" />
+        <ol start={3} className="list-decimal space-y-1 pl-5 text-sm text-muted-foreground">
+          <li>Press Connect, log in with Hack Club and approve. Access is read only unless you tick more on the approval page.</li>
+        </ol>
+      </div>
+      <div className="grid content-start gap-2.5">
+        <h3 className="text-sm font-medium">Claude Code</h3>
+        <p className="text-sm text-muted-foreground">Add the server, then run /mcp in Claude Code, pick tty and log in with Hack Club.</p>
+        <CopyLine text={`claude mcp add --scope user --transport http tty ${endpoint}`} what="Command" />
+        <p className="text-sm text-muted-foreground">For scripts or machines without a browser, create a personal token below and use the command it shows.</p>
+      </div>
+    </div>
+  )
+}
+
 export function McpPage() {
   const { data, error, reload } = useResource<{ tokens: Token[] }>("/api/mcp/tokens?all=1")
   const [name, setName] = React.useState("")
@@ -92,10 +140,13 @@ export function McpPage() {
         title="MCP"
         description={
           <>
-            Connect Claude to tty at <Mono>{endpoint}</Mono>. In claude.ai add it as a custom connector and sign in; for Claude Code or scripts, create a personal token below. Tokens act with your role and every tool call is in the activity log.
+            Connect Claude to tty at <Mono>{endpoint}</Mono>. Connections act with your role and every tool call is in the activity log.
           </>
         }
       />
+      <Section title="Connect" className="mb-6">
+        <ConnectSteps endpoint={endpoint} />
+      </Section>
       <Section title="Create a personal token" className="mb-6">
         <form
           className="flex flex-col gap-3 sm:flex-row sm:items-end"
@@ -209,15 +260,10 @@ export function McpPage() {
             <DialogTitle>Copy your token now</DialogTitle>
             <DialogDescription>It is shown once and can't be recovered. Revoke it here if it leaks.</DialogDescription>
           </DialogHeader>
-          <Mono className="block break-all rounded-md border p-3 text-xs">{created?.token}</Mono>
-          <Mono className="block break-all text-[11.5px] text-muted-foreground">{`claude mcp add --transport http tty ${endpoint} --header "Authorization: Bearer ${created?.token ?? ""}"`}</Mono>
+          <CopyLine text={created?.token ?? ""} what="Token" />
+          <p className="text-sm text-muted-foreground">Claude Code:</p>
+          <CopyLine text={`claude mcp add --scope user --transport http tty ${endpoint} --header "Authorization: Bearer ${created?.token ?? ""}"`} what="Command" />
           <DialogFooter>
-            <Button
-              variant="outline"
-              onClick={() => navigator.clipboard.writeText(created?.token ?? "").then(() => toast.success("Copied"), () => toast.error("Couldn't copy"))}
-            >
-              Copy token
-            </Button>
             <Button onClick={() => setCreated(null)}>Done</Button>
           </DialogFooter>
         </DialogContent>
