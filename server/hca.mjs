@@ -8,7 +8,6 @@ export function resolveScopes(override = process.env.HCA_SCOPES) {
 }
 
 export const SCOPES = resolveScopes();
-export const STATE_COOKIE = "tty_oauth_state";
 
 export function hcaConfig() {
   const clientId = process.env.HCA_CLIENT_ID;

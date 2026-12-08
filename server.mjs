@@ -14,7 +14,7 @@ import { refreshRevokedSessions, revokeSession } from "./server/revoked-sessions
 import { verifySession } from "./src/lib/session-token.mjs";
 import { inviteToChannel, isSlackId, slackConfig } from "./server/slack-invite.mjs";
 import { rsvpStore } from "./server/rsvp-store.mjs";
-import { nameForLogin, sendAvatar, slackAvatar, startNameRefresh } from "./server/slack-profile.mjs";
+import { PLACEHOLDER_NAME, nameForLogin, overrideName, sendAvatar, slackAvatar, startNameRefresh } from "./server/slack-profile.mjs";
 import { appStore, REFERRAL_CODE } from "./server/app-store.mjs";
 import { MOVED_PAGES, appRoutes, isAccountPage } from "./server/app-api.mjs";
 import { adminPage, adminRoutes, isAdminPage } from "./server/admin-api.mjs";
@@ -248,10 +248,15 @@ function login(req, res, url) {
 const PENDING_TTL_MS = 2 * 60_000;
 const pendingSlack = new Map();
 
+function slackNowHasNoName(signup, stored) {
+  return signup.nameSource === "placeholder" && stored?.name !== PLACEHOLDER_NAME && overrideName(signup.slackId) === PLACEHOLDER_NAME;
+}
+
 async function recordSignup(signup, ref) {
   try {
-    const { created } = await rsvpStore.add(signup);
+    const { rsvp, created } = await rsvpStore.add(signup);
     if (!created && signup.nameSource === "slack") await rsvpStore.setSlackName(signup.slackId, signup.name);
+    if (!created && slackNowHasNoName(signup, rsvp)) await rsvpStore.setSlackName(signup.slackId, PLACEHOLDER_NAME, "placeholder");
     if (created && ref) await appStore.recordReferral(signup.slackId, ref);
   } catch (err) {
     console.error("signup record failed", err);
@@ -454,7 +459,7 @@ server.on("upgrade", (req, socket, head) => {
   try {
     const { pathname } = new URL(req.url ?? "/", "http://localhost");
     if (pathname === chat.path) return chat.handleUpgrade(req, socket, head);
-    socket.end("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
+    socket.end("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n", () => socket.destroy());
   } catch (err) {
     console.error("upgrade failed:", err);
     socket.destroy();
@@ -495,9 +500,35 @@ if (dev) {
   }
 }
 
+const MAX_FRAMES = 20;
+const label = (value) => (typeof value === "string" || typeof value === "number" ? String(value).replace(/[^\w.$-]/g, "").slice(0, 60) : "");
+
+function failureSummary(kind, err) {
+  try {
+    if (err === null || typeof err !== "object") return `${kind}: ${typeof err}`;
+    const name = label(err.name) || "unknown";
+    const code = label(err.code);
+    const message = typeof err.message === "string" ? err.message : "";
+    const frames = typeof err.stack === "string"
+      ? err.stack.split("\n").filter((line) => /^\s+at \S/.test(line) && !message.includes(line.trim())).slice(0, MAX_FRAMES).map((line) => line.slice(0, 300))
+      : [];
+    return [`${kind}: ${name}${code ? ` (${code})` : ""}`, ...frames].join("\n");
+  } catch {
+    return `${kind}: unreadable error`;
+  }
+}
+
+function keepRunning() {
+  process.on("uncaughtException", (err) => console.error(failureSummary("uncaught exception", err)));
+  process.on("unhandledRejection", (err) => console.error(failureSummary("unhandled rejection", err)));
+}
+
 startUnifiedWorker();
 startTrafficJob();
 startNameRefresh();
 void refreshBans();
 await Promise.race([refreshRevokedSessions(), new Promise((resolve) => setTimeout(resolve, 3000))]);
-server.listen(port, host, () => console.log(`> ready on http://localhost:${port} (${dev ? "dev" : "production"}, listening on ${host ?? "all interfaces"})`));
+server.listen(port, host, () => {
+  keepRunning();
+  console.log(`> ready on http://localhost:${port} (${dev ? "dev" : "production"}, listening on ${host ?? "all interfaces"})`);
+});

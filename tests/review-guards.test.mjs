@@ -148,7 +148,7 @@ test("rejecting an update restores the reviewed fields and keeps the gallery dat
   assert.equal(snapshot.name, "tstfix-update");
   assert.deepEqual(snapshot.hackatime_projects, ["tstfix-original"]);
 
-  await appStore.updateProject(MAKER, project.id, fields("tstfix-swapped", { description: "never reviewed", codeUrl: "https://github.com/tty-tests/swapped", demoUrl: "https://example.com/payload.exe", screenshotUrl: "https://example.com/swap.png", hackatimeProjects: ["tstfix-other"], usedAi: true, aiUsage: "all of it", showInGallery: true }));
+  await appStore.updateProject(MAKER, project.id, fields("tstfix-swapped", { description: "never reviewed", codeUrl: "https://github.com/tty-tests/swapped", demoUrl: "https://example.com/payload.exe", screenshotUrl: "https://example.com/swap.png", hackatimeProjects: ["tstfix-other"], usedAi: true, aiUsage: "all of it", showInGallery: false }));
   await appStore.setProjectStatus(MAKER, project.id, "submitted", {});
   await decide(REVIEWER, project.id, { stage: "t1", decision: "changes", noteToMaker: "still not it", checklist: {} });
   assert.equal((await row(project.id)).approved_snapshot.name, "tstfix-update");
@@ -159,7 +159,8 @@ test("rejecting an update restores the reviewed fields and keeps the gallery dat
   assert.equal(after.status, "approved");
   assert.equal(after.is_update, false);
   assert.equal(Number(after.approved_shells), 25);
-  for (const key of ["name", "description", "code_url", "demo_url", "screenshot_url", "used_ai", "ai_usage", "show_in_gallery", "challenge_slug"]) assert.deepEqual(after[key], approved[key], key);
+  for (const key of ["name", "description", "code_url", "demo_url", "screenshot_url", "used_ai", "ai_usage", "challenge_slug"]) assert.deepEqual(after[key], approved[key], key);
+  assert.equal(after.show_in_gallery, false);
   assert.deepEqual(after.hackatime_projects, ["tstfix-original"]);
   assert.equal(after.reviewed_at.getTime(), approved.reviewed_at.getTime());
   assert.equal(after.approved_snapshot, null);

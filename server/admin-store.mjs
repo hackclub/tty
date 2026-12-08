@@ -16,6 +16,7 @@ import { REVIEW_SCHEMA } from "./review-schema.mjs";
 import { cachedEvidence, evidenceFlags, evidenceFor, normaliseRepoUrl } from "./review-evidence.mjs";
 import { BUSY_QUEUE_LENGTH, QUEUE_ORDER, REVIEW_GAP_MAX_MINUTES, isFastPass, perReviewMinutes, waitMinutes } from "./queue-config.mjs";
 import { cancelUnifiedPush, enqueueUnifiedPush, kickUnifiedWorker, screenshotUrlProblem, unifiedPushFor } from "./unified.mjs";
+import { forgetGalleryProject } from "./gallery.mjs";
 
 export const ACTIVE_REFERRAL_REASON = "referral reward: someone you referred got a project approved";
 
@@ -111,7 +112,7 @@ export const IDENTITY_BLOCKED = "blocked by the maker's identity checks, an admi
 const IDENTITY_REASON = /identity|birthday|eligib|under 13|over 18|\bage\b|verif|\[redacted\]/i;
 const AGE_REASON = /over 18 at review/;
 const PUSH_PREFIX = /^((?:attempt \d+ failed, retrying: |gave up after \d+ attempts: )?not ready for Unified: )([\s\S]*)$/;
-const REVIEWED_FIELDS = ["name", "description", "code_url", "demo_url", "screenshot_url", "hackatime_projects", "used_ai", "ai_usage", "show_in_gallery", "challenge_slug"];
+const REVIEWED_FIELDS = ["name", "description", "code_url", "demo_url", "screenshot_url", "hackatime_projects", "used_ai", "ai_usage", "challenge_slug"];
 
 const PROJECT_SELECT = `SELECT p.*, s.name AS user_name, rv.name AS reviewer_name, cl.name AS claimer_name, ch.title AS challenge_title, ch.starts_at AS challenge_starts_at, ch.ends_at AS challenge_ends_at, ${bannedOf("p.slack_id")} AS user_banned
   FROM projects p
@@ -1060,9 +1061,11 @@ class AdminStore {
         challengeBonus,
         referralReward,
         passiveReward,
+        galleryChanged: where === "approved" || next.status === "rejected" || updateRejected,
         balance: await balanceWith(client, slackId),
       };
     });
+    if (result.galleryChanged) forgetGalleryProject(id);
     const db = await this.db();
     if (stage === "t2" && decision === "approved") {
       kickUnifiedWorker();
@@ -1141,6 +1144,7 @@ class AdminStore {
     if (!rule) throw new StoreError(400, "unknown action");
     const reason = text(note, 1000, "the reason", { required: Boolean(rule.reason) });
     const secret = fulfilmentNote === undefined ? undefined : text(fulfilmentNote, FULFILMENT_NOTE_MAX, "the fulfilment note");
+    if (secret && rule.to !== "fulfilled") throw new StoreError(409, "only a fulfilled order can carry a fulfilment note");
     const result = await this.transaction(async (client) => {
       const found = await client.query("SELECT slack_id FROM orders WHERE id = $1", [id]);
       if (!found.rows[0]) throw new StoreError(404, "order not found");
@@ -1367,7 +1371,7 @@ class AdminStore {
     if (slackId === actor.slackId) throw new StoreError(409, "you can't ban yourself");
     if (ownerIds().has(slackId)) throw new StoreError(409, "this person is an owner from ADMIN_SLACK_IDS and can't be banned here");
     const why = text(reason, BAN_REASON_MAX, "the reason", { required: true, min: 3 });
-    await this.transaction(async (client) => {
+    const projects = await this.transaction(async (client) => {
       const inserted = await client.query(
         "INSERT INTO bans (slack_id, reason, banned_by) VALUES ($1, $2, $3) ON CONFLICT (slack_id) WHERE lifted_at IS NULL DO NOTHING RETURNING id",
         [slackId, why, actor.slackId],
@@ -1384,8 +1388,10 @@ class AdminStore {
         });
       if (removed === "admin" && !ownerIds().has(actor.slackId)) throw new StoreError(409, "only owners can ban an admin");
       await writeLog(client, actor, "user.ban", `user:${slackId}`, slackId, { reason: why, ...(removed && { roleRemoved: removed }) });
+      return (await client.query("SELECT id FROM projects WHERE slack_id = $1", [slackId])).rows;
     });
     setBannedLocally(slackId, true);
+    for (const { id } of projects) forgetGalleryProject(id);
     return this.userDetail(slackId);
   }
 
