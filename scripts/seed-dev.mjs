@@ -1,4 +1,4 @@
-import { rsvpStore } from "../server/rsvp-store.mjs";
+import { NAME_RULE, rsvpStore } from "../server/rsvp-store.mjs";
 
 const PREFIX = "UFAKE";
 const LIKE = `${PREFIX}%`;
@@ -109,7 +109,10 @@ const spammer = { id: "UFAKESPAM01", name: "Promo Pete", at: now - 20 * DAY };
 users.push(spammer);
 for (let i = 0; i < 10; i++) users.push({ id: fakeId(), name: i % 3 === 0 ? "Alex Smith" : `${pick(FIRST)} ${pick(LAST)}`, at: now - 11 * DAY + i * 3 * 60_000, referrer: spammer.id, idle: true });
 users.sort((a, b) => a.at - b.at);
-for (const u of users) await db.query("INSERT INTO rsvps (slack_id, name, sub, at) VALUES ($1, $2, $3, $4)", [u.id, u.name, `fake!${u.id}`, at(u.at)]);
+const slackDisplayName = (u) => (u.reviewer ? u.name : u.name.toLowerCase().replace(/^(\S+) (\S).*$/, "$1.$2"));
+for (const u of users) {
+  await db.query("INSERT INTO rsvps (slack_id, name, sub, at, name_source, name_rule, name_checked_at) VALUES ($1, $2, $3, $4, 'slack', $5, now())", [u.id, slackDisplayName(u), `fake!${u.id}`, at(u.at), NAME_RULE]);
+}
 
 const referrers = users.filter((u) => !u.idle && !u.reviewer && u.id !== spammer.id).slice(0, 90).filter(() => chance(0.25));
 const heavy = referrers.slice(0, 4);

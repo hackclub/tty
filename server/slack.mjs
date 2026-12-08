@@ -1,5 +1,6 @@
 import WebSocket from "ws";
 import { MAX_MESSAGE_LENGTH, sanitize } from "../src/lib/chat-shared.mjs";
+import { fetchSlackProfile } from "./slack-profile.mjs";
 
 const PROFILE_TTL_MS = 60 * 60 * 1000;
 const MAX_PROFILES = 2000;
@@ -13,16 +14,8 @@ export async function slackProfile(slackId) {
   if (!SLACK_USER_ID.test(slackId)) return { name: null, imageUrl: null };
   const hit = profiles.get(slackId);
   if (hit && Date.now() - hit.at < PROFILE_TTL_MS) return hit.profile;
-  let profile = { name: null, imageUrl: null };
-  try {
-    const res = await fetch(`https://cachet.dunkirk.sh/users/${encodeURIComponent(slackId)}`, {
-      signal: AbortSignal.timeout(5_000),
-    });
-    if (res.ok) {
-      const data = await res.json();
-      profile = { name: data.displayName || data.realName || null, imageUrl: data.imageUrl || null };
-    }
-  } catch {}
+  const fetched = await fetchSlackProfile(slackId);
+  const profile = { name: fetched?.name ?? null, imageUrl: fetched?.imageUrl || null };
   profiles.delete(slackId);
   profiles.set(slackId, { at: Date.now(), profile });
   while (profiles.size > MAX_PROFILES) profiles.delete(profiles.keys().next().value);

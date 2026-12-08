@@ -1,6 +1,21 @@
 import { Pool } from "pg";
 
-const toRsvp = (r) => ({ slackId: r.slack_id, name: r.name, sub: r.sub, at: r.at.toISOString() });
+export const PLACEHOLDER_NAME = "Hack Clubber";
+export const NAME_RULE = "display";
+
+const toRsvp = (r) => ({ slackId: r.slack_id, name: r.name, nameSource: r.name_source ?? null, nameRule: r.name_rule ?? null, sub: r.sub, at: r.at.toISOString() });
+
+export const isCurrentSlackName = (rsvp) => Boolean(rsvp?.name) && rsvp.nameSource === "slack" && rsvp.nameRule === NAME_RULE;
+
+export async function resetOldNames(db) {
+  await db.query("ALTER TABLE rsvps ADD COLUMN IF NOT EXISTS name_rule text");
+  const { rowCount } = await db.query(
+    `UPDATE rsvps SET name = $1, name_source = 'placeholder', name_rule = $2, name_checked_at = NULL, name_attempted_at = NULL
+     WHERE name_rule IS NULL AND slack_id NOT LIKE 'UFAKE%'`,
+    [PLACEHOLDER_NAME, NAME_RULE],
+  );
+  return rowCount;
+}
 
 class RsvpStore {
   pool = null;
@@ -11,6 +26,7 @@ class RsvpStore {
       const connectionString = process.env.DATABASE_URL;
       if (!connectionString) throw new Error("DATABASE_URL is not set");
       this.pool = new Pool({ connectionString, max: 5 });
+      this.pool.on("error", (err) => console.error("postgres idle client error:", err?.message ?? err));
     }
     this.ready ??= this.pool
       .query(
@@ -28,7 +44,10 @@ class RsvpStore {
            ALTER TABLE rsvps ADD COLUMN IF NOT EXISTS name_attempted_at timestamptz`,
         ),
       )
-      .then(() => {})
+      .then(() => resetOldNames(this.pool))
+      .then((reset) => {
+        if (reset) console.log(`rsvps: reset ${reset} names stored under the old name rules to the placeholder`);
+      })
       .catch((err) => {
         this.ready = null;
         throw err;
@@ -44,15 +63,23 @@ class RsvpStore {
   async add(rsvp) {
     const db = await this.db();
     const inserted = await db.query(
-      "INSERT INTO rsvps (slack_id, name, sub, name_source, name_checked_at) VALUES ($1, $2, $3, $4, CASE WHEN $4 = 'slack' THEN now() END) ON CONFLICT (slack_id) DO NOTHING RETURNING *",
-      [rsvp.slackId, rsvp.name, rsvp.sub, rsvp.nameSource ?? null],
+      "INSERT INTO rsvps (slack_id, name, sub, name_source, name_rule, name_checked_at) VALUES ($1, $2, $3, $4, $5, CASE WHEN $4 = 'slack' THEN now() END) ON CONFLICT (slack_id) DO NOTHING RETURNING *",
+      [rsvp.slackId, rsvp.name, rsvp.sub, rsvp.nameSource ?? null, NAME_RULE],
     );
     if (inserted.rows[0]) return { rsvp: toRsvp(inserted.rows[0]), created: true };
     return { rsvp: await this.get(rsvp.slackId), created: false };
   }
 
-  async setSlackName(slackId, name) {
-    await (await this.db()).query("UPDATE rsvps SET name = $2, name_source = 'slack', name_checked_at = now(), name_attempted_at = now() WHERE slack_id = $1", [slackId, name]);
+  async setSlackName(slackId, name, source = "slack") {
+    await (await this.db()).query(
+      "UPDATE rsvps SET name = $2, name_source = $3, name_rule = $4, name_checked_at = now(), name_attempted_at = now() WHERE slack_id = $1",
+      [slackId, name, source, NAME_RULE],
+    );
+  }
+
+  async currentNames() {
+    const { rows } = await (await this.db()).query("SELECT slack_id, CASE WHEN name_source = 'slack' THEN name ELSE $1 END AS name FROM rsvps WHERE name_rule = $2", [PLACEHOLDER_NAME, NAME_RULE]);
+    return rows.map((r) => ({ slackId: r.slack_id, name: r.name }));
   }
 
   async claimStaleName() {

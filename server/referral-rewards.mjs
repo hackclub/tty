@@ -3,8 +3,10 @@ import { isBanned } from "./session.mjs";
 import { identityStatus } from "./identity-store.mjs";
 import { getReferralRewards } from "./settings.mjs";
 import { referralPassiveMessage, sendMakerDm } from "./maker-dm.mjs";
+import { NAME_RULE } from "./rsvp-store.mjs";
 
 export const PASSIVE_REF_PREFIX = "referral-passive:";
+export const PASSIVE_REASON = "referral reward: someone signed up through your link";
 export const SYSTEM_ACTOR = { slackId: "system", name: "system" };
 
 const seededInProduction = (slackId) => process.env.NODE_ENV === "production" && /^UFAKE/.test(slackId ?? "");
@@ -13,8 +15,9 @@ export async function grantPassiveReferralReward(db, referredSlackId, actor = SY
   const amount = (await getReferralRewards()).passive;
   if (!(amount > 0)) return null;
   const { rows } = await db.query(
-    `SELECT r.referrer_slack_id, coalesce(s.name, 'someone') AS name FROM referrals r LEFT JOIN rsvps s ON s.slack_id = r.referred_slack_id WHERE r.referred_slack_id = $1`,
-    [referredSlackId],
+    `SELECT r.referrer_slack_id, CASE WHEN s.name_source = 'slack' AND s.name_rule = $2 THEN s.name END AS name
+     FROM referrals r LEFT JOIN rsvps s ON s.slack_id = r.referred_slack_id WHERE r.referred_slack_id = $1`,
+    [referredSlackId, NAME_RULE],
   );
   const row = rows[0];
   if (!row || row.referrer_slack_id === referredSlackId) return null;
@@ -27,7 +30,7 @@ export async function grantPassiveReferralReward(db, referredSlackId, actor = SY
   const granted = await insertAdjustment(db, {
     slackId: row.referrer_slack_id,
     amount,
-    reason: `referral reward: ${row.name} signed up through your link with a verified Hack Club identity`,
+    reason: PASSIVE_REASON,
     kind: "referral_reward",
     createdBy: actor.slackId,
     ref: `${PASSIVE_REF_PREFIX}${referredSlackId}`,

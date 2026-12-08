@@ -10,11 +10,12 @@ delete process.env.NODE_ENV;
 const { appStore } = await import("../server/app-store.mjs");
 const { adminStore, grantReferralReward } = await import("../server/admin-store.mjs");
 const { getReferralRewards, setReferralRewards } = await import("../server/settings.mjs");
-const { grantPassiveReferralReward } = await import("../server/referral-rewards.mjs");
+const { PASSIVE_REASON, grantPassiveReferralReward } = await import("../server/referral-rewards.mjs");
+const { referralPassiveMessage } = await import("../server/maker-dm.mjs");
 const { identityStore } = await import("../server/identity-store.mjs");
 const { requireOwner } = await import("../server/owner.mjs");
 const { refreshBans } = await import("../server/bans.mjs");
-const { rsvpStore } = await import("../server/rsvp-store.mjs");
+const { NAME_RULE, rsvpStore } = await import("../server/rsvp-store.mjs");
 
 const REFERRER = "UFAKETRF001";
 const VERIFIED = "UFAKETRF002";
@@ -46,7 +47,7 @@ const refer = (referred, referrer) => db.query("INSERT INTO referrals (referred_
 const identify = (slackId, verificationStatus, yswsEligible = true) => identityStore.save(slackId, { verificationStatus, yswsEligible });
 const approve = (slackId, hours) =>
   db.query("INSERT INTO projects (slack_id, name, description, status, approved_hours) VALUES ($1, 'tty referral test', 'x', 'approved', $2)", [slackId, hours]);
-const adjustments = async (slackId) => (await db.query("SELECT amount, ref FROM shell_adjustments WHERE slack_id = $1 AND kind = 'referral_reward' ORDER BY id", [slackId])).rows;
+const adjustments = async (slackId) => (await db.query("SELECT amount, ref, reason FROM shell_adjustments WHERE slack_id = $1 AND kind = 'referral_reward' ORDER BY id", [slackId])).rows;
 const activeGrant = (referred) => adminStore.transaction((client) => grantReferralReward(client, referred, ADMIN));
 
 before(async () => {
@@ -55,7 +56,7 @@ before(async () => {
   original = await getReferralRewards();
   await cleanup();
   for (const id of [REFERRER, VERIFIED, UNVERIFIED, ACTIVE, BANNED_REFERRED, BANNED_REFERRER, OTHER_REFERRED, INELIGIBLE]) {
-    await db.query("INSERT INTO rsvps (slack_id, name, sub) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING", [id, `Test ${id.slice(-3)}`, id]);
+    await db.query("INSERT INTO rsvps (slack_id, name, sub, name_source, name_rule) VALUES ($1, $2, $3, 'slack', $4) ON CONFLICT DO NOTHING", [id, `Test ${id.slice(-3)}`, id, NAME_RULE]);
   }
   await setReferralRewards({ passive: 2, active: 10 });
 });
@@ -102,6 +103,32 @@ test("passive reward is paid once for a verified referred person", async () => {
   const rows = await adjustments(REFERRER);
   assert.equal(rows.length, 1);
   assert.equal(rows[0].ref, `referral-passive:${VERIFIED}`);
+  assert.equal(rows[0].reason, "referral reward: someone signed up through your link");
+  assert.equal(rows[0].reason, PASSIVE_REASON);
+  assert.equal(first.name, "Test 002");
+  const dm = referralPassiveMessage({ name: first.name, amount: first.amount, appUrl: "https://tty.example" });
+  assert.match(dm, /^Test 002 signed up to tty through your link\. You earned 2 shells/);
+  assert.doesNotMatch(dm, /verif|identity/i);
+});
+
+test("passive reward reasons and DMs never name a person whose name was stored under the old rules", async () => {
+  await refer(UNVERIFIED, REFERRER);
+  await db.query("UPDATE rsvps SET name = 'Jane Q Legalname', name_source = NULL, name_rule = NULL WHERE slack_id = $1", [UNVERIFIED]);
+  await identify(UNVERIFIED, "verified");
+  try {
+    const reward = await grantPassiveReferralReward(db, UNVERIFIED, ADMIN);
+    assert.equal(reward.name, null);
+    const dm = referralPassiveMessage({ name: reward.name, amount: reward.amount, appUrl: "https://tty.example" });
+    assert.match(dm, /^Someone signed up to tty through your link\./);
+    assert.doesNotMatch(dm, /Legalname|verif|identity/i);
+    const reasons = (await adjustments(REFERRER)).map((r) => r.reason);
+    assert.ok(reasons.every((reason) => reason === PASSIVE_REASON));
+  } finally {
+    await db.query("DELETE FROM shell_adjustments WHERE ref = $1", [`referral-passive:${UNVERIFIED}`]);
+    await db.query("DELETE FROM referrals WHERE referred_slack_id = $1", [UNVERIFIED]);
+    await db.query("UPDATE rsvps SET name = $2, name_source = 'slack', name_rule = $3 WHERE slack_id = $1", [UNVERIFIED, `Test ${UNVERIFIED.slice(-3)}`, NAME_RULE]);
+    await identify(UNVERIFIED, "pending");
+  }
 });
 
 test("passive reward is not paid for unverified, ineligible or unreferred people", async () => {
