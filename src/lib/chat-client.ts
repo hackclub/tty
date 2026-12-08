@@ -2,6 +2,16 @@ import { CHAT_PATH, CLOSE_REFUSED, CLOSE_UNAUTHORIZED, type ChatEvent } from "./
 
 const RECONNECT_MS = 2000;
 
+function parseEvent(data: unknown): ChatEvent | null {
+  if (typeof data !== "string") return null;
+  try {
+    const event: unknown = JSON.parse(data);
+    return event && typeof event === "object" && typeof (event as { type?: unknown }).type === "string" ? (event as ChatEvent) : null;
+  } catch {
+    return null;
+  }
+}
+
 type Handlers = {
   onEvent(event: ChatEvent, reconnected: boolean): void;
   onStatus(message: string): void;
@@ -23,7 +33,10 @@ export class ChatClient {
     const ws = new WebSocket(url);
     this.ws = ws;
 
-    ws.onmessage = (m) => this.handlers.onEvent(JSON.parse(m.data) as ChatEvent, reconnecting);
+    ws.onmessage = (m) => {
+      const event = parseEvent(m.data);
+      if (event) this.handlers.onEvent(event, reconnecting);
+    };
     ws.onclose = (e) => {
       if (this.closed) return;
       if (e.code === CLOSE_UNAUTHORIZED) return this.fatal("you were logged out, run hc auth login");

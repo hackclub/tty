@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { WebSocketServer } from "ws";
 import { CHAT_PATH, MAX_MESSAGE_LENGTH, sanitize } from "../src/lib/chat-shared.mjs";
 import { sameOrigin } from "./http.mjs";
+import { isSessionRevoked } from "./revoked-sessions.mjs";
 import { chatId, getSession, isBanned } from "./session.mjs";
 import { createSlackBridge } from "./slack.mjs";
 
@@ -12,13 +13,15 @@ const RATE_MAX = 8;
 const ABUSE_MAX = RATE_MAX * 3;
 const MAX_BUFFERED = 1024 * 1024;
 const HEARTBEAT_MS = 25_000;
+const CLOSE_GRACE_MS = 2000;
 const CLOSE_NORMAL = 1000;
 const CLOSE_POLICY = 1008;
 const CLOSE_UNAUTHORIZED = 4001;
 const CLOSE_REFUSED = 4003;
 
 export function createChat() {
-  const wss = new WebSocketServer({ noServer: true, maxPayload: 4096 });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 4096, closeTimeout: CLOSE_GRACE_MS });
+  wss.on("error", (err) => console.error("chat: server error:", err?.code ?? err?.message));
   const connections = new Map();
   const sent = new Map();
 
@@ -28,6 +31,8 @@ export function createChat() {
     ws.send(JSON.stringify(event));
   };
   const expired = (conn) => conn.exp * 1000 <= Date.now();
+  const loggedOut = (conn) => isBanned(conn.user.slackId) || isSessionRevoked(conn.user.sid);
+  const guard = (ws) => ws.on("error", () => ws.terminate());
   const broadcast = (event) => {
     for (const c of connections.values()) send(c.ws, event);
   };
@@ -60,6 +65,7 @@ export function createChat() {
   }
 
   wss.on("connection", (ws, user) => {
+    guard(ws);
     if (connections.size >= MAX_CONNECTIONS) return ws.close(CLOSE_REFUSED, "the lobby is full, try again later");
     const tabs = tabsOf(user.slackId);
     if (tabs.length >= MAX_TABS_PER_USER) return ws.close(CLOSE_REFUSED, "you have too many chat tabs open");
@@ -73,7 +79,7 @@ export function createChat() {
     ws.on("message", (data, isBinary) => {
       if (isBinary) return;
       if (expired(conn)) return ws.close(CLOSE_NORMAL, "session expired");
-      if (isBanned(conn.user.slackId)) return ws.close(CLOSE_UNAUTHORIZED, "not logged in");
+      if (loggedOut(conn)) return ws.close(CLOSE_UNAUTHORIZED, "not logged in");
       let msg;
       try {
         msg = JSON.parse(data.toString());
@@ -115,10 +121,10 @@ export function createChat() {
     }
   }, HEARTBEAT_MS);
   heartbeat.unref();
-  const banSweep = setInterval(() => {
-    for (const c of connections.values()) if (isBanned(c.user.slackId)) c.ws.close(CLOSE_UNAUTHORIZED, "not logged in");
+  const sessionSweep = setInterval(() => {
+    for (const c of connections.values()) if (loggedOut(c)) c.ws.close(CLOSE_UNAUTHORIZED, "not logged in");
   }, 5000);
-  banSweep.unref();
+  sessionSweep.unref();
 
   return {
     path: CHAT_PATH,
@@ -134,9 +140,9 @@ export function createChat() {
 
   function upgrade(req, socket, head) {
     const reject = (code, reason) =>
-      wss.handleUpgrade(req, socket, head, (ws) => ws.close(code, reason));
+      wss.handleUpgrade(req, socket, head, (ws) => guard(ws).close(code, reason));
     if (!sameOrigin(req)) {
-      socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+      socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n", () => socket.destroy());
       return;
     }
     const user = getSession(req);
