@@ -1,6 +1,5 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 
-export const SESSION_COOKIE = "tty_session";
 export const SESSION_MAX_AGE_S = 30 * 24 * 60 * 60;
 
 export function sessionSecret() {

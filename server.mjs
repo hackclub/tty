@@ -7,8 +7,8 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import path from "node:path";
 import { createChat } from "./server/chat.mjs";
 import { authPage, authPageHeaders } from "./server/auth-page.mjs";
-import { baseUrl, clientIp, createRateLimiter, html, json, normalizedPath, origin, parseCookies, sameOrigin, send, serializeCookie, withSecurityHeaders } from "./server/http.mjs";
-import { HCA, SCOPES, STATE_COOKIE, exchangeCode, hcaConfig, redirectUri, userInfo } from "./server/hca.mjs";
+import { baseUrl, clientIp, cookieHeader, createRateLimiter, expiredCookie, html, json, normalizedPath, origin, readCookie, sameOrigin, send, withSecurityHeaders } from "./server/http.mjs";
+import { HCA, SCOPES, exchangeCode, hcaConfig, redirectUri, userInfo } from "./server/hca.mjs";
 import { clearSession, getSession, isBannedNow, isLocalRequest, setSession, tokenFromRequest } from "./server/session.mjs";
 import { refreshRevokedSessions, revokeSession } from "./server/revoked-sessions.mjs";
 import { verifySession } from "./src/lib/session-token.mjs";
@@ -32,10 +32,11 @@ const dist = fileURLToPath(new URL("./dist/", import.meta.url));
 const port = Number(process.env.PORT ?? 3000);
 const dev = process.env.NODE_ENV !== "production";
 const host = process.env.HOST || (dev ? "127.0.0.1" : undefined);
-const secure = process.env.NODE_ENV === "production";
 const authLimit = createRateLimiter({ limit: 20, windowMs: 60_000 });
 const LEGACY_SUBMIT = "/submit";
+const configuredAppUrl = (process.env.APP_URL ?? "").trim();
 
+if (URL.canParse(configuredAppUrl) && /^https?:$/.test(new URL(configuredAppUrl).protocol)) process.env.APP_URL = new URL(configuredAppUrl).origin;
 if (!dev && !process.env.APP_URL) throw new Error("APP_URL must be set in production");
 checkHackatimeStartDate();
 assertSecureForProduction();
@@ -112,16 +113,18 @@ function reloadPages() {
   for (const client of reloadClients) client.write("event: reload\ndata: \n\n");
 }
 
-const NEXT_COOKIE = "tty_next";
-const clearAuthCookie = (name) => serializeCookie(name, "", { path: "/api/auth", maxAge: 0 });
+const AUTH_COOKIE_MAX_AGE_S = 600;
 
 function safeNext(value) {
-  return typeof value === "string" && value.length <= 200 && /^\/(?![/\\])[\w\-./]*$/.test(value) ? value : null;
+  if (typeof value !== "string" || value.length > 200) return null;
+  const match = /^(\/[\w\-./]*)(\?[\w\-=&]*)?$/.exec(value);
+  if (!match || match[1].includes("//") || match[1].split("/").some((segment) => segment === "." || segment === "..")) return null;
+  return value;
 }
 
 function page(res, title, detail, ok, status = ok ? 200 : 400, next = null) {
   const headers = { ...authPageHeaders, "cache-control": "no-store" };
-  if (next) headers["set-cookie"] = clearAuthCookie(NEXT_COOKIE);
+  if (next) headers["set-cookie"] = expiredCookie("next");
   return html(res, status, authPage(title, detail, ok, { next }), headers);
 }
 
@@ -137,22 +140,27 @@ function contained(candidate) {
   }
 }
 
-async function serveStatic(req, res, pathname) {
-  let rel;
+const GATED_DIRS = new Set(["admin", "me"]);
+
+async function serveStatic(req, res, pathname, gate = null) {
+  let decoded;
   try {
-    rel = decodeURIComponent(pathname);
+    decoded = decodeURIComponent(pathname);
   } catch {
     return send(res, 400, "bad request\n", { "content-type": "text/plain" });
   }
+  if (decoded.includes("\0") || decoded.includes("\\")) return send(res, 400, "bad request\n", { "content-type": "text/plain" });
+  let rel = normalizedPath(pathname);
   if (rel === "" || rel.endsWith("/")) rel += "index.html";
   else if (!path.extname(rel)) rel += existsSync(path.join(dist, rel)) ? "/index.html" : ".html";
-  if (rel.includes("\0")) return send(res, 400, "bad request\n", { "content-type": "text/plain" });
 
   const lexical = path.resolve(distReal, "." + rel);
   if (!lexical.startsWith(distReal)) return send(res, 403, "forbidden\n", { "content-type": "text/plain" });
 
   const filePath = contained(lexical);
   if (!filePath) return send(res, 404, "not found\n", { "content-type": "text/plain" });
+  const top = path.relative(distReal, filePath).split(path.sep)[0];
+  if (GATED_DIRS.has(top) && top !== gate) return send(res, 404, "not found\n", { "content-type": "text/plain" });
   const stat = statSync(filePath);
   if (dev && filePath.endsWith(".html")) {
     const markup = readFileSync(filePath, "utf8");
@@ -198,7 +206,12 @@ async function serveStatic(req, res, pathname) {
   }
   res.writeHead(200, withSecurityHeaders(headers));
   if (req.method === "HEAD") return res.end();
-  createReadStream(file).pipe(res);
+  createReadStream(file)
+    .on("error", (err) => {
+      console.error("static read failed:", err.message);
+      res.destroy();
+    })
+    .pipe(res);
 }
 
 function login(req, res, url) {
@@ -226,16 +239,14 @@ function login(req, res, url) {
     location: target.toString(),
     "cache-control": "no-store",
     "set-cookie": [
-      serializeCookie(STATE_COOKIE, state, { httpOnly: true, sameSite: "Lax", secure, path: "/api/auth", maxAge: 600 }),
-      next ? serializeCookie(NEXT_COOKIE, next, { httpOnly: true, sameSite: "Lax", secure, path: "/api/auth", maxAge: 600 }) : clearAuthCookie(NEXT_COOKIE),
+      cookieHeader("oauthState", state, AUTH_COOKIE_MAX_AGE_S),
+      next ? cookieHeader("next", next, AUTH_COOKIE_MAX_AGE_S) : expiredCookie("next"),
     ],
   });
 }
 
 const PENDING_TTL_MS = 2 * 60_000;
 const pendingSlack = new Map();
-
-const REF_COOKIE = "tty_ref";
 
 async function recordSignup(signup, ref) {
   try {
@@ -250,9 +261,9 @@ async function recordSignup(signup, ref) {
 function captureReferral(req, res, url) {
   const code = (url.searchParams.get("ref") ?? "").toLowerCase();
   const headers = { location: "/", "cache-control": "no-store" };
-  const existing = parseCookies(req.headers.cookie).get(REF_COOKIE) ?? "";
+  const existing = readCookie(req, "ref") ?? "";
   if (REFERRAL_CODE.test(code) && !REFERRAL_CODE.test(existing)) {
-    headers["set-cookie"] = serializeCookie(REF_COOKIE, code, { httpOnly: true, sameSite: "Lax", secure, path: "/", maxAge: 30 * 24 * 60 * 60 });
+    headers["set-cookie"] = cookieHeader("ref", code, 30 * 24 * 60 * 60);
   }
   return send(res, 302, "", headers);
 }
@@ -279,13 +290,12 @@ function takePendingSlack(slackId) {
 
 async function callback(req, res, url) {
   const params = url.searchParams;
-  const cookies = parseCookies(req.headers.cookie);
-  const next = safeNext(cookies.get(NEXT_COOKIE) ?? "");
+  const next = safeNext(readCookie(req, "next") ?? "");
   const fail = (title, detail, status) => page(res, title, detail, false, status, next);
   if (params.get("error")) return fail("login cancelled", next ? "nothing changed. you can try again any time." : "you can close this window and try again.");
 
   const state = params.get("state") ?? "";
-  const expected = cookies.get(STATE_COOKIE) ?? "";
+  const expected = readCookie(req, "oauthState") ?? "";
   const stateBytes = Buffer.from(state);
   const expectedBytes = Buffer.from(expected);
   if (!state || stateBytes.length !== expectedBytes.length || !timingSafeEqual(stateBytes, expectedBytes)) {
@@ -310,11 +320,11 @@ async function callback(req, res, url) {
     setSession(headers, { sub: info.sub, slackId: info.slack_id, name });
     headers["set-cookie"] = [
       ...(Array.isArray(headers["set-cookie"]) ? headers["set-cookie"] : [headers["set-cookie"]]),
-      clearAuthCookie(STATE_COOKIE),
-      clearAuthCookie(NEXT_COOKIE),
+      expiredCookie("oauthState"),
+      expiredCookie("next"),
     ];
-    const ref = cookies.get(REF_COOKIE) ?? "";
-    if (ref) headers["set-cookie"].push(clearAuthCookie(REF_COOKIE), serializeCookie(REF_COOKIE, "", { path: "/", maxAge: 0 }));
+    const ref = readCookie(req, "ref") ?? "";
+    if (ref) headers["set-cookie"].push(expiredCookie("ref"));
     const [slack] = await Promise.all([
       inviteToChannel(info.slack_id),
       recordSignup({ slackId: info.slack_id, name, nameSource, sub: info.sub }, ref),
@@ -412,7 +422,7 @@ const server = createServer((req, res) => {
     });
     if (url.pathname.startsWith("/api/")) return json(res, 404, { error: "not found" });
     if (isAdminPage(url.pathname)) {
-      return void Promise.resolve(adminPage(req, res, url, serveStatic)).catch((err) => {
+      return void Promise.resolve(adminPage(req, res, url, (gatedReq, gatedRes, pathname) => serveStatic(gatedReq, gatedRes, pathname, "admin"))).catch((err) => {
         console.error("admin page failed:", err);
         if (!res.headersSent) send(res, 500, "internal server error\n", { "content-type": "text/plain" });
         else res.destroy();
@@ -422,10 +432,11 @@ const server = createServer((req, res) => {
     const pagePathname = pagePath(url.pathname);
     const moved = MOVED_PAGES.get(pagePathname);
     if (moved) return void send(res, 302, "", { location: `${moved}${url.search}`, "cache-control": "no-store" });
-    if (isAccountPage(pagePathname) && !getSession(req)) {
+    const accountPage = isAccountPage(pagePathname);
+    if (accountPage && !getSession(req)) {
       return void send(res, 302, "", { location: `/api/auth/login?next=${encodeURIComponent(pagePathname)}`, "cache-control": "no-store" });
     }
-    return void Promise.resolve(serveStatic(req, res, url.pathname)).catch((err) => {
+    return void Promise.resolve(serveStatic(req, res, url.pathname, accountPage ? "me" : null)).catch((err) => {
       console.error("static failed:", err);
       if (!res.headersSent) send(res, 500, "internal server error\n", { "content-type": "text/plain" });
       else res.destroy();

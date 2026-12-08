@@ -1,6 +1,6 @@
-import { parseCookies, serializeCookie } from "./http.mjs";
+import { cookieHeader, expiredCookie, readCookie } from "./http.mjs";
 import { isSlackId } from "./slack-invite.mjs";
-import { SESSION_COOKIE, SESSION_MAX_AGE_S, signSession, verifySession } from "../src/lib/session-token.mjs";
+import { SESSION_MAX_AGE_S, signSession, verifySession } from "../src/lib/session-token.mjs";
 import { sanitize } from "../src/lib/chat-shared.mjs";
 import { chatIdKey, hmacHex } from "./keys.mjs";
 import { assertNotBanned, isBannedInDb } from "./bans.mjs";
@@ -10,13 +10,6 @@ import { isSessionRevoked, revocationsReady } from "./revoked-sessions.mjs";
 export const STAFF_SESSION_MAX_AGE_S = 7 * 24 * 60 * 60;
 export const REVOCATION_UNAVAILABLE_MESSAGE = "try again in a moment";
 export const STALE_SESSION_MESSAGE = "your session is too old for this, log out and log in again";
-
-const options = {
-  httpOnly: true,
-  sameSite: "Lax",
-  secure: process.env.NODE_ENV === "production",
-  path: "/",
-};
 
 const bannedByEnv = (slackId) =>
   (process.env.BANNED_SLACK_IDS ?? "")
@@ -86,7 +79,7 @@ export function sessionFromToken(token) {
 }
 
 export function tokenFromRequest(req) {
-  return parseCookies(req.headers.cookie).get(SESSION_COOKIE);
+  return readCookie(req, "session");
 }
 
 export function sessionIsFresh(user, nowMs = Date.now()) {
@@ -112,13 +105,13 @@ export function getSession(req) {
 }
 
 export function setSession(headers, user) {
-  const cookie = serializeCookie(SESSION_COOKIE, signSession(user), { ...options, maxAge: SESSION_MAX_AGE_S });
+  const cookie = cookieHeader("session", signSession(user), SESSION_MAX_AGE_S);
   const existing = headers["set-cookie"];
   headers["set-cookie"] = existing ? [...(Array.isArray(existing) ? existing : [existing]), cookie] : cookie;
 }
 
 export function clearSession(headers) {
-  const cookie = serializeCookie(SESSION_COOKIE, "", { ...options, maxAge: 0 });
+  const cookie = expiredCookie("session");
   const existing = headers["set-cookie"];
   headers["set-cookie"] = existing ? [...(Array.isArray(existing) ? existing : [existing]), cookie] : cookie;
 }

@@ -1,7 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { sanitize } from "../../src/lib/chat-shared.mjs";
 import { StoreError } from "../app-store.mjs";
-import { clientIp, createRateLimiter, html, json, parseCookies, sameOrigin, send, serializeCookie } from "../http.mjs";
+import { clientIp, cookieHeader, createRateLimiter, expiredCookie, html, json, readCookie, sameOrigin, send } from "../http.mjs";
 import { allows, roleFor } from "../roles.mjs";
 import { getSession, staffSessionProblem } from "../session.mjs";
 import { authorizationServerMetadata, parseScopes, protectedResourceMetadata, resourceUrl } from "./config.mjs";
@@ -14,7 +14,6 @@ const CORS = {
   "access-control-max-age": "86400",
 };
 const NO_STORE = { "cache-control": "no-store", pragma: "no-cache" };
-const REQUEST_COOKIE = "tty_mcp_request";
 const REQUEST_TTL_MS = 10 * 60_000;
 const CODE_TTL_MS = 5 * 60_000;
 const MAX_BODY = 16 * 1024;
@@ -25,7 +24,6 @@ const requests = new Map();
 const codes = new Map();
 const usedCodes = new Map();
 const USED_CODE_TTL_MS = 60 * 60_000;
-const secure = process.env.NODE_ENV === "production";
 
 class OAuthError extends Error {
   constructor(code, description, status = 400) {
@@ -135,12 +133,14 @@ async function register(req, res) {
 function redirectWith(res, redirectUri, params) {
   const target = new URL(redirectUri);
   for (const [key, value] of Object.entries(params)) if (value !== undefined && value !== null) target.searchParams.set(key, value);
-  return send(res, 302, "", { location: target.toString(), "cache-control": "no-store", "set-cookie": serializeCookie(REQUEST_COOKIE, "", { path: "/oauth", maxAge: 0 }) });
+  return send(res, 302, "", { location: target.toString(), "cache-control": "no-store", "set-cookie": expiredCookie("mcpRequest") });
 }
 
 function errorPage(res, title, detail, status = 400) {
   return html(res, status, page(title, `<p>${escape(detail)}</p>`), { ...PAGE_HEADERS, "cache-control": "no-store" });
 }
+
+const continueUrl = (id) => `/oauth/continue?request=${encodeURIComponent(id)}`;
 
 async function authorize(req, res, url) {
   if (!authorizeLimit(clientIp(req))) return errorPage(res, "too many attempts", "wait a minute and try again.", 429);
@@ -149,20 +149,18 @@ async function authorize(req, res, url) {
   if (!client) return errorPage(res, "unknown client", "this application isn't registered with tty.");
   const redirectUri = q.get("redirect_uri") ?? "";
   if (!client.redirectUris.includes(redirectUri)) return errorPage(res, "bad redirect", "the redirect address doesn't match the registered one.");
-  const state = q.get("state");
-  const fail = (error, description) => redirectWith(res, redirectUri, { error, error_description: description, state });
-  if (q.get("response_type") !== "code") return fail("unsupported_response_type", "only the code flow is supported");
+  if (q.get("response_type") !== "code") return errorPage(res, "bad request", "only the code flow is supported.");
   const challenge = q.get("code_challenge") ?? "";
-  if (q.get("code_challenge_method") !== "S256" || !/^[A-Za-z0-9_-]{43}$/.test(challenge)) return fail("invalid_request", "PKCE with S256 is required");
+  if (q.get("code_challenge_method") !== "S256" || !/^[A-Za-z0-9_-]{43}$/.test(challenge)) return errorPage(res, "bad request", "PKCE with S256 is required.");
   const resource = q.get("resource");
-  if (resource && resource.replace(/\/+$/, "") !== resourceUrl(req)) return fail("invalid_target", "unknown resource");
+  if (resource && resource.replace(/\/+$/, "") !== resourceUrl(req)) return errorPage(res, "bad request", "unknown resource.");
   const id = randomBytes(24).toString("base64url");
   sweep(requests);
-  requests.set(id, { client, redirectUri, state, challenge, scopes: parseScopes(q.get("scope")), expires: Date.now() + REQUEST_TTL_MS });
+  requests.set(id, { client, redirectUri, state: q.get("state"), challenge, scopes: parseScopes(q.get("scope")), expires: Date.now() + REQUEST_TTL_MS });
   return send(res, 302, "", {
-    location: "/oauth/continue",
+    location: continueUrl(id),
     "cache-control": "no-store",
-    "set-cookie": serializeCookie(REQUEST_COOKIE, id, { httpOnly: true, sameSite: "Lax", secure, path: "/oauth", maxAge: REQUEST_TTL_MS / 1000 }),
+    "set-cookie": cookieHeader("mcpRequest", id, REQUEST_TTL_MS / 1000),
   });
 }
 
@@ -191,20 +189,20 @@ const page = (title, body) => `<!doctype html>
 <title>tty: ${escape(title)}</title><style>${STYLE}</style></head>
 <body><main><div class="card"><h1>${escape(title)}</h1>${body}</div></main></body></html>`;
 
-function pendingRequest(req) {
-  const id = parseCookies(req.headers.cookie).get(REQUEST_COOKIE) ?? "";
-  const entry = requests.get(id);
+function pendingRequest(req, url) {
+  const id = url.searchParams.get("request") ?? "";
+  const entry = id && id === readCookie(req, "mcpRequest") ? requests.get(id) : null;
   if (!entry || entry.expires < Date.now()) return { id, entry: null };
   return { id, entry };
 }
 
-async function consent(req, res) {
-  const { id, entry } = pendingRequest(req);
+async function consent(req, res, url) {
+  const { id, entry } = pendingRequest(req, url);
   if (!entry) return errorPage(res, "request expired", "start the connection again from your MCP client.");
   const user = getSession(req);
   if (user && staffSessionProblem(user)?.status === 503) return errorPage(res, "try again in a moment", "tty can't check your session right now. reload this page in a few seconds.", 503);
   if (!user || staffSessionProblem(user)) {
-    return send(res, 302, "", { location: "/api/auth/login?next=/oauth/continue", "cache-control": "no-store" });
+    return send(res, 302, "", { location: `/api/auth/login?next=${encodeURIComponent(continueUrl(id))}`, "cache-control": "no-store" });
   }
   const role = await roleFor(user.slackId);
   if (!allows(role, "reviewer")) return errorPage(res, "no access", "this account has no reviewer or admin role on tty, so it can't connect an MCP client.", 403);
@@ -232,7 +230,7 @@ async function consent(req, res) {
 <p>Registered: <code>${escape(registered)}</code><br>It will send results to the full address <code>${escape(entry.redirectUri)}</code></p>
 <p>It can:</p>
 <ul><li>read ${role === "admin" ? "users, projects, orders, referrals, analytics and the activity log" : "the review queue and project details"}</li><li>never read legal names, emails, phone numbers, addresses or birthdays unless you allow sensitive access below</li></ul>
-<form method="post" action="/oauth/continue">
+<form method="post" action="${escape(continueUrl(id))}">
 <input type="hidden" name="request" value="${escape(id)}">
 <label><input type="radio" name="access" value="read" checked> read only</label>
 ${offersWrite ? '<label><input type="radio" name="access" value="write"> read and make changes (reviews, orders, rates, roles), logged in the activity log</label>' : ""}
@@ -328,7 +326,7 @@ export const oauthRoutes = {
   "/.well-known/oauth-protected-resource/mcp": metadata(protectedResourceMetadata),
   "/oauth/register": methods(["POST"], register),
   "/oauth/authorize": methods(["GET"], (req, res, url) => authorize(req, res, url).catch((err) => oauthFailure(res, err))),
-  "/oauth/continue": methods(["GET", "POST"], (req, res) => consent(req, res).catch((err) => (err instanceof OAuthError ? errorPage(res, "bad request", err.message, err.status) : Promise.reject(err)))),
+  "/oauth/continue": methods(["GET", "POST"], (req, res, url) => consent(req, res, url).catch((err) => (err instanceof OAuthError ? errorPage(res, "bad request", err.message, err.status) : Promise.reject(err)))),
   "/oauth/token": methods(["POST"], token),
   "/oauth/revoke": methods(["POST"], revoke),
 };

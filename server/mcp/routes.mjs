@@ -39,6 +39,8 @@ function tokenEndpoint(handlers) {
   return async (req, res, url) => {
     const user = getSession(req);
     if (!user) return json(res, 401, { error: "log in first" });
+    const sessionProblem = staffSessionProblem(user);
+    if (sessionProblem) return json(res, sessionProblem.status, { error: sessionProblem.message });
     try {
       const role = await roleFor(user.slackId);
       if (!allows(role, "reviewer")) return json(res, 404, { error: "not found" });
@@ -61,8 +63,6 @@ export const mcpRoutes = {
   "/api/mcp/tokens": tokenEndpoint({
     GET: async (user, _req, url) => ({ tokens: await listTokens({ slackId: user.slackId, all: user.role === "admin" && url.searchParams.get("all") === "1" }) }),
     POST: async (user, req) => {
-      const sessionProblem = staffSessionProblem(getSession(req));
-      if (sessionProblem) throw new StoreError(sessionProblem.status, sessionProblem.message);
       const body = await readJson(req);
       if (Array.isArray(body.scopes) && body.scopes.includes("tty:sensitive") && user.role !== "admin") throw new StoreError(403, "only admins can create a token with sensitive access");
       const { token, record } = await createPersonalToken(user.slackId, body);

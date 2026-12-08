@@ -9,7 +9,7 @@ import { sanitize } from "../src/lib/chat-shared.mjs";
 import { ACTIVE_REFERRAL_HOURS, appStore, StoreError } from "./app-store.mjs";
 import { getReferralRewards } from "./settings.mjs";
 import { HackatimeError, assertOwnHackatimeProjects, connectHackatime, hackatimeAuthorizeUrl, hackatimeConfigured, hackatimeConnected, hackatimeHours, hackatimeProjects } from "./hackatime.mjs";
-import { clientIp, createRateLimiter, json, origin, parseCookies, sameOrigin, send, serializeCookie } from "./http.mjs";
+import { clientIp, cookieHeader, createRateLimiter, expiredCookie, json, origin, readCookie, sameOrigin, send } from "./http.mjs";
 import { identityFor, identityProblem, identityStale, identityStatus, regionChangeProblem } from "./identity-store.mjs";
 import { adminStore } from "./admin-store.mjs";
 import { activeChallenges, runningChallenge } from "./challenges.mjs";
@@ -39,8 +39,6 @@ export const MIN_UPDATE_HOURS = 2;
 const UNSENT_PUSH = new Set(["pending", "sending", "failed"]);
 const writeLimit = createRateLimiter({ limit: 60, windowMs: 60_000 });
 const hackatimeLimit = createRateLimiter({ limit: 20, windowMs: 60_000 });
-const HACKATIME_STATE_COOKIE = "tty_hackatime_state";
-const HACKATIME_COOKIE_PATH = "/api/hackatime";
 
 class BadRequest extends StoreError {
   constructor(message) {
@@ -187,7 +185,6 @@ function endpoint(methods) {
   };
 }
 
-const secureCookies = () => process.env.NODE_ENV === "production";
 const hackatimeRedirectUri = (req) => `${process.env.APP_URL || origin(req)}/api/hackatime/callback`;
 
 function accountPath(value) {
@@ -224,17 +221,17 @@ function hackatimeConnect(req, res, url) {
   send(res, 303, "", {
     location: hackatimeAuthorizeUrl({ state, redirectUri: hackatimeRedirectUri(req) }),
     "cache-control": "no-store",
-    "set-cookie": serializeCookie(HACKATIME_STATE_COOKIE, value, { httpOnly: true, sameSite: "Lax", secure: secureCookies(), path: HACKATIME_COOKIE_PATH, maxAge: 600 }),
+    "set-cookie": cookieHeader("hackatimeState", value, 600),
   });
 }
 
 async function hackatimeCallback(req, res, url) {
   const user = guardHackatimeRoute(req, res);
   if (!user) return;
-  const [state, slackId, next] = (parseCookies(req.headers.cookie).get(HACKATIME_STATE_COOKIE) ?? "").split(".");
+  const [state, slackId, next] = (readCookie(req, "hackatimeState") ?? "").split(".");
   const decode = (part) => Buffer.from(part ?? "", "base64url").toString("utf8");
   const target = accountPath(decode(next));
-  const clear = serializeCookie(HACKATIME_STATE_COOKIE, "", { httpOnly: true, sameSite: "Lax", secure: secureCookies(), path: HACKATIME_COOKIE_PATH, maxAge: 0 });
+  const clear = expiredCookie("hackatimeState");
   if (!state || state !== url.searchParams.get("state") || decode(slackId) !== user.slackId) return backTo(res, target, "expired", clear);
   if (url.searchParams.get("error")) return backTo(res, target, "denied", clear);
   const code = url.searchParams.get("code");

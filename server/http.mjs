@@ -2,11 +2,18 @@ import path from "node:path";
 
 export function parseCookies(header = "") {
   const jar = new Map();
-  for (const part of header.split(";")) {
+  const repeated = new Set();
+  for (const part of String(header ?? "").split(";")) {
     const i = part.indexOf("=");
     if (i <= 0) continue;
     const name = part.slice(0, i).trim();
     const value = part.slice(i + 1).trim();
+    if (repeated.has(name)) continue;
+    if (jar.has(name)) {
+      jar.delete(name);
+      repeated.add(name);
+      continue;
+    }
     try {
       jar.set(name, decodeURIComponent(value));
     } catch {
@@ -24,6 +31,33 @@ export function serializeCookie(name, value, { path = "/", maxAge, httpOnly, sam
   if (secure) out += "; Secure";
   return out;
 }
+
+const SECURITY_COOKIES = {
+  session: "tty_session",
+  oauthState: "tty_oauth_state",
+  next: "tty_next",
+  ref: "tty_ref",
+  hackatimeState: "tty_hackatime_state",
+  mcpRequest: "tty_mcp_request",
+};
+
+const secureCookies = () => process.env.NODE_ENV === "production";
+
+export function cookieName(key) {
+  const name = Object.hasOwn(SECURITY_COOKIES, key) ? SECURITY_COOKIES[key] : null;
+  if (!name) throw new Error(`unknown cookie ${key}`);
+  return secureCookies() ? `__Host-${name}` : name;
+}
+
+export function readCookie(req, key) {
+  return parseCookies(req.headers.cookie).get(cookieName(key));
+}
+
+export function cookieHeader(key, value, maxAge) {
+  return serializeCookie(cookieName(key), value, { path: "/", maxAge, httpOnly: true, sameSite: "Lax", secure: secureCookies() });
+}
+
+export const expiredCookie = (key) => cookieHeader(key, "", 0);
 
 const CSP = [
   "default-src 'self'",
