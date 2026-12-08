@@ -855,6 +855,7 @@ async function projectsPage() {
         safeLink(project.screenshotUrl ?? "", "Screenshot"),
         project.hackatimeProjects.length > 0 && h("span", {}, `Hackatime: ${project.hackatimeProjects.join(", ")}`),
         project.usedAi === false && h("span", {}, "No AI used"),
+        project.showInGallery === false && h("span", {}, "Hidden from the gallery"),
         h("span", {}, `Updated ${date(project.updatedAt)}`),
       ),
       project.usedAi === true && h("p", { class: "ai-line" }, h("strong", {}, "AI use: "), project.aiUsage || "yes"),
@@ -957,6 +958,19 @@ async function projectsPage() {
       });
       actions.append(updateButton);
     }
+    const shown = project.showInGallery !== false;
+    const galleryButton = button(shown ? "Hide from gallery" : "Show in gallery", "btn quiet");
+    galleryButton.addEventListener("click", () =>
+      busy(galleryButton, () =>
+        resyncOnConflict(async () => {
+          const { project: updated } = await api<{ project: Project }>(`/api/projects/gallery?id=${encodeURIComponent(project.id)}`, "POST", { show: !shown });
+          if (editing?.id === project.id) showInGallery().checked = updated.showInGallery !== false;
+          put({ ...updated, queue: project.queue });
+          flash("ok", shown ? `${updated.name} is hidden from the public gallery.` : updated.status === "approved" ? `${updated.name} is shown in the public gallery.` : `${updated.name} will be shown in the public gallery once it is approved.`);
+        }),
+      ),
+    );
+    actions.append(galleryButton);
 
     return h("li", { class: "project", "data-status": project.status }, info, actions.childElementCount > 0 && actions, updateForm);
   }

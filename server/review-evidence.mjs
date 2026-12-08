@@ -3,7 +3,7 @@ import https from "node:https";
 import { isIP } from "node:net";
 import { HackatimeError, hackatimeHours, hackatimeProjectRanges, hackatimeStartDate, hackatimeWindowSeconds } from "./hackatime.mjs";
 import { guardedLookup as pinnedLookup, isPublicAddress } from "./safe-fetch.mjs";
-import { githubAuth, inspectRepo, testRewrite } from "./repo-host.mjs";
+import { githubAuth, inspectRepo, repoKey, testRewrite } from "./repo-host.mjs";
 
 const CACHE_MS = 10 * 60_000;
 const CHECK_TIMEOUT_MS = 5_000;
@@ -166,6 +166,10 @@ export async function fetchImage(raw) {
 }
 
 export function normaliseRepoUrl(raw) {
+  return repoKey(raw);
+}
+
+function pageKey(raw) {
   if (!raw) return "";
   try {
     const url = new URL(raw.trim());
@@ -444,7 +448,7 @@ export function evidenceFlags(project, evidence, { eventStart } = {}) {
     const target = publicHttpUrl(project.demoUrl);
     const host = target ? target.hostname.toLowerCase().replace(/^www\./, "") : "";
     const demoRepo = githubRepo(project.demoUrl);
-    const sameAsCode = project.codeUrl && normaliseRepoUrl(project.demoUrl) === normaliseRepoUrl(project.codeUrl);
+    const sameAsCode = project.codeUrl && pageKey(project.demoUrl) === pageKey(project.codeUrl);
     if (demo && !demo.ok && evidence.package?.found !== true) flags.push(flag("DEMO_DOWN", "blocking", "Playable URL doesn't load", demo.error ?? `It answered ${demo.status}.`, "Request changes: the playable link has to work for anyone."));
     if (sameAsCode || (demoRepo && !/\/releases(\/|$)/.test(target?.pathname ?? ""))) {
       flags.push(flag("DEMO_IS_REPO", "blocking", "Playable URL is the repo", "Pointing at source code isn't a playable demo.", "Request changes: ask for a package, a release build or a hosted version."));

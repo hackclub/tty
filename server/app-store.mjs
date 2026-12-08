@@ -4,6 +4,10 @@ import { BASE_RATE, formatShells } from "../src/lib/shells.mjs";
 import { openFulfilment } from "./sealed.mjs";
 import { rsvpStore } from "./rsvp-store.mjs";
 
+const PASSIVE_REFERRAL_REASON = "referral reward: someone signed up through your link";
+const ACTIVE_REFERRAL_REASON = "referral reward: someone you referred got a project approved";
+const REFERRAL_REASON = `CASE WHEN ref LIKE 'referral-passive:%' THEN '${PASSIVE_REFERRAL_REASON}' ELSE '${ACTIVE_REFERRAL_REASON}' END`;
+
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS projects (
   id bigserial PRIMARY KEY,
@@ -139,6 +143,7 @@ BEGIN
     ALTER TABLE shell_adjustments ADD CONSTRAINT shell_adjustments_kind_check CHECK (kind IN ('manual', 'referral_reward', 'correction', 'challenge'));
   END IF;
 END $$;
+UPDATE shell_adjustments SET reason = ${REFERRAL_REASON} WHERE kind = 'referral_reward' AND reason <> ${REFERRAL_REASON};
 `;
 
 export const MAX_PROJECTS = 50;
@@ -223,8 +228,6 @@ const toOrder = (r) => ({
   quantity: r.quantity,
   hours: hours(r.hours),
   shells: hours(r.hours),
-  rate: r.rate === null || r.rate === undefined ? null : Number(r.rate),
-  valueCents: r.value_cents ?? null,
   region: r.region ?? null,
   status: r.status,
   statusNote: r.status_note ?? "",
@@ -336,6 +339,12 @@ class AppStore {
     return toProject(rows[0]);
   }
 
+  async setGalleryVisibility(slackId, id, show) {
+    const { rows } = await (await this.db()).query("UPDATE projects SET show_in_gallery = $3 WHERE id = $1 AND slack_id = $2 RETURNING *", [id, slackId, show]);
+    if (!rows[0]) throw new StoreError(404, "that project doesn't exist");
+    return toProject(rows[0]);
+  }
+
   async deleteProject(slackId, id) {
     const db = await this.db();
     const { rowCount } = await db.query("DELETE FROM projects WHERE id = $1 AND slack_id = $2 AND status = ANY($3) AND NOT is_update", [id, slackId, EDITABLE_STATUSES]);
@@ -379,7 +388,7 @@ class AppStore {
 
   async listOrders(slackId) {
     const { rows } = await (await this.db()).query("SELECT * FROM orders WHERE slack_id = $1 ORDER BY created_at DESC", [slackId]);
-    return rows.map((r) => ({ ...toOrder(r), fulfilmentNote: openFulfilment(r) }));
+    return rows.map((r) => ({ ...toOrder(r), fulfilmentNote: r.status === "fulfilled" ? openFulfilment(r) : "" }));
   }
 
   async listAdjustments(slackId) {
@@ -419,12 +428,15 @@ class AppStore {
   }
 
   async cancelOrder(slackId, id) {
-    const { rows } = await (await this.db()).query(
-      "UPDATE orders SET status = 'cancelled' WHERE id = $1 AND slack_id = $2 AND status = 'pending' RETURNING *",
+    const db = await this.db();
+    const { rows } = await db.query(
+      "UPDATE orders SET status = 'cancelled' WHERE id = $1 AND slack_id = $2 AND status = 'pending' AND fulfilment_sealed IS NULL RETURNING *",
       [id, slackId],
     );
-    if (!rows[0]) throw new StoreError(409, "only pending orders can be cancelled");
-    return toOrder(rows[0]);
+    if (rows[0]) return toOrder(rows[0]);
+    const held = await db.query("SELECT 1 FROM orders WHERE id = $1 AND slack_id = $2 AND status = 'pending' AND fulfilment_sealed IS NOT NULL", [id, slackId]);
+    if (held.rows[0]) throw new StoreError(409, "this order is being fulfilled, ask in #tty");
+    throw new StoreError(409, "only pending orders can be cancelled");
   }
 
   async referralCode(slackId) {

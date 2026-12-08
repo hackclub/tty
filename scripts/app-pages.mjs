@@ -295,7 +295,7 @@ const PROJECTS = `<header class="head">
 </div>
 <label class="field wide ai-usage" data-ai-usage hidden>How did you use it?<small>Which tools, and for which parts of the app</small><textarea name="aiUsage" maxlength="500" placeholder="Copilot autocomplete in the renderer, ChatGPT to explain ANSI escape codes"></textarea></label>
 </div>
-<label class="check wide"><input type="checkbox" name="showInGallery" checked><span>Show this project in the public <a href="/gallery" target="_blank" rel="noopener">gallery</a> once it is approved. Only its name, description, screenshot, links and your display name are shown.</span></label>
+<label class="check wide"><input type="checkbox" name="showInGallery" checked><span>Show this project in the public <a href="/gallery" target="_blank" rel="noopener">gallery</a> once it is approved. Only its name, description, screenshot, links and your display name are shown. You can change this any time from the project card.</span></label>
 <p class="form-error" role="alert" data-form-error hidden></p>
 <div class="actions">
 <button class="btn primary" type="submit" data-save>Save project</button>

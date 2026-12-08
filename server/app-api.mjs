@@ -13,6 +13,7 @@ import { clientIp, createRateLimiter, json, origin, parseCookies, sameOrigin, se
 import { identityFor, identityProblem, identityStale, identityStatus, regionChangeProblem } from "./identity-store.mjs";
 import { adminStore } from "./admin-store.mjs";
 import { activeChallenges, runningChallenge } from "./challenges.mjs";
+import { forgetGalleryProject } from "./gallery.mjs";
 import { inspectRepo, repoRecord, shipMessage, shipProblems } from "./repo-host.mjs";
 
 function identityReason(status) {
@@ -51,17 +52,21 @@ function readJson(req) {
   return new Promise((resolve, reject) => {
     if (!String(req.headers["content-type"] ?? "").startsWith("application/json")) return reject(new BadRequest("expected a JSON body"));
     let size = 0;
+    let tooLarge = false;
     const chunks = [];
     req.on("data", (chunk) => {
+      if (tooLarge) return;
       size += chunk.length;
       if (size > MAX_BODY) {
+        tooLarge = true;
+        chunks.length = 0;
         reject(new StoreError(413, "request body too large"));
-        req.destroy();
         return;
       }
       chunks.push(chunk);
     });
     req.on("end", () => {
+      if (tooLarge) return;
       try {
         const value = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
         if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error();
@@ -148,7 +153,7 @@ function projectFields(body) {
 
 function idParam(url) {
   const id = url.searchParams.get("id") ?? "";
-  if (!/^\d{1,18}$/.test(id)) throw new BadRequest("missing or invalid id");
+  if (!/^[1-9]\d{0,17}$/.test(id)) throw new BadRequest("missing or invalid id");
   return id;
 }
 
@@ -394,27 +399,37 @@ export const appRoutes = {
       const id = idParam(url);
       if (hackatimeConfigured() && !(await hackatimeConnected(user.slackId))) throw new StoreError(409, "connect your Hackatime account before shipping");
       const project = (await appStore.listProjects(user.slackId)).find((p) => p.id === id);
-      if (project) await assertOwnHackatimeProjects(user.slackId, project.hackatimeProjects, { shipping: true });
-      if (project && !project.screenshotUrl) throw new StoreError(409, "add a screenshot of the app before shipping it");
-      if (project && !project.demoUrl) throw new StoreError(409, DEMO_REQUIRED);
+      if (!project) throw new StoreError(404, "that project doesn't exist");
+      await assertOwnHackatimeProjects(user.slackId, project.hackatimeProjects, { shipping: true });
+      if (!project.screenshotUrl) throw new StoreError(409, "add a screenshot of the app before shipping it");
+      if (!project.demoUrl) throw new StoreError(409, DEMO_REQUIRED);
       const identityMissing = user.dev ? null : await identityProblem(user.slackId, { requireVerified: true });
       if (identityMissing) throw new StoreError(409, identityMissing);
-      const checks = project ? await shipChecks(project, { enforce: true }) : {};
-      const challenge = project?.challengeSlug ? await runningChallenge(await appStore.db(), project.challengeSlug) : null;
+      const checks = await shipChecks(project, { enforce: true });
+      const challenge = project.challengeSlug ? await runningChallenge(await appStore.db(), project.challengeSlug) : null;
       const shipped = await appStore.setProjectStatus(
         user.slackId,
         id,
         status,
         {
           ...checks,
-          claimedHours: project ? await claimedHoursFor(user, project) : null,
+          claimedHours: await claimedHoursFor(user, project),
           challengeMultiplier: challenge?.multiplier ?? null,
           shellRate: await currentRate(),
         },
-        project ? { codeUrl: project.codeUrl, updatedAt: project.updatedAt } : null,
+        { codeUrl: project.codeUrl, updatedAt: project.updatedAt },
       );
       serverEvent("project_shipped");
-      return { project: shipped, challenge: project?.challengeSlug ? { slug: project.challengeSlug, applied: Boolean(challenge) } : null };
+      return { project: shipped, challenge: project.challengeSlug ? { slug: project.challengeSlug, applied: Boolean(challenge) } : null };
+    },
+  }),
+  "/api/projects/gallery": endpoint({
+    POST: async (user, req, url) => {
+      const { show } = await readJson(req);
+      if (typeof show !== "boolean") throw new BadRequest("say whether to show the project in the gallery");
+      const project = await appStore.setGalleryVisibility(user.slackId, idParam(url), show);
+      forgetGalleryProject(project.id);
+      return { project };
     },
   }),
   "/api/shop": endpoint({
@@ -434,7 +449,7 @@ export const appRoutes = {
   "/api/orders": endpoint({
     POST: async (user, req) => {
       const body = await readJson(req);
-      const quantity = Number(body.quantity ?? 1);
+      const quantity = body.quantity === undefined ? 1 : body.quantity;
       if (typeof body.prize !== "string") throw new BadRequest("unknown prize");
       const identityMissing = user.dev ? null : await identityProblem(user.slackId);
       if (identityMissing) throw new StoreError(409, identityMissing);

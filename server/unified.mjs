@@ -5,6 +5,7 @@ import { HackatimeError, hackatimeProjectRanges } from "./hackatime.mjs";
 import { json, sameOrigin } from "./http.mjs";
 import { identityFor, identityStale } from "./identity-store.mjs";
 import { hostIsPublic, resolvesPublic, safeGet } from "./safe-fetch.mjs";
+import { repoKey } from "./repo-host.mjs";
 import { unifiedStore } from "./unified-store.mjs";
 
 export const IDENTITY_FIELDS = {
@@ -179,18 +180,16 @@ function screenshotAttachment(raw) {
   const url = new URL(clean(raw));
   const name = url.pathname.split("/").filter(Boolean).at(-1) ?? "";
   const ext = extensionOf(url);
-  return [{ url: url.href, filename: STILL_IMAGE.has(ext) ? decodeURIComponent(name) : "screenshot.png" }];
+  if (!STILL_IMAGE.has(ext)) return [{ url: url.href, filename: "screenshot.png" }];
+  try {
+    return [{ url: url.href, filename: decodeURIComponent(name) }];
+  } catch {
+    return [{ url: url.href, filename: `screenshot.${ext}` }];
+  }
 }
 
 export function normalizeRepoUrl(raw) {
-  const value = clean(raw).toLowerCase();
-  if (!value) return "";
-  try {
-    const url = new URL(value);
-    return `${url.hostname.replace(/^www\./, "")}${url.pathname}`.replace(/\/+$/, "").replace(/\.git$/, "");
-  } catch {
-    return value.replace(/\/+$/, "").replace(/\.git$/, "");
-  }
+  return repoKey(clean(raw));
 }
 
 export function calculateAge(birthday, now = new Date()) {

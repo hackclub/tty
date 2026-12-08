@@ -56,6 +56,19 @@ export function parseRepoUrl(raw) {
   return { host, path, owner: parts[0], repo: parts.at(-1), web: `${WEB[host]}/${path}` };
 }
 
+export function repoKey(raw) {
+  const ref = parseRepoUrl(raw);
+  if (ref) return `${ref.host}:${ref.path.toLowerCase().replace(/\.git$/, "")}`;
+  const value = String(raw ?? "").trim().toLowerCase();
+  if (!value) return "";
+  try {
+    const url = new URL(value);
+    return `${url.hostname.replace(/^www\./, "")}${url.pathname}`.replace(/\/+$/, "").replace(/\.git$/, "");
+  } catch {
+    return value.replace(/\/+$/, "").replace(/\.git$/, "");
+  }
+}
+
 export const hostName = (host) => HOST_NAMES[host] ?? host;
 
 export function commitUrl(ref, sha) {

@@ -15,6 +15,7 @@ const listLimit = createRateLimiter({ limit: 120, windowMs: 60_000 });
 const imageLimit = createRateLimiter({ limit: 120, windowMs: 60_000 });
 const listCache = new Map();
 const imageCache = new Map();
+let generation = 0;
 
 const bannedIds = () =>
   (process.env.BANNED_SLACK_IDS ?? "")
@@ -35,6 +36,7 @@ export async function galleryPage(page) {
   const key = `${page}:${hideSeeded()}:${bannedIds().join(",")}`;
   const hit = listCache.get(key);
   if (hit && hit.until > Date.now()) return hit.data;
+  const started = generation;
   const db = await appStore.db();
   const params = [bannedIds(), hideSeeded()];
   const [rows, total] = await Promise.all([
@@ -63,6 +65,7 @@ export async function galleryPage(page) {
     total: count,
     nextPage: page * PAGE_SIZE < count ? page + 1 : null,
   };
+  if (started !== generation) return data;
   if (listCache.size > 200) listCache.clear();
   listCache.set(key, { data, until: Date.now() + LIST_TTL_MS });
   return data;
@@ -93,15 +96,26 @@ async function fetchImage(raw) {
   return null;
 }
 
+export function forgetGalleryProject(id) {
+  generation++;
+  listCache.clear();
+  imageCache.delete(String(id));
+}
+
 async function image(id) {
-  const hit = imageCache.get(id);
-  if (hit && hit.until > Date.now()) return hit.value;
   const db = await appStore.db();
   const { rows } = await db.query(`SELECT p.screenshot_url FROM projects p WHERE p.id = $3 AND ${VISIBLE}`, [bannedIds(), hideSeeded(), id]);
-  let value = null;
-  if (rows[0]) value = await fetchImage(rows[0].screenshot_url).catch(() => null);
+  const source = rows[0]?.screenshot_url;
+  if (!source) {
+    imageCache.delete(id);
+    return null;
+  }
+  const hit = imageCache.get(id);
+  if (hit && hit.source === source && hit.until > Date.now()) return hit.value;
+  const value = await fetchImage(source).catch(() => null);
+  imageCache.delete(id);
   if (imageCache.size >= IMAGE_CACHE_ENTRIES) imageCache.delete(imageCache.keys().next().value);
-  imageCache.set(id, { value, until: Date.now() + (value ? IMAGE_TTL_MS : 60_000) });
+  imageCache.set(id, { source, value, until: Date.now() + (value ? IMAGE_TTL_MS : 60_000) });
   return value;
 }
 
@@ -124,7 +138,7 @@ export const galleryRoutes = {
     if (req.method !== "GET" && req.method !== "HEAD") return json(res, 405, { error: "method not allowed" });
     if (!imageLimit(clientIp(req))) return json(res, 429, { error: "too many requests" }, { "retry-after": "60" });
     const id = url.searchParams.get("id") ?? "";
-    if (!/^\d{1,18}$/.test(id)) return json(res, 400, { error: "invalid id" });
+    if (!/^[1-9]\d{0,17}$/.test(id)) return json(res, 400, { error: "invalid id" });
     try {
       const found = await image(id);
       if (!found) return json(res, 404, { error: "not found" });
