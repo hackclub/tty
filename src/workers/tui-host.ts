@@ -12,12 +12,17 @@ const ctx = self as unknown as {
 const MAX_OUTPUT_PER_SECOND = 1_000_000;
 const MAX_IOVS = 1024;
 const EXIT = Symbol("exit");
+const SECTION_MEMORY = 5;
+const SECTION_START = 8;
+
+class OutputLimitError extends Error {}
 
 let memory = new WebAssembly.Memory({ initial: 16, maximum: 256 });
 let cols = 80;
 let rows = 24;
 let windowStart = Date.now();
 let windowBytes = 0;
+let started = false;
 let exited = false;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -38,7 +43,7 @@ function write(bytes: Uint8Array) {
     windowBytes = 0;
   }
   windowBytes += bytes.length;
-  if (windowBytes > MAX_OUTPUT_PER_SECOND) throw new Error("tui exceeded output limit");
+  if (windowBytes > MAX_OUTPUT_PER_SECOND) throw new OutputLimitError();
   post({ type: "out", data: decoder.decode(bytes, { stream: true }) });
 }
 
@@ -52,7 +57,7 @@ const wasi = {
     for (let i = 0; i < iovsLen; i++) {
       const len = dv.getUint32(iovs + i * 8 + 4, true);
       total += len;
-      if (total > MAX_OUTPUT_PER_SECOND) throw new Error("tui exceeded output limit");
+      if (total > MAX_OUTPUT_PER_SECOND) throw new OutputLimitError();
       lengths.push(len);
     }
     const merged = new Uint8Array(total);
@@ -138,17 +143,51 @@ const env = {
   },
 };
 
+function sectionIds(bytes: Uint8Array) {
+  const ids: number[] = [];
+  let offset = 8;
+  while (offset < bytes.length) {
+    ids.push(bytes[offset++]);
+    let size = 0;
+    for (let shift = 0; ; shift += 7) {
+      if (offset >= bytes.length || shift > 28) throw new Error("malformed section header");
+      const byte = bytes[offset++];
+      size += (byte & 0x7f) * 2 ** shift;
+      if (byte < 0x80) break;
+    }
+    offset += size;
+  }
+  if (offset !== bytes.length) throw new Error("malformed section size");
+  return ids;
+}
+
+function moduleProblem(bytes: Uint8Array, module: WebAssembly.Module) {
+  const ids = sectionIds(bytes);
+  if (ids.includes(SECTION_MEMORY)) return "module defines its own memory";
+  if (ids.includes(SECTION_START)) return "module has a start section";
+  const memories = WebAssembly.Module.imports(module).filter((entry) => entry.kind === "memory");
+  if (memories.length !== 1 || memories[0].module !== "env" || memories[0].name !== "memory") {
+    return "module must import env.memory and no other memory";
+  }
+  if (WebAssembly.Module.exports(module).some((entry) => entry.kind === "memory")) return "module exports a memory";
+  return null;
+}
+
+function failureMessage(err: unknown) {
+  if (err instanceof OutputLimitError) return "tui exceeded output limit";
+  return started ? "tui crashed" : "tui failed to start";
+}
+
 async function start(url: string) {
   const response = await fetch(url);
   if (!response.ok) throw new Error(`tui fetch failed: ${response.status}`);
-  const bytes = await response.arrayBuffer();
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  const module = await WebAssembly.compile(bytes);
+  const problem = moduleProblem(bytes, module);
+  if (problem) throw new Error(problem);
   const imports = { wasi_snapshot_preview1: wasi, env };
-  const result = await WebAssembly.instantiate(bytes, imports);
-  const instance = result.instance;
-  const usesHostMemory = WebAssembly.Module.imports(result.module).some(
-    (entry) => entry.module === "env" && entry.name === "memory" && entry.kind === "memory",
-  );
-  if (!usesHostMemory) throw new Error("tui must import env.memory");
+  const instance = await WebAssembly.instantiate(module, imports);
+  started = true;
   post({ type: "ready", cols, rows });
   const entry = instance.exports._start ?? instance.exports.main;
   if (typeof entry === "function") (entry as () => void)();
@@ -158,7 +197,11 @@ async function start(url: string) {
 ctx.onmessage = (event) => {
   const message = event.data;
   if (message.type === "start") {
-    start(message.url).catch((err: unknown) => post({ type: "error", error: String(err) }));
+    start(message.url).catch((err: unknown) => {
+      if (exited) return;
+      console.error(err);
+      post({ type: "error", error: failureMessage(err) });
+    });
   } else if (message.type === "key") {
     for (const byte of encoder.encode(message.data)) input.push(byte);
   } else if (message.type === "resize") {

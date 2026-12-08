@@ -99,7 +99,7 @@ async function boot() {
         return term.rows;
       },
     });
-    shell.register(
+    const commands = [
       lazyCommand(
         "auth",
         [
@@ -109,44 +109,35 @@ async function boot() {
         ],
         async () => (await import("../lib/features/auth")).authCommand,
       ),
-    );
-    shell.register(
       lazyCommand("chat", [["hc chat", "talk with everyone here (needs login)"]], async () => (await import("../lib/features/chat")).chatCommand),
-    );
-    shell.register(
       lazyCommand("prizes", [["hc prizes [n]", "browse the prizes"]], async () => (await import("../lib/features/prizes")).prizesCommand),
-    );
-    shell.register(
       lazyCommand("shop", [["hc shop", "open the prize shop in your browser"]], async () => (await import("../lib/features/shop")).shopCommand),
-    );
-    shell.register(
       lazyCommand("guide", [["hc guide [name]", "open the guides in your browser"]], async () => (await import("../lib/features/guide")).guideCommand),
-    );
-    shell.register(
       lazyCommand("ideas", [["hc ideas", "8 random terminal app ideas"]], async () => (await import("../lib/features/ideas")).ideasCommand),
-    );
-    shell.register(
       lazyCommand("balance", [["hc balance", "your shells: approved, spent, available"]], async () => (await import("../lib/features/balance")).balanceCommand),
-    );
-    shell.register(
       lazyCommand("projects", [["hc projects [n]", "your projects and reviewer notes"]], async () => (await import("../lib/features/projects")).projectsCommand),
-    );
-    shell.register(
       lazyCommand("orders", [["hc orders", "your shop orders and their status"]], async () => (await import("../lib/features/orders")).ordersCommand),
-    );
-    shell.register(
       lazyCommand("refer", [["hc refer", "your referral link and counts"]], async () => (await import("../lib/features/refer")).referCommand),
-    );
+    ];
+    const aliases: [string, string[]][] = [
+      ["login", ["auth", "login"]],
+      ["logout", ["auth", "logout"]],
+      ["whoami", ["auth", "status"]],
+      ["guides", ["guide"]],
+      ["store", ["shop"]],
+    ];
+    for (const command of commands) shell.register(command);
+    for (const [name, expansion] of aliases) shell.alias(name, expansion);
+    const builtins = new Set(["hc", "help", "about", "clear", "meow", ...commands.map((command) => command.name), ...aliases.map(([name]) => name)]);
     for (const tui of TUIS) {
+      if (builtins.has(tui.name)) {
+        console.error(`tui ${tui.name} skipped, the name belongs to a built-in command`);
+        continue;
+      }
       shell.register(
         lazyCommand(tui.name, [[tui.name, tui.summary]], async () => (await import("../lib/tui-runner")).wasmTuiCommand(tui)),
       );
     }
-    shell.alias("login", ["auth", "login"]);
-    shell.alias("logout", ["auth", "logout"]);
-    shell.alias("whoami", ["auth", "status"]);
-    shell.alias("guides", ["guide"]);
-    shell.alias("store", ["shop"]);
 
     const sub = term.onData((data: string) => shell.handleInput(data));
     const resize = term.onResize(({ cols, rows }) => shell.resize(cols, rows));

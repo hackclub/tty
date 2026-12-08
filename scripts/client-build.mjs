@@ -13,7 +13,7 @@ import { createReadStream, createWriteStream } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createHash } from "node:crypto";
 import path from "node:path";
-import { buildTuiWat } from "./tui-build.mjs";
+import { buildTuiWat, tuiModuleProblem } from "./tui-build.mjs";
 import { createGuideRenderer, renderShop } from "./guide-pages.mjs";
 import { renderLanding } from "./landing-page.mjs";
 import { renderLegalPages } from "./legal-pages.mjs";
@@ -44,12 +44,15 @@ const guideRegistryFile = new URL(
   "../src/client/guide-registry.generated.ts",
   import.meta.url,
 );
-const RESERVED = new Set([
+export const RESERVED = new Set([
+  "hc",
   "help",
-  "guide",
-  "guides",
   "about",
   "clear",
+  "meow",
+  "guide",
+  "guides",
+  "ideas",
   "auth",
   "chat",
   "prizes",
@@ -218,6 +221,13 @@ async function buildTuis() {
     if (typeof wasm !== "string" || !/^[a-z0-9._-]+\.wasm$/.test(wasm)) {
       throw new Error(`${base}: wasm must be a .wasm filename`);
     }
+    const watFiles = (await readdir(new URL(`${dir.name}/`, tuisDir))).filter((file) => file.endsWith(".wat"));
+    if (watFiles.some((file) => file !== `${name}.wat`)) {
+      throw new Error(`${base}: a .wat source must be named ${name}.wat`);
+    }
+    if (watFiles.length && wasm !== `${name}.wasm`) {
+      throw new Error(`${base}: wasm must be ${name}.wasm, the file built from ${name}.wat`);
+    }
     const source = new URL(`${dir.name}/${wasm}`, tuisDir);
     const info = await assertRegularFile(source, tuisDir).catch((err) => {
       if (err.code === "ENOENT") return null;
@@ -228,6 +238,8 @@ async function buildTuis() {
         `${base}: ${wasm} must exist and be at most ${MAX_TUI_BYTES} bytes`,
       );
     }
+    const problem = await tuiModuleProblem(await readFile(source));
+    if (problem) throw new Error(`${base}: ${wasm} ${problem}`);
     await cp(source, new URL(`tuis/${dir.name}/${wasm}`, distDir));
     entries.push({ name, summary, url: `/${base}/${wasm}` });
   }

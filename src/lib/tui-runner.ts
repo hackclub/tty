@@ -1,4 +1,5 @@
 import { dim, error } from "./ansi";
+import { sanitize } from "./chat-types";
 import { createTuiOutputFilter } from "./tui-output";
 import type { Command, PassthroughMode } from "./shell";
 import type { TuiEntry } from "../client/tui-registry.generated";
@@ -32,13 +33,13 @@ export function wasmTuiCommand(tui: TuiEntry): Command {
 
       const mode: PassthroughMode = {
         onData(data) {
-          if (closing || !ready) return;
+          if (closing) return;
           if (data === "\x03") {
             closing = true;
             leave();
             return;
           }
-          worker.postMessage({ type: "key", data });
+          if (ready) worker.postMessage({ type: "key", data });
         },
         onResize(cols, rows) {
           if (!closing) worker.postMessage({ type: "resize", cols, rows });
@@ -75,11 +76,11 @@ export function wasmTuiCommand(tui: TuiEntry): Command {
           shell.write(filterOutput(message.data));
         } else if (message.type === "exit") {
           clearTimeout(timeout);
-          if (message.code !== 0) leave(error(`tui exited with code ${message.code}`));
+          if (message.code !== 0) leave(error(`tui exited with code ${Number(message.code) | 0}`));
           else leave();
         } else if (message.type === "error") {
           clearTimeout(timeout);
-          leave(error(message.error));
+          leave(error(sanitize(String(message.error)) || "tui failed to start"));
         }
       };
       worker.onerror = () => {
