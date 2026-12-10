@@ -16,6 +16,13 @@ export const GUIDES: GuideEntry[] = [
     "version": "0dd0f3c5"
   },
   {
+    "name": "kovid",
+    "title": "Notes from Kovid Goyal",
+    "description": "advice and project ideas for tty makers from the author of kitty",
+    "url": "/guides/kovid",
+    "version": "263cfa67"
+  },
+  {
     "name": "opentui",
     "title": "making your first TUI with opentui",
     "description": "a todo app in your terminal using react, bun and opentui",
