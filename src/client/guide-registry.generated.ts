@@ -2,6 +2,13 @@ export type GuideEntry = { name: string; title: string; description: string; url
 
 export const GUIDES: GuideEntry[] = [
   {
+    "name": "bubbletea",
+    "title": "making your first TUI with Bubble Tea",
+    "description": "a todo app in your terminal using Go and Bubble Tea",
+    "url": "/guides/bubbletea",
+    "version": "542a910d"
+  },
+  {
     "name": "ideas",
     "title": "Ideas",
     "description": "30 terminal app ideas, from a few hours to a big project",

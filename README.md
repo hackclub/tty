@@ -46,7 +46,6 @@ Contributions to this repository are welcome!
 If you want to help improve TTY, take a look at:
 
 - [CONTRIBUTING.md](CONTRIBUTING.md)
-- [HACKING.md](HACKING.md)
 
 Please open an issue before making large changes so we can discuss the approach.
 
