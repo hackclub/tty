@@ -29,6 +29,7 @@ type AdminPrize = {
   personLimit: number | null
   physical: boolean
   active: boolean
+  pinned: boolean
   sortOrder: number
   regions: Record<string, RegionEntry>
 }
@@ -48,6 +49,7 @@ type Draft = {
   personLimit: string
   physical: boolean
   active: boolean
+  pinned: boolean
   regions: Record<string, { available: boolean; price: string }>
 }
 
@@ -72,6 +74,7 @@ function draftOf(prize: AdminPrize | null, regions: PrizeList["regions"]): Draft
     personLimit: prize?.personLimit ? String(prize.personLimit) : "",
     physical: prize?.physical ?? false,
     active: prize?.active ?? true,
+    pinned: prize?.pinned ?? false,
     regions: Object.fromEntries(
       regions.map(({ code }) => {
         const entry = prize?.regions[code]
@@ -113,6 +116,7 @@ function body(draft: Draft) {
     personLimit: draft.personLimit.trim() ? Number(draft.personLimit) : null,
     physical: draft.physical,
     active: draft.active,
+    pinned: draft.pinned,
   }
 }
 
@@ -277,6 +281,10 @@ function PrizeDialog({ prize, regions, open, onClose, onSaved }: { prize: AdminP
             <label className="flex items-center gap-2">
               <Checkbox checked={draft.active} onCheckedChange={(c) => set("active", c === true)} />
               Shown in the shop
+            </label>
+            <label className="flex items-center gap-2">
+              <Checkbox checked={draft.pinned} onCheckedChange={(c) => set("pinned", c === true)} />
+              Pinned, listed first (makers don't see this)
             </label>
           </div>
           <div>
@@ -445,6 +453,7 @@ export function PrizesPage() {
                     <TableCell className="hidden capitalize md:table-cell">
                       {prize.category}
                       {prize.physical ? <span className="ml-1 text-xs text-faint">ships</span> : null}
+                      {prize.pinned ? <span className="ml-1 text-xs text-faint">pinned</span> : null}
                     </TableCell>
                     <TableCell className="text-right tabular-nums">
                       {dollars(prize.valueCents)} <span className="text-xs text-faint">{unitText(prize)}</span>

@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS prize_regions (
   price_cents integer CHECK (price_cents > 0),
   PRIMARY KEY (prize_id, region)
 );
+ALTER TABLE prizes ADD COLUMN IF NOT EXISTS pinned boolean NOT NULL DEFAULT false;
 `;
 
 const COLUMNS = {
@@ -109,6 +110,7 @@ export const toPrize = (r, regionRows = []) => ({
   personLimit: r.person_limit,
   physical: r.physical,
   active: r.active,
+  pinned: r.pinned,
   sortOrder: r.sort_order,
   createdAt: r.created_at.toISOString(),
   updatedAt: r.updated_at.toISOString(),
@@ -128,7 +130,7 @@ export function perOf(kind, dollars) {
 export async function listPrizes({ includeInactive = false } = {}) {
   const pool = await db();
   const [prizes, regions] = await Promise.all([
-    pool.query(`SELECT * FROM prizes ${includeInactive ? "" : "WHERE active"} ORDER BY sort_order, id`),
+    pool.query(`SELECT * FROM prizes ${includeInactive ? "" : "WHERE active"} ORDER BY pinned DESC, sort_order, id`),
     pool.query("SELECT * FROM prize_regions"),
   ]);
   return prizes.rows.map((row) => toPrize(row, regions.rows));

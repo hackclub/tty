@@ -22,6 +22,7 @@ const prizeFields = {
   personLimit: z.number().int().min(1).max(1000).nullable(),
   physical: z.boolean().describe("needs a shipping address"),
   active: z.boolean(),
+  pinned: z.boolean().describe("listed first in every shop; makers never see that it is pinned"),
   sortOrder: z.number().int().min(0).max(1_000_000),
 };
 

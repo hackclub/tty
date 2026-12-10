@@ -96,6 +96,7 @@ function fields(body, { partial }) {
   if (has("personLimit")) out.personLimit = body.personLimit === null || body.personLimit === "" ? null : whole(body.personLimit, "per-person limit", { min: 1, max: PRIZE_LIMITS.personLimit });
   if (has("physical")) out.physical = flag(body.physical, "physical");
   if (has("active")) out.active = flag(body.active, "active");
+  if (has("pinned")) out.pinned = flag(body.pinned, "pinned");
   if (has("sortOrder")) out.sortOrder = whole(body.sortOrder, "sort order", { min: 0, max: 1_000_000 });
   if ("perDollars" in body || out.perKind === "dollar") {
     out.perDollars = body.perDollars === null || body.perDollars === undefined || body.perDollars === "" ? null : whole(body.perDollars, "dollars per unit", { min: 1, max: 100_000 });
@@ -116,6 +117,7 @@ const COLUMNS = {
   personLimit: "person_limit",
   physical: "physical",
   active: "active",
+  pinned: "pinned",
   sortOrder: "sort_order",
 };
 
@@ -132,6 +134,7 @@ const view = (prize) => ({
   personLimit: prize.personLimit,
   physical: prize.physical,
   active: prize.active,
+  pinned: prize.pinned,
   sortOrder: prize.sortOrder,
 });
 
