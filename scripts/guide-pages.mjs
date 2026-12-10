@@ -329,6 +329,9 @@ const SHOP_CSS = `@font-face{font-family:"Departure Mono";src:url("/fonts/depart
 img[data-px]{image-rendering:pixelated;border-radius:0!important}
 img[data-px]:not(.px-done){visibility:hidden}
 .tile img[data-px]{width:92%;height:auto}
+.tile .pic.cover{overflow:hidden;border-radius:8px}
+.tile .pic.cover img,.tile .pic.cover img[data-px]{width:100%;height:100%;max-width:none;max-height:none;object-fit:cover;border-radius:0}
+.tile:hover .pic.cover img,.tile:focus-visible .pic.cover img{transform:scale(1.05)}
 .tiles li{transition:opacity .22s ease,transform .22s ease,filter .22s ease;transition-delay:calc(var(--i) * 12ms)}
 .grid.leaving .tiles li{opacity:0;transform:translateY(14px) scale(.92);filter:blur(2px)}
 .grid.leaving .tiles li.picked{opacity:1;transform:none;filter:none}

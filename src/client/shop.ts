@@ -28,7 +28,7 @@ const priceTag = (p: ShopPrize, cls = "") =>
 
 function tileHtml(p: ShopPrize, index: number) {
   return `<li style="--i:${index % 16}"><button type="button" class="tile" data-prize="${esc(p.slug)}">
-<span class="pic"><img src="${esc(p.image)}" alt="" data-px="56" decoding="async"></span>
+<span class="pic${p.category === "game" ? " cover" : ""}"><img src="${esc(p.image)}" alt="" data-px="56" decoding="async"></span>
 <h3>${esc(lower(p.name))}</h3>
 <span class="cost">${priceTag(p)}</span>
 </button></li>`;

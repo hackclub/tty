@@ -154,6 +154,8 @@ select{cursor:pointer}
 .prize{display:flex;flex-direction:column;gap:10px;min-width:0}
 .prize .pic{position:relative;aspect-ratio:4/3;border-radius:14px;background:#1d1d20;margin-bottom:4px}
 .prize .pic img{position:absolute;inset:14%;width:72%;height:72%;object-fit:contain}
+.prize .pic.cover{overflow:hidden}
+.prize .pic.cover img{inset:0;width:100%;height:100%;object-fit:cover}
 .prize h3{font-size:15.5px;font-weight:600;letter-spacing:-.01em;line-height:1.3}
 .prize .cost{display:flex;flex-wrap:wrap;gap:0 8px;font-size:14px;color:var(--warn);font-variant-numeric:tabular-nums;margin-top:-6px}
 .prize .cost s{color:var(--mute);text-decoration-thickness:1px}

@@ -50,6 +50,7 @@ type Prize = {
   physical: boolean;
   available: boolean;
   shells: number | null;
+  category?: string;
 };
 type RegionInfo = { code: string; label: string };
 type Account = {
@@ -1155,7 +1156,7 @@ async function shopPage() {
     const tile: Tile = { prize, price: null, qty: null, button: null, blocked: "" };
     const left = remaining(prize);
     const children: Node[] = [
-      h("div", { class: "pic" }, h("img", { src: prize.image, alt: "", loading: "lazy", decoding: "async" })),
+      h("div", { class: prize.category === "game" ? "pic cover" : "pic" }, h("img", { src: prize.image, alt: "", loading: "lazy", decoding: "async" })),
       h("h3", {}, prize.name),
     ];
     if (prize.available) {
