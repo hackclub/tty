@@ -10,7 +10,8 @@ import { authenticate } from "./auth.mjs";
 import { redactSecrets } from "./define.mjs";
 import { issuer } from "./config.mjs";
 import { adminTools } from "./tools/admin.mjs";
-import { reviewTools } from "./tools/review.mjs";
+import { REVIEW_WRITE_TOOLS, reviewTools } from "./tools/review.mjs";
+import { thesisMode } from "../thesis/mode.mjs";
 import { extraTools } from "./tools/extra.mjs";
 import { challengeTools } from "./tools/challenges.mjs";
 import { trafficTools } from "./tools/traffic.mjs";
@@ -73,7 +74,8 @@ export function summarise(args, tool) {
 const scopeAllows = (tool, scopes) => (!tool.write || scopes.includes("tty:write")) && (!tool.sensitive || scopes.includes(SENSITIVE_SCOPE));
 
 export function toolsFor(actor) {
-  return allTools.filter((tool) => allows(actor.role, tool.minRole) && scopeAllows(tool, actor.scopes));
+  const inThesis = thesisMode();
+  return allTools.filter((tool) => allows(actor.role, tool.minRole) && scopeAllows(tool, actor.scopes) && !(inThesis && REVIEW_WRITE_TOOLS.has(tool.name)));
 }
 
 async function audit(actor, tool, args, outcome) {

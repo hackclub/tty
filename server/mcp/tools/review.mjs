@@ -3,6 +3,7 @@ import { QUEUE_TABS, adminStore } from "../../admin-store.mjs";
 import { evidence, note } from "../../admin-api.mjs";
 import { idSchema, offsetSchema, querySchema, readTool, writeTool } from "../define.mjs";
 
+export const REVIEW_WRITE_TOOLS = new Set(["claim_review", "claim_next_review", "decide_t1_review", "decide_t2_review", "decide_revert_approval"]);
 const NOTE_KEYS = ["noteToMaker", "internalNote", "hackatimeRanges", "technicalNotes", "justification", "deflationReason", "duplicateJustification", "ageJustification", "additionalJustification"];
 const longText = (describe) => z.string().max(4000).optional().describe(describe);
 

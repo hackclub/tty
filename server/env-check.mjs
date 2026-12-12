@@ -115,6 +115,15 @@ export const FEATURES = [
     ],
   },
   {
+    name: "Review through Thesis",
+    variables: [
+      variable("REVIEW_PROVIDER", "projects are reviewed in tty's own admin panel", { optional: true, check: (v) => (["tty", "thesis"].includes(v.trim().toLowerCase()) ? "" : "should be tty or thesis") }),
+      variable("THESIS_INGEST_URL", "ships can't be sent to Thesis", { optional: (env) => (env.REVIEW_PROVIDER ?? "").trim().toLowerCase() !== "thesis", security: true, check: (v) => urlProblem(v, { https: production() }) }),
+      variable("THESIS_INGEST_SECRET", "ships can't be signed for Thesis", { optional: (env) => (env.REVIEW_PROVIDER ?? "").trim().toLowerCase() !== "thesis", security: true }),
+      variable("THESIS_WEBHOOK_SECRET", "review results from Thesis are refused", { optional: (env) => (env.REVIEW_PROVIDER ?? "").trim().toLowerCase() !== "thesis", security: true }),
+    ],
+  },
+  {
     name: "Identity encryption",
     variables: [
       variable("IDENTITY_ENCRYPTION_KEY", "addresses and emails are encrypted with a key derived from SESSION_SECRET; required in production", {

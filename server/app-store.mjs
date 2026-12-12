@@ -3,6 +3,9 @@ import { REVIEW_SCHEMA, approvedSnapshot } from "./review-schema.mjs";
 import { BASE_RATE, formatShells } from "../src/lib/shells.mjs";
 import { openFulfilment } from "./sealed.mjs";
 import { rsvpStore } from "./rsvp-store.mjs";
+import { THESIS_SCHEMA } from "./thesis/schema.mjs";
+import { enqueueThesisShip } from "./thesis/ship-enqueue.mjs";
+import { thesisMode } from "./thesis/mode.mjs";
 
 const PASSIVE_REFERRAL_REASON = "referral reward: someone signed up through your link";
 const ACTIVE_REFERRAL_REASON = "referral reward: someone you referred got a project approved";
@@ -283,7 +286,7 @@ class AppStore {
   async db() {
     const pool = await rsvpStore.db();
     this.ready ??= pool
-      .query(`${SCHEMA}\n${REVIEW_SCHEMA}`)
+      .query(`${SCHEMA}\n${REVIEW_SCHEMA}\n${THESIS_SCHEMA}`)
       .then(() => {})
       .catch((err) => {
         this.ready = null;
@@ -326,17 +329,37 @@ class AppStore {
   async setProjectStatus(slackId, id, status, ship = {}, checked = null) {
     if (status !== "submitted") throw new StoreError(400, "you can only ship a project, a reviewer moves it out of review");
     const db = await this.db();
-    const { rows } = await db.query(
+    const query = (runner) => runner.query(
       `UPDATE projects SET status = 'submitted', pinned_sha = $4, pinned_branch = $5, pinned_url = $6, pinned_at = CASE WHEN $4::text IS NULL THEN NULL ELSE now() END,
          repo_check = $7, claimed_hours = $8,
          challenge_multiplier = CASE WHEN is_update THEN NULL ELSE coalesce($9::numeric, challenge_multiplier) END,
          shell_rate = greatest(coalesce(shell_rate, 0), $10::numeric), updated_at = now()
-       WHERE id = $1 AND slack_id = $2 AND status = ANY($3) AND used_ai IS NOT NULL
+       WHERE id = $1 AND slack_id = $2 AND status = ANY($3) AND used_ai IS NOT NULL AND NOT permanently_rejected
          AND ($11::text IS NULL OR (code_url = $11 AND date_trunc('milliseconds', updated_at) = $12::timestamptz)) RETURNING *`,
       [id, slackId, SHIPPABLE_STATUSES, ...shipValues(ship), checked?.codeUrl ?? null, checked?.updatedAt ?? null],
     );
+    const { rows } = thesisMode() ? await this.inTransaction(db, async (client) => {
+      const result = await query(client);
+      if (result.rows[0]) await enqueueThesisShip(client, result.rows[0]);
+      return result;
+    }) : await query(db);
     if (!rows[0]) throw await lockedError(db, slackId, id, Boolean(checked));
     return toProject(rows[0]);
+  }
+
+  async inTransaction(db, fn) {
+    const client = await db.connect();
+    try {
+      await client.query("BEGIN");
+      const out = await fn(client);
+      await client.query("COMMIT");
+      return out;
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
   }
 
   async setGalleryVisibility(slackId, id, show) {
@@ -363,6 +386,7 @@ class AppStore {
       const project = rows[0];
       if (!project) throw new StoreError(404, "that project doesn't exist");
       if (project.status !== "approved" || project.is_update) throw new StoreError(409, "only an approved project can get an update");
+      if (project.permanently_rejected) throw new StoreError(409, "this project was rejected permanently, it can't be shipped again");
       if (checked && (project.code_url !== checked.codeUrl || project.updated_at.toISOString() !== checked.updatedAt)) throw new StoreError(409, CHANGED_WHILE_CHECKING);
       const updated = await client.query(
         `UPDATE projects SET status = 'submitted', review_stage = 't1', submitted_at = now(), maker_note = '', review_claimed_by = NULL, review_claimed_at = NULL,
@@ -372,6 +396,7 @@ class AppStore {
          WHERE id = $1 AND slack_id = $2 RETURNING *`,
         [id, slackId, note, ...shipValues(ship).slice(0, 5), ship.shellRate ?? null],
       );
+      if (thesisMode()) await enqueueThesisShip(client, updated.rows[0]);
       await client.query("COMMIT");
       return toProject(updated.rows[0]);
     } catch (err) {
