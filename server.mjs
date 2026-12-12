@@ -17,7 +17,6 @@ import { rsvpStore } from "./server/rsvp-store.mjs";
 import { PLACEHOLDER_NAME, nameForLogin, overrideName, sendAvatar, slackAvatar, startNameRefresh } from "./server/slack-profile.mjs";
 import { appStore, REFERRAL_CODE } from "./server/app-store.mjs";
 import { MOVED_PAGES, appRoutes, isAccountPage } from "./server/app-api.mjs";
-import { adminPage, adminRoutes, isAdminPage } from "./server/admin-api.mjs";
 import { mcpRoutes } from "./server/mcp/routes.mjs";
 import { isThesisPath, thesisAdminHandler } from "./server/thesis/admin-api.mjs";
 import { thesisRoutes } from "./server/thesis/webhook.mjs";
@@ -142,6 +141,11 @@ function contained(candidate) {
   } catch {
     return null;
   }
+}
+
+function isAdminPath(pathname) {
+  const bare = normalizedPath(pathname)?.replace(/\.(br|gz)$/, "").replace(/\.html$/, "");
+  return bare === "/admin" || bare?.startsWith("/admin/") === true;
 }
 
 const GATED_DIRS = new Set(["admin", "me"]);
@@ -407,7 +411,6 @@ const routes = {
   "/api/t": createBeacon(),
   ...appRoutes,
   ...galleryRoutes,
-  ...adminRoutes,
   ...mcpRoutes,
   ...thesisRoutes,
 };
@@ -443,12 +446,10 @@ const server = createServer((req, res) => {
       else res.destroy();
     });
     if (url.pathname.startsWith("/api/")) return json(res, 404, { error: "not found" });
-    if (isAdminPage(url.pathname)) {
-      return void Promise.resolve(adminPage(req, res, url, (gatedReq, gatedRes, pathname) => serveStatic(gatedReq, gatedRes, pathname, "admin"))).catch((err) => {
-        console.error("admin page failed:", err);
-        if (!res.headersSent) send(res, 500, "internal server error\n", { "content-type": "text/plain" });
-        else res.destroy();
-      });
+    if (isAdminPath(url.pathname)) {
+      const thesisAdminUrl = (process.env.THESIS_ADMIN_URL ?? "").trim();
+      if (thesisAdminUrl) return void send(res, 302, "", { location: thesisAdminUrl, "cache-control": "no-store" });
+      return void send(res, 404, "not found\n", { "content-type": "text/plain" });
     }
     if (req.method === "GET" && url.pathname === "/" && url.searchParams.has("ref")) return void captureReferral(req, res, url);
     const pagePathname = pagePath(url.pathname);

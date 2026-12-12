@@ -2,7 +2,7 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { importToCdn, isCdnImageUrl, safeFilename, sniffImage, uploadToCdn } from "../server/cdn.mjs";
-import { adminPrizeRoutes, createPrize, getAdminPrize, imageUrl, setPrizeImage, setRegionPrices, uploadPrizeImage } from "../server/admin-prizes.mjs";
+import { createPrize, getAdminPrize, imageUrl, setPrizeImage, setRegionPrices, uploadPrizeImage } from "../server/admin-prizes.mjs";
 import { prizeDb } from "../server/prize-store.mjs";
 
 const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(64)]);
@@ -95,16 +95,6 @@ test("the admin upload rejects non-images, mismatched types and oversize bodies"
   await rejects(uploadPrizeImage(admin, { bytes: PNG, contentType: "image/jpeg", filename: "a.jpg" }), 400);
   await rejects(uploadPrizeImage(admin, { bytes: Buffer.alloc(5 * 1024 * 1024 + 1, 1), contentType: "image/png", filename: "a.png" }), 413);
   assert.equal(seen?.path === "/api/v4/upload" && seen.body.length > 5_000_000, false);
-});
-
-test("the upload route reads the raw body and refuses more than 5 MB", async () => {
-  const routes = adminPrizeRoutes({ adminEndpoint: (methods) => methods, readJson: async () => ({}) });
-  const post = routes["/api/admin/prizes/image"].POST;
-  const { Readable } = await import("node:stream");
-  const stream = (buffer, headers) => Object.assign(Readable.from([buffer]), { headers });
-  await rejects(post({ slackId: "U2" }, stream(Buffer.alloc(6 * 1024 * 1024, 1), { "content-type": "image/png", "content-length": String(6 * 1024 * 1024) })), 413);
-  await rejects(post({ slackId: "U2" }, stream(Buffer.from("plain text"), { "content-type": "text/plain" })), 400);
-  await rejects(post({ slackId: "U2" }, stream(Buffer.from("plain text"), { "content-type": "image/png" })), 400);
 });
 
 test("image urls accept legacy paths and the CDN hosts only", () => {

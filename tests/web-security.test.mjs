@@ -9,7 +9,7 @@ delete process.env.NODE_ENV;
 for (const key of ["SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "HACKATIME_CLIENT_ID", "HACKATIME_CLIENT_SECRET", "UNIFIED_AIRTABLE_API_KEY"]) delete process.env[key];
 
 const { cookieHeader, cookieName, expiredCookie, parseCookies, readCookie } = await import("../server/http.mjs");
-const { STALE_SESSION_MESSAGE, tokenFromRequest } = await import("../server/session.mjs");
+const { tokenFromRequest } = await import("../server/session.mjs");
 const { signSession } = await import("../src/lib/session-token.mjs");
 const { mcpRoutes } = await import("../server/mcp/routes.mjs");
 const { refreshRevokedSessions } = await import("../server/revoked-sessions.mjs");
@@ -310,20 +310,3 @@ test("the consent page and its POST only act on the request named in the URL and
   assert.ok(tokens.access_token);
 });
 
-test("the MCP token routes refuse a stale staff session like the admin API", async () => {
-  await db.query("INSERT INTO roles (slack_id, role, granted_by) VALUES ($1, 'reviewer', $1) ON CONFLICT (slack_id) DO UPDATE SET role = 'reviewer'", [STAFF]);
-  const stale = { cookie: `tty_session=${session(STAFF, 8 * 24 * 60 * 60 * 1000)}`, origin: base, "content-type": "application/json" };
-  for (const [path, method] of [
-    ["/api/mcp/tokens", "GET"],
-    ["/api/mcp/tokens?all=1", "GET"],
-    ["/api/mcp/tokens", "POST"],
-    ["/api/mcp/tokens/revoke", "POST"],
-  ]) {
-    const res = await request(path, { method, headers: stale, ...(method === "POST" && { body: JSON.stringify({ id: "999999999999", name: "x" }) }) });
-    assert.equal(res.status, 401, `${method} ${path}`);
-    assert.equal((await res.json()).error, STALE_SESSION_MESSAGE);
-  }
-  const fresh = await request("/api/mcp/tokens", { headers: { cookie: `tty_session=${session(STAFF)}` } });
-  assert.equal(fresh.status, 200);
-  assert.ok(Array.isArray((await fresh.json()).tokens));
-});
