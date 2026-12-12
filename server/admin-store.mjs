@@ -1,5 +1,6 @@
 import { ACTIVE_REFERRAL_HOURS, MAX_ADJUSTMENT, appStore, balanceWith, insertAdjustment, lockBalance, StoreError } from "./app-store.mjs";
 import { setBannedLocally } from "./bans.mjs";
+import { isOwner } from "./owner.mjs";
 import { sealFulfilment, openFulfilment } from "./sealed.mjs";
 import { getReferralRewards } from "./settings.mjs";
 import { grantPassiveReferralReward, notifyPassiveReward } from "./referral-rewards.mjs";
@@ -1369,7 +1370,7 @@ class AdminStore {
     const why = text(reason, 500, "the reason", { required: true, min: 3 });
     if (slackId === actor.slackId) throw new StoreError(409, "you can't adjust your own balance, ask another admin");
     return this.transaction(async (client) => {
-      if (n > 0 && !ownerIds().has(actor.slackId)) {
+      if (n > 0 && !isOwner(actor)) {
         await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`grant:${actor.slackId}`]);
         const granted = await client.query("SELECT coalesce(sum(amount), 0) AS total FROM shell_adjustments WHERE created_by = $1 AND amount > 0 AND kind IN ('manual', 'correction') AND created_at > now() - interval '24 hours'", [actor.slackId]);
         const room = hours(NON_OWNER_DAILY_GRANT - Number(granted.rows[0].total));
@@ -1414,7 +1415,7 @@ class AdminStore {
           if (err?.code !== "42P01") throw err;
           return null;
         });
-      if (removed === "admin" && !ownerIds().has(actor.slackId)) throw new StoreError(409, "only owners can ban an admin");
+      if (removed === "admin" && !isOwner(actor)) throw new StoreError(409, "only owners can ban an admin");
       await writeLog(client, actor, "user.ban", `user:${slackId}`, slackId, { reason: why, ...(removed && { roleRemoved: removed }) });
       return (await client.query("SELECT id FROM projects WHERE slack_id = $1", [slackId])).rows;
     });

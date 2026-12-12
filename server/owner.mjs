@@ -1,6 +1,7 @@
 import { StoreError } from "./app-store.mjs";
 
 export const isOwner = (actor) =>
+  actor?.thesisSuperadmin === true ||
   (process.env.ADMIN_SLACK_IDS ?? "")
     .split(",")
     .map((id) => id.trim())
