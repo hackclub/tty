@@ -52,7 +52,7 @@ export function checklistFor(stored, decision) {
 export function parseRanges(value) {
   const pad = (n) => String(n).padStart(2, "0");
   return text(value)
-    .split(/,\s*(?=\S+ \d{1,2}\/\d{1,2}\/\d{4}-)|,\s*$/)
+    .split(/,\s*/)
     .map((part) => part.trim())
     .filter(Boolean)
     .map((part) => {
