@@ -1,5 +1,5 @@
 import { REGIONS } from "../../../src/lib/regions.mjs";
-import { saveShopSettings, shopSettings } from "../../admin-api.mjs";
+import { saveShopSettings, shopSettings } from "../../shop-settings.mjs";
 import { StoreError } from "../../app-store.mjs";
 import { archivePrize, createPrize, getAdminPrize, reorderPrizes, setPrizeImage, setPrizeRegions, setRegionPrices, updatePrize } from "../../admin-prizes.mjs";
 import { listPrizes } from "../../prize-store.mjs";

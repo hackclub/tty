@@ -19,7 +19,6 @@ import { renderLanding } from "./landing-page.mjs";
 import { renderLegalPages } from "./legal-pages.mjs";
 import { renderGallery } from "./gallery-page.mjs";
 import { renderAppPages } from "./app-pages.mjs";
-import { buildAdmin } from "./admin-build.mjs";
 import { robotsTxt, sitemapXml } from "./agent-files.mjs";
 import { assertNoSymlinks, assertRegularFile, readRegularFile } from "./safe-fs.mjs";
 
@@ -470,7 +469,6 @@ export async function buildClient() {
     html(art, cols, ghosttyChunk, iconVersion, appVersion),
   );
   await writeSitePages({ origin, iconVersion, guides, shopScript, appPagesScript, legalScript, galleryScript });
-  await buildAdmin({ distDir, iconVersion });
 
   for (const rel of await walk(distDir)) {
     if (/\.(br|gz)$/.test(rel) || !/\.(html|js|css|wasm|svg|txt|json|xml)$/.test(rel))

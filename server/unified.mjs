@@ -2,7 +2,6 @@ import { randomBytes } from "node:crypto";
 import { AirtableError, airtableRequest, formulaString } from "./airtable.mjs";
 import { appStore } from "./app-store.mjs";
 import { HackatimeError, hackatimeProjectRanges } from "./hackatime.mjs";
-import { json, sameOrigin } from "./http.mjs";
 import { identityFor, identityStale } from "./identity-store.mjs";
 import { hostIsPublic, resolvesPublic, safeGet } from "./safe-fetch.mjs";
 import { repoKey } from "./repo-host.mjs";
@@ -635,28 +634,3 @@ export async function unifiedOverview() {
 }
 
 export const unifiedPushFor = (projectId) => unifiedStore.get(String(projectId));
-
-export function unifiedAdminRoutes({ requireAdmin }) {
-  const guard = (method, handler) => async (req, res, url) => {
-    if (req.method !== method) return json(res, 405, { error: "method not allowed" });
-    if (!(await requireAdmin(req))) return json(res, 403, { error: "forbidden" });
-    if (method !== "GET" && !sameOrigin(req)) return json(res, 403, { error: "forbidden" });
-    try {
-      const [status, body] = await handler(url);
-      return json(res, status, body);
-    } catch (err) {
-      if (/DATABASE_URL/.test(err?.message ?? "")) return json(res, 503, { error: "the database isn't set up on this server" });
-      console.error("unified admin api failed:", err?.message ?? err);
-      return json(res, 500, { error: "something went wrong" });
-    }
-  };
-  return {
-    "/api/admin/unified": guard("GET", async () => [200, await unifiedOverview()]),
-    "/api/admin/unified/retry": guard("POST", async (url) => {
-      const id = url.searchParams.get("id") ?? "";
-      if (!/^\d{1,18}$/.test(id)) return [400, { error: "missing or invalid id" }];
-      const push = await retryUnifiedPush(id);
-      return push ? [200, { push }] : [409, { error: "nothing to retry: that project has no queued push, or a push is running" }];
-    }),
-  };
-}

@@ -153,18 +153,3 @@ export async function updateChallenge(admin, slug, body) {
   });
   return { challenge };
 }
-
-export function adminChallengeRoutes({ adminEndpoint, readJson }) {
-  const slugParam = (url) => {
-    const slug = url.searchParams.get("slug") ?? "";
-    if (!slug || slug.length > 60 || !SLUG.test(slug)) throw new Invalid("missing or invalid slug");
-    return slug;
-  };
-  return {
-    "/api/admin/challenges": adminEndpoint({
-      GET: () => listChallenges(),
-      POST: async (admin, req) => createChallenge(admin, await readJson(req)),
-      PUT: async (admin, req, url) => updateChallenge(admin, slugParam(url), await readJson(req)),
-    }),
-  };
-}

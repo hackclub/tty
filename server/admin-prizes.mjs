@@ -3,7 +3,6 @@ import { sanitize } from "../src/lib/chat-shared.mjs";
 import { StoreError } from "./app-store.mjs";
 import { adminStore } from "./admin-store.mjs";
 import { CdnError, MAX_IMAGE_BYTES, cdnConfigured, importToCdn, isCdnImageUrl, safeFilename, sniffImage, uploadToCdn } from "./cdn.mjs";
-import { createRateLimiter } from "./http.mjs";
 import { getPrize, listPrizes, prizeDb } from "./prize-store.mjs";
 
 export const PRIZE_LIMITS = { name: 80, description: 500, url: 500, maxQuantity: 100, personLimit: 1000, valueCents: 10_000_000 };
@@ -343,31 +342,7 @@ export async function setRegionPrices(admin, rows) {
 
 export const setPrizeRegion = (admin, slug, region, entry) => setPrizeRegions(admin, slug, { [region]: entry });
 
-const imageLimit = createRateLimiter({ limit: 20, windowMs: 60_000 });
 const IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"];
-
-function readImageBody(req) {
-  return new Promise((resolve, reject) => {
-    const length = Number(req.headers["content-length"]);
-    if (Number.isFinite(length) && length > MAX_IMAGE_BYTES) {
-      req.resume();
-      return reject(new StoreError(413, "the image is over 5 MB"));
-    }
-    let size = 0;
-    const chunks = [];
-    req.on("data", (chunk) => {
-      size += chunk.length;
-      if (size > MAX_IMAGE_BYTES) {
-        chunks.length = 0;
-        reject(new StoreError(413, "the image is over 5 MB"));
-        return;
-      }
-      chunks.push(chunk);
-    });
-    req.on("end", () => resolve(Buffer.concat(chunks)));
-    req.on("error", reject);
-  });
-}
 
 function cdnFailure(err) {
   if (err instanceof CdnError) throw new StoreError(err.status, err.message);
@@ -426,40 +401,4 @@ export async function importPrizeImage(admin, source) {
   }
   await adminStore.log(admin, "prize.image_upload", "prize:image", null, { source: String(source).slice(0, 200), url: uploaded.url });
   return { url: uploaded.url };
-}
-
-function slugParam(url) {
-  const slug = url.searchParams.get("slug") ?? "";
-  if (!slug || slug.length > 60 || !SLUG.test(slug)) throw new Invalid("missing or invalid slug");
-  return slug;
-}
-
-export function adminPrizeRoutes({ adminEndpoint, readJson }) {
-  return {
-    "/api/admin/prizes": adminEndpoint({
-      GET: (_admin, _req, url) => (url.searchParams.has("slug") ? getAdminPrize(slugParam(url)) : listAdminPrizes()),
-      POST: async (admin, req) => createPrize(admin, await readJson(req)),
-      PUT: async (admin, req, url) => updatePrize(admin, slugParam(url), await readJson(req)),
-    }),
-    "/api/admin/prizes/image": adminEndpoint({
-      POST: async (admin, req) => {
-        if (!imageLimit(admin.slackId)) throw new StoreError(429, "too many uploads, try again in a minute");
-        const bytes = await readImageBody(req);
-        return uploadPrizeImage(admin, { bytes, contentType: req.headers["content-type"], filename: req.headers["x-filename"] });
-      },
-    }),
-    "/api/admin/prizes/archive": adminEndpoint({
-      POST: async (admin, req, url) => {
-        const body = await readJson(req);
-        return setPrizeActive(admin, slugParam(url), body.archived === false);
-      },
-    }),
-    "/api/admin/prizes/reorder": adminEndpoint({
-      POST: async (admin, req) => reorderPrizes(admin, (await readJson(req)).slugs),
-    }),
-    "/api/admin/prizes/regions": adminEndpoint({
-      GET: () => ({ regions: listRegions() }),
-      PUT: async (admin, req, url) => setPrizeRegions(admin, slugParam(url), (await readJson(req)).regions),
-    }),
-  };
 }
