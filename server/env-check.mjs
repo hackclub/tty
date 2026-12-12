@@ -50,7 +50,7 @@ export const FEATURES = [
   },
   {
     name: "Database",
-    variables: [variable("DATABASE_URL", "signups, projects, orders and the admin panel don't work", { check: (v) => (/^postgres(ql)?:\/\//.test(v) ? "" : "must start with postgres:// or postgresql://") })],
+    variables: [variable("DATABASE_URL", "signups, projects, orders and the admin API don't work", { check: (v) => (/^postgres(ql)?:\/\//.test(v) ? "" : "must start with postgres:// or postgresql://") })],
   },
   {
     name: "Admin",
@@ -58,7 +58,10 @@ export const FEATURES = [
   },
   {
     name: "Thesis admin API",
-    variables: [variable("THESIS_ADMIN_SECRETS", "the Thesis admin API at /api/thesis/v1 answers 404", { optional: true, security: true, check: thesisSecrets })],
+    variables: [
+      variable("THESIS_ADMIN_SECRETS", "the Thesis admin API at /api/thesis/v1 answers 404", { optional: true, security: true, check: thesisSecrets }),
+      variable("THESIS_ADMIN_URL", "/admin answers 404 instead of redirecting to Thesis", { optional: true, check: (v) => urlProblem(v, { https: production() }) }),
+    ],
   },
   {
     name: "Hackatime",
@@ -117,7 +120,7 @@ export const FEATURES = [
   {
     name: "Review through Thesis",
     variables: [
-      variable("REVIEW_PROVIDER", "projects are reviewed in tty's own admin panel", { optional: true, check: (v) => (["tty", "thesis"].includes(v.trim().toLowerCase()) ? "" : "should be tty or thesis") }),
+      variable("REVIEW_PROVIDER", "projects are reviewed in tty's own review queue, through MCP", { optional: true, check: (v) => (["tty", "thesis"].includes(v.trim().toLowerCase()) ? "" : "should be tty or thesis") }),
       variable("THESIS_INGEST_URL", "ships can't be sent to Thesis", { optional: (env) => (env.REVIEW_PROVIDER ?? "").trim().toLowerCase() !== "thesis", security: true, check: (v) => urlProblem(v, { https: production() }) }),
       variable("THESIS_INGEST_SECRET", "ships can't be signed for Thesis", { optional: (env) => (env.REVIEW_PROVIDER ?? "").trim().toLowerCase() !== "thesis", security: true }),
       variable("THESIS_WEBHOOK_SECRET", "review results from Thesis are refused", { optional: (env) => (env.REVIEW_PROVIDER ?? "").trim().toLowerCase() !== "thesis", security: true }),
