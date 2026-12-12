@@ -19,6 +19,7 @@ import { appStore, REFERRAL_CODE } from "./server/app-store.mjs";
 import { MOVED_PAGES, appRoutes, isAccountPage } from "./server/app-api.mjs";
 import { adminPage, adminRoutes, isAdminPage } from "./server/admin-api.mjs";
 import { mcpRoutes } from "./server/mcp/routes.mjs";
+import { isThesisPath, thesisAdminHandler } from "./server/thesis/admin-api.mjs";
 import { galleryRoutes } from "./server/gallery.mjs";
 import { refreshIdentity } from "./server/identity-store.mjs";
 import { rewardPassiveReferralOnLogin } from "./server/referral-rewards.mjs";
@@ -423,6 +424,13 @@ const server = createServer((req, res) => {
     if (normalizedPath(url.pathname) === null) return void send(res, 400, "bad request\n", { "content-type": "text/plain" });
     if (url.pathname === LEGACY_SUBMIT || url.pathname.startsWith(`${LEGACY_SUBMIT}/`)) {
       return void send(res, 302, "", { location: "/me/projects", "cache-control": "no-store" });
+    }
+    if (isThesisPath(url.pathname)) {
+      return void Promise.resolve(thesisAdminHandler(req, res, url)).catch((err) => {
+        console.error("thesis admin route failed:", err?.name, err?.code);
+        if (!res.headersSent) json(res, 500, { error: { code: "internal", message: "Something went wrong on our side." } });
+        else res.destroy();
+      });
     }
     const route = routes[url.pathname];
     if (route) return void Promise.resolve(route(req, res, url)).catch((err) => {
