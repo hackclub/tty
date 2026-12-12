@@ -19,7 +19,7 @@ const { adminStore } = await import("../server/admin-store.mjs");
 const { rsvpStore } = await import("../server/rsvp-store.mjs");
 const { identityStore } = await import("../server/identity-store.mjs");
 const { setReferralRewards, getReferralRewards } = await import("../server/settings.mjs");
-const { loadFinalReview } = await import("../server/unified.mjs");
+const { additionalJustification, loadFinalReview } = await import("../server/unified.mjs");
 const { handleWebhook } = await import("../server/thesis/webhook.mjs");
 const { buildShipPayload, shipPayloadProblem, signIngest, signedHeaders, loadShipPayload } = await import("../server/thesis/ingest.mjs");
 const { enqueueThesisShip, kickThesisShipWorker } = await import("../server/thesis/ship-queue.mjs");
@@ -251,6 +251,11 @@ test("approved grants shells at the locked rate, referral rewards, the challenge
   assert.match(review.deflationReason, /abandoned landing page/);
   assert.equal(review.hackatimeUserId, "4242");
   assert.equal(review.hackatimeRanges, "pocket-synth 12/1/2026-12/12/2026");
+  assert.equal(review.reviewedIn, "thesis");
+  const text = additionalJustification({ projectId: String(project.id), recordKey: "a".repeat(32), approvedHours: 7, trackedHours: 8.5, reviewedAt: review.reviewedAt, reviewedIn: review.reviewedIn, previousHours: null });
+  assert.match(text, /Reviewed in Thesis/);
+  assert.doesNotMatch(text, /own review panel/);
+  assert.match(text, /\[tty push a{32}\]/);
 
   const logged = await db.query("SELECT details FROM admin_log WHERE action = 'review.t2.approved' AND target = $1", [`project:${project.id}`]);
   assert.equal(logged.rows[0].details.via, "thesis");
