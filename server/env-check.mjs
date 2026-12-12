@@ -4,6 +4,8 @@ import { isSlackId } from "./slack-invite.mjs";
 
 const BASE64_32 = (value) => /^[A-Za-z0-9+/]+={0,2}$/.test(value) && Buffer.from(value, "base64").length === 32;
 const slackList = (value) => (value.split(",").map((id) => id.trim()).filter(Boolean).every((id) => isSlackId(id)) ? "" : "has an entry that isn't a Slack user ID");
+const thesisSecrets = (value) =>
+  value.split(",").map((part) => part.trim()).filter(Boolean).every((part) => /^[A-Za-z0-9_-]{1,32}:.{16,}$/.test(part)) ? "" : "each entry must be keyId:secret with a secret of at least 16 characters";
 const flag = (value) => (["on", "off", ""].includes(value.trim().toLowerCase()) ? "" : "should be on or off");
 
 function urlProblem(value, { https = false } = {}) {
@@ -53,6 +55,10 @@ export const FEATURES = [
   {
     name: "Admin",
     variables: [variable("ADMIN_SLACK_IDS", "nobody is an owner until a role is granted in the database", { optional: true, security: true, check: slackList })],
+  },
+  {
+    name: "Thesis admin API",
+    variables: [variable("THESIS_ADMIN_SECRETS", "the Thesis admin API at /api/thesis/v1 answers 404", { optional: true, security: true, check: thesisSecrets })],
   },
   {
     name: "Hackatime",
