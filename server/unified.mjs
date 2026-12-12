@@ -263,6 +263,7 @@ export async function loadFinalReview(db, projectId) {
     trackedHours: toNumber(review.trackedHours),
     previousHours: toNumber(review.previousHours),
     reviewedAt: row.created_at instanceof Date ? row.created_at : new Date(),
+    reviewedIn: row.snapshot?.source === "thesis" ? "thesis" : "tty",
   };
 }
 
@@ -295,7 +296,7 @@ export function additionalJustification(input) {
   if (input.additionalJustification) sections.push(input.additionalJustification);
   const body = sections.map(unmark).filter(Boolean);
   body.push(
-    `Reviewed in two stages (triage, then a final review that set the hours) in tty's own review panel (tty project ${input.projectId}) ${marker(input.recordKey)}, approved on ${input.reviewedAt.toISOString().slice(0, 10)}. AI-assisted time counts at one third per the YSWS guidelines.`,
+    `${input.reviewedIn === "thesis" ? "Reviewed in Thesis, Hack Club's review platform" : "Reviewed in two stages (triage, then a final review that set the hours) in tty's own review panel"} (tty project ${input.projectId}) ${marker(input.recordKey)}, approved on ${input.reviewedAt.toISOString().slice(0, 10)}. AI-assisted time counts at one third per the YSWS guidelines.`,
   );
   return body.join("\n\n");
 }
@@ -379,6 +380,7 @@ export function buildUnifiedFields({ project, review, identity, hackatimeRanges:
       justification: clean(review.justification),
       additionalJustification: clean(review.additionalJustification),
       reviewedAt: review.reviewedAt,
+      reviewedIn: review.reviewedIn,
       previousHours: review.previousHours,
       updateNote: review.updateNote,
       previousRecordId,
