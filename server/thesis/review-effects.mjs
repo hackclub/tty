@@ -181,7 +181,8 @@ export async function applyReviewDecision(client, input) {
     ],
   );
 
-  let next = TRANSITIONS[`${where}:${decision}`];
+  const revertedToChanges = decision === "reverted" && source === "thesis" && input.revertToChanges === true;
+  let next = revertedToChanges ? { status: "changes", stage: null } : TRANSITIONS[`${where}:${decision}`];
   let storedHours = fields.approvedHours ?? 0;
   let storedShells = 0;
   const rate = project.shellRate ?? (await currentRate());
@@ -210,8 +211,8 @@ export async function applyReviewDecision(client, input) {
   const { rows } = await client.query(
     `UPDATE projects SET status = $2,
        review_stage = $3,
-       approved_hours = CASE WHEN $2 = 'approved' THEN $4::numeric WHEN $2 = 'submitted' AND status = 'approved' THEN 0 ELSE approved_hours END,
-       approved_shells = CASE WHEN $2 = 'approved' THEN $12::numeric WHEN $2 = 'submitted' AND status = 'approved' THEN 0 ELSE approved_shells END,
+       approved_hours = CASE WHEN $2 = 'approved' THEN $4::numeric WHEN $2 IN ('submitted', 'changes') AND status = 'approved' THEN 0 ELSE approved_hours END,
+       approved_shells = CASE WHEN $2 = 'approved' THEN $12::numeric WHEN $2 IN ('submitted', 'changes') AND status = 'approved' THEN 0 ELSE approved_shells END,
        shell_rate = coalesce(shell_rate, $13::numeric),
        is_update = $10,
        tracked_baseline = coalesce($11::numeric, tracked_baseline),

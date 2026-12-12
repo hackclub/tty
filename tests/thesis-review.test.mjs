@@ -318,9 +318,10 @@ test("reverted takes shells back, and with a shortfall still applies it and flag
   clean.review.audit_note = "approved by mistake";
   assert.deepEqual((await deliver(clean)).body, { ok: true });
   const reverted = await row(project.id);
-  assert.equal(reverted.status, "submitted");
-  assert.equal(reverted.review_stage, "t2");
+  assert.equal(reverted.status, "changes");
+  assert.equal(reverted.review_stage, null);
   assert.equal(Number(reverted.approved_shells), 0);
+  assert.equal(Number(reverted.approved_hours), 0);
   assert.equal((await appStore.balance(REVERTED)).available, 0);
   assert.equal((await db.query("SELECT 1 FROM user_flags WHERE slack_id = $1", [REVERTED])).rows.length, 0);
   assert.equal((await db.query("SELECT status FROM unified_pushes WHERE project_id = $1", [project.id])).rows[0].status, "cancelled");
@@ -331,7 +332,7 @@ test("reverted takes shells back, and with a shortfall still applies it and flag
   const short = body("v2-review-approved", spender, { event: "review.reverted", decision: "reverted", sequence: 8 });
   assert.deepEqual((await deliver(short)).body, { ok: true });
   const after = await row(spender.id);
-  assert.equal(after.status, "submitted");
+  assert.equal(after.status, "changes");
   assert.equal(Number(after.approved_shells), 0);
   const flags = await db.query("SELECT note FROM user_flags WHERE slack_id = $1", ["UFAKETHS003"]);
   assert.equal(flags.rows.length, 1);
@@ -339,6 +340,21 @@ test("reverted takes shells back, and with a shortfall still applies it and flag
   const logged = await db.query("SELECT details FROM admin_log WHERE action = 'review.revert_shortfall' AND user_slack_id = $1", ["UFAKETHS003"]);
   assert.equal(logged.rows.length, 1);
   assert.equal(logged.rows[0].details.shortfall, 30);
+});
+
+test("after a revert the maker can ship a new version, which goes to Thesis again", async () => {
+  const project = await makeProject({ slackId: "UFAKETHS008", shellRate: 6 });
+  await deliver(body("v2-review-approved", project));
+  await deliver(body("v2-review-approved", project, { event: "review.reverted", decision: "reverted", sequence: 8 }));
+  assert.equal((await row(project.id)).status, "changes");
+  await db.query("UPDATE thesis_ships SET status = 'sent', ship_id = 'TH-old' WHERE project_id = $1", [project.id]);
+  await appStore.updateProject("UFAKETHS008", project.id, { name: "fixed after revert", description: "a terminal synth with a renderer", codeUrl: "https://github.com/tty-tests/thesis", demoUrl: "https://example.com/app", hackatimeProjects: ["pocket-synth"], usedAi: false, aiUsage: "", screenshotUrl: "https://example.com/shot.png" });
+  const shipped = await appStore.setProjectStatus("UFAKETHS008", project.id, "submitted");
+  assert.equal(shipped.status, "submitted");
+  const queued = (await db.query("SELECT status, ship_id FROM thesis_ships WHERE project_id = $1", [project.id])).rows[0];
+  assert.equal(queued.status, "pending");
+  assert.equal(queued.ship_id, null);
+  assert.equal((await row(project.id)).thesis_sequence, 0);
 });
 
 test("requeued puts a rejected project back in review and reverts an approved one", async () => {

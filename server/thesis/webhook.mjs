@@ -269,6 +269,7 @@ export async function applyDelivery(body, deliveryId, { appUrl = "" } = {}) {
           where: "approved",
           stage,
           decision,
+          revertToChanges: event === "review.reverted",
           fields: { ...BLANK_FIELDS },
           checklist: {},
           noteToMaker: note,
