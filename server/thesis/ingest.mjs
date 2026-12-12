@@ -26,6 +26,18 @@ export function ingestConfig(env = process.env) {
 
 export const signIngest = (secret, timestamp, body) => hmacHex(secret, `${timestamp}.${body}`);
 
+let lastTimestamp = 0;
+
+export function freshTimestamp(now = Date.now()) {
+  lastTimestamp = Math.max(Math.floor(now / 1000), lastTimestamp + 1);
+  return lastTimestamp;
+}
+
+export function signedHeaders(secret, body, now = Date.now()) {
+  const timestamp = String(freshTimestamp(now));
+  return { "x-ari-timestamp": timestamp, "x-ari-signature": signIngest(secret, timestamp, body) };
+}
+
 const clean = (value) => (typeof value === "string" ? value.trim() : "");
 const isoSeconds = (value) => (value instanceof Date ? value : new Date(value)).toISOString().replace(/\.\d{3}Z$/, "Z");
 
@@ -95,12 +107,11 @@ export async function loadShipPayload(project) {
 }
 
 async function post(config, path, body) {
-  const timestamp = String(Math.floor(Date.now() / 1000));
   let res;
   try {
     res = await fetch(`${config.url}${path}`, {
       method: "POST",
-      headers: { "content-type": "application/json", "x-ari-timestamp": timestamp, "x-ari-signature": signIngest(config.secret, timestamp, body) },
+      headers: { "content-type": "application/json", ...signedHeaders(config.secret, body) },
       body,
       redirect: "error",
       signal: AbortSignal.timeout(TIMEOUT_MS),

@@ -1,6 +1,6 @@
 import { MAX_ADJUSTMENT, appStore, balanceWith, insertAdjustment, lockBalance, StoreError } from "./app-store.mjs";
 import { ACTIVE_REFERRAL_REASON, afterCommit, applyReviewDecision, challengeOutstanding, grantReferralReward, hours, keepsApprovedVersion, writeLog } from "./thesis/review-effects.mjs";
-import { REVIEW_IN_THESIS, reviewProvider } from "./thesis/mode.mjs";
+import { REVIEW_IN_THESIS, makerThesisLabel, reviewProvider } from "./thesis/mode.mjs";
 import { setBannedLocally } from "./bans.mjs";
 import { sealFulfilment, openFulfilment } from "./sealed.mjs";
 import { isBanned } from "./session.mjs";
@@ -504,7 +504,7 @@ class AdminStore {
     ]);
     const perReview = perReviewMinutes(gaps.rows[0].median === null ? null : Number(gaps.rows[0].median), gaps.rows[0].n);
     return {
-      projects: Object.fromEntries(mine.rows.map((r) => [String(r.id), { stage: r.stage, position: r.position, waitMinutes: waitMinutes({ stage: r.stage, position: r.position, perReview }), ...(reviewProvider() === "thesis" && { thesis: { stage: r.thesis_stage ?? null, phase: r.thesis_phase ?? null } }) }])),
+      projects: Object.fromEntries(mine.rows.map((r) => [String(r.id), { stage: r.stage, position: r.position, waitMinutes: waitMinutes({ stage: r.stage, position: r.position, perReview }), ...(reviewProvider() === "thesis" && { thesis: makerThesisLabel(r.thesis_stage, r.thesis_phase) }) }])),
       queue: { length: length.rows[0].n, busy: length.rows[0].n >= BUSY_QUEUE_LENGTH, perReviewMinutes: perReview },
     };
   }
