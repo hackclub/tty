@@ -1,0 +1,143 @@
+import { adminStore } from "../../admin-store.mjs";
+import { openFulfilment } from "../../sealed.mjs";
+import { choice, notFound, text } from "../fields.mjs";
+import { readPii } from "../pii.mjs";
+import { activityEntry, balanceParts, iso, orderExtras, orderSummary, pageBody, person } from "../shape.mjs";
+
+export const meta = { orders: { actionOrder: ["list", "get", "fulfil", "reject", "cancel", "reopen", "fulfilment"] } };
+
+const STATUSES = ["pending", "fulfilled", "rejected", "cancelled", "refunded"];
+const NOTE_MAX = 2000;
+
+const idParam = (ctx) => {
+  if (!/^[1-9]\d{0,17}$/.test(ctx.params.id)) throw notFound("No such order.");
+  return ctx.params.id;
+};
+
+const fromRow = (r) => ({
+  id: String(r.id),
+  prize: r.prize,
+  prizeName: r.prize_name,
+  quantity: r.quantity,
+  shells: Number(r.hours),
+  valueCents: r.value_cents ?? null,
+  status: r.status,
+  statusNote: r.status_note ?? "",
+  hasFulfilmentNote: Boolean(r.fulfilment_sealed),
+  createdAt: r.created_at,
+  user: { slackId: r.slack_id, name: r.user_name },
+});
+
+async function summaries(rows) {
+  const extras = await orderExtras(await adminStore.db(), rows.map((r) => String(r.id)));
+  return rows.map((r) => orderSummary(fromRow(r), extras.get(String(r.id))));
+}
+
+async function list(ctx) {
+  if (ctx.query.status === "refunded") return pageBody([], { ...ctx.page, total: 0 });
+  const orders = [];
+  let total = 0;
+  for (let offset = ctx.page.offset; orders.length < ctx.page.limit; offset += 50) {
+    const found = await adminStore.listOrders({ status: ctx.query.status, q: ctx.query.q, offset });
+    total = found.total;
+    orders.push(...found.orders);
+    if (found.orders.length < 50) break;
+  }
+  const data = orders.slice(0, ctx.page.limit);
+  const extras = await orderExtras(await adminStore.db(), data.map((o) => o.id));
+  return pageBody(data.map((o) => orderSummary(o, extras.get(o.id))), { ...ctx.page, total });
+}
+
+async function orderRow(id) {
+  const { rows } = await (await adminStore.db()).query("SELECT o.*, s.name AS user_name FROM orders o LEFT JOIN rsvps s ON s.slack_id = o.slack_id WHERE o.id = $1", [id]);
+  if (!rows[0]) throw notFound("No such order.");
+  return rows[0];
+}
+
+const countryMismatch = (shipCountry, pii) => {
+  const current = pii.address?.country;
+  return Boolean(shipCountry) && Boolean(current) && current.trim().toLowerCase() !== shipCountry.trim().toLowerCase();
+};
+
+async function detail(ctx, id) {
+  const db = await adminStore.db();
+  const row = await orderRow(id);
+  const [others, activity, balance, extras] = await Promise.all([
+    db.query("SELECT o.*, s.name AS user_name FROM orders o LEFT JOIN rsvps s ON s.slack_id = o.slack_id WHERE o.slack_id = $1 AND o.id <> $2 ORDER BY o.created_at DESC LIMIT 20", [row.slack_id, id]),
+    db.query("SELECT l.*, s.name AS user_name, a.name AS actor_display FROM admin_log l LEFT JOIN rsvps s ON s.slack_id = l.user_slack_id LEFT JOIN rsvps a ON a.slack_id = l.actor_slack_id WHERE l.target = $1 ORDER BY l.at DESC, l.id DESC LIMIT 50", [`order:${id}`]),
+    balanceParts(db, row.slack_id),
+    orderExtras(db, [id]),
+  ]);
+  const extra = extras.get(id);
+  const order = {
+    ...orderSummary(fromRow(row), extra),
+    ship_country: row.ship_country ?? null,
+    history: activity.rows.map((r) => ({ at: iso(r.at), kind: r.action, detail: typeof r.details?.note === "string" ? r.details.note : "" })).reverse(),
+  };
+  const user = { ...person(row.slack_id, row.user_name), balance };
+  if (ctx.pii) {
+    user.pii = await readPii(ctx, row.slack_id, `order:${id}`, "order");
+    order.country_mismatch = countryMismatch(row.ship_country, user.pii);
+  }
+  return {
+    order,
+    user,
+    other_orders: await summaries(others.rows),
+    activity: activity.rows.map((r) =>
+      activityEntry({ id: String(r.id), actor: { slackId: r.actor_slack_id, name: r.actor_display }, action: r.action, target: r.target, user: r.user_slack_id ? { slackId: r.user_slack_id, name: r.user_name } : null, details: r.details, at: r.at }),
+    ),
+  };
+}
+
+async function act(ctx, action, options = {}) {
+  const id = idParam(ctx);
+  const row = await orderRow(id);
+  await adminStore.decideOrder(ctx.actor, id, action, { ...options, appUrl: process.env.APP_URL || "" });
+  ctx.audit = { target: `order:${id}`, user: row.slack_id, details: options.note ? { reason: options.note } : {} };
+  return { order: (await summaries([await orderRow(id)]))[0] };
+}
+
+export default [
+  { method: "GET", pattern: "/orders", module: "orders", action: "list", list: true, query: { status: choice(STATUSES, { required: false }), q: text({ max: 100, required: false }) }, handler: list },
+  { method: "GET", pattern: "/orders/:id", module: "orders", action: "get", handler: (ctx) => detail(ctx, idParam(ctx)) },
+  {
+    method: "POST",
+    pattern: "/orders/:id/fulfil",
+    module: "orders",
+    action: "fulfil",
+    body: { note: text({ max: 1000, required: false }), fulfilment_note: text({ max: NOTE_MAX, required: false }) },
+    handler: (ctx) => act(ctx, "fulfil", { note: ctx.body.note, ...(ctx.body.fulfilment_note !== undefined && { fulfilmentNote: ctx.body.fulfilment_note }) }),
+  },
+  { method: "POST", pattern: "/orders/:id/reject", module: "orders", action: "reject", body: { reason: text({ min: 1, max: 1000 }) }, handler: (ctx) => act(ctx, "reject", { note: ctx.body.reason }) },
+  { method: "POST", pattern: "/orders/:id/cancel", module: "orders", action: "cancel", body: { reason: text({ max: 1000, required: false }) }, handler: (ctx) => act(ctx, "cancel", { note: ctx.body.reason }) },
+  { method: "POST", pattern: "/orders/:id/reopen", module: "orders", action: "reopen", body: {}, handler: (ctx) => act(ctx, "reopen") },
+  {
+    method: "GET",
+    pattern: "/orders/:id/fulfilment",
+    module: "orders",
+    action: "fulfilment",
+    superadmin: true,
+    needsPii: true,
+    async handler(ctx) {
+      const id = idParam(ctx);
+      const row = await orderRow(id);
+      const recipient = await readPii(ctx, row.slack_id, `order:${id}`, "fulfilment");
+      return { order_id: id, fulfilment_note: openFulfilment(row) ?? "", recipient };
+    },
+  },
+  {
+    method: "PUT",
+    pattern: "/orders/:id/fulfilment",
+    module: "orders",
+    action: "fulfilment",
+    superadmin: true,
+    body: { fulfilment_note: text({ max: NOTE_MAX, min: 0 }) },
+    async handler(ctx) {
+      const id = idParam(ctx);
+      await adminStore.setFulfilmentNote(ctx.actor, id, ctx.body.fulfilment_note);
+      const row = await orderRow(id);
+      ctx.audit = { target: `order:${id}`, user: row.slack_id, details: { fulfilmentNote: ctx.body.fulfilment_note ? "set" : "cleared" } };
+      return { order: (await summaries([row]))[0] };
+    },
+  },
+];
