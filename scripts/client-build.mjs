@@ -18,7 +18,7 @@ import { createGuideRenderer, renderShop } from "./guide-pages.mjs";
 import { renderLanding } from "./landing-page.mjs";
 import { renderLegalPages } from "./legal-pages.mjs";
 import { renderGallery } from "./gallery-page.mjs";
-import { renderAppPages } from "./app-pages.mjs";
+import { renderAdminPage, renderAppPages } from "./app-pages.mjs";
 import { robotsTxt, sitemapXml } from "./agent-files.mjs";
 import { assertNoSymlinks, assertRegularFile, readRegularFile } from "./safe-fs.mjs";
 
@@ -31,6 +31,7 @@ const shopEntry = new URL("../src/client/shop.ts", import.meta.url);
 const guidesEntry = new URL("../src/client/guides.ts", import.meta.url);
 const landingEntry = new URL("../src/client/landing.ts", import.meta.url);
 const appPagesEntry = new URL("../src/client/app.ts", import.meta.url);
+const adminEntry = new URL("../src/client/admin.ts", import.meta.url);
 const legalEntry = new URL("../src/client/legal.ts", import.meta.url);
 const galleryEntry = new URL("../src/client/gallery.ts", import.meta.url);
 const tuisDir = new URL("../tuis/", import.meta.url);
@@ -378,10 +379,11 @@ async function readIdeas() {
   return [...text.matchAll(/^\d+\.\s+(.+)$/gm)].map((m) => m[1].replace(/`/g, "").replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").trim());
 }
 
-async function writeSitePages({ origin, iconVersion, guides, shopScript, appPagesScript, legalScript, galleryScript }) {
+async function writeSitePages({ origin, iconVersion, guides, shopScript, appPagesScript, adminScript, legalScript, galleryScript }) {
   for (const [rel, page] of Object.entries(renderAppPages({ iconVersion, script: appPagesScript }))) {
     await writeDist(rel, page);
   }
+  await writeDist("admin/index.html", renderAdminPage({ iconVersion, script: adminScript }));
   for (const [rel, page] of Object.entries(renderLegalPages({ iconVersion, script: legalScript }))) await writeDist(rel, page);
   await writeDist("gallery.html", renderGallery({ iconVersion, script: galleryScript }));
   await writeDist("shop/public.html", renderShop({ origin, iconVersion, script: shopScript }));
@@ -406,6 +408,7 @@ export async function buildClient() {
   const shopScript = await bundlePage(shopEntry, "shop");
   const landingScript = await bundlePage(landingEntry, "landing");
   const appPagesScript = await bundlePage(appPagesEntry, "app-pages");
+  const adminScript = await bundlePage(adminEntry, "admin");
   const legalScript = await bundlePage(legalEntry, "legal");
   const galleryScript = await bundlePage(galleryEntry, "gallery");
   const versioned = async (rel) =>
@@ -468,7 +471,7 @@ export async function buildClient() {
     new URL("terminal.html", distDir),
     html(art, cols, ghosttyChunk, iconVersion, appVersion),
   );
-  await writeSitePages({ origin, iconVersion, guides, shopScript, appPagesScript, legalScript, galleryScript });
+  await writeSitePages({ origin, iconVersion, guides, shopScript, appPagesScript, adminScript, legalScript, galleryScript });
 
   for (const rel of await walk(distDir)) {
     if (/\.(br|gz)$/.test(rel) || !/\.(html|js|css|wasm|svg|txt|json|xml)$/.test(rel))

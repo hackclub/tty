@@ -69,6 +69,7 @@ export function buildShipPayload({ project, identity, hackatimeId = null }) {
     update_message: project.is_update === true ? clean(project.update_note) : "",
     shipped_at: isoSeconds(project.submitted_at ?? new Date()),
     meta: {
+      project_id: String(project.id),
       tty_project_id: String(project.id),
       claimed_hours: number(project.claimed_hours),
       used_ai: typeof project.used_ai === "boolean" ? project.used_ai : null,

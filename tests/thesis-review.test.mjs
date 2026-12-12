@@ -445,7 +445,8 @@ test("the ship payload has every field Thesis requires and is signed", async () 
   assert.deepEqual(payload.hackatime_projects, ["pocket-synth"]);
   assert.equal(payload.is_update, false);
   assert.match(payload.shipped_at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
-  assert.deepEqual(Object.keys(payload.meta).sort(), ["ai_usage", "challenge_multiplier", "challenge_slug", "claimed_hours", "pinned_sha", "pinned_url", "shell_rate", "tty_project_id", "used_ai"]);
+  assert.deepEqual(Object.keys(payload.meta).sort(), ["ai_usage", "challenge_multiplier", "challenge_slug", "claimed_hours", "pinned_sha", "pinned_url", "project_id", "shell_rate", "tty_project_id", "used_ai"]);
+  assert.equal(payload.meta.project_id, String(project.id));
   assert.equal(payload.meta.shell_rate, 6);
   assert.equal(payload.meta.challenge_multiplier, 1.5);
 

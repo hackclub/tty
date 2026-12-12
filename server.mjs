@@ -17,6 +17,7 @@ import { rsvpStore } from "./server/rsvp-store.mjs";
 import { PLACEHOLDER_NAME, nameForLogin, overrideName, sendAvatar, slackAvatar, startNameRefresh } from "./server/slack-profile.mjs";
 import { appStore, REFERRAL_CODE } from "./server/app-store.mjs";
 import { MOVED_PAGES, appRoutes, isAccountPage } from "./server/app-api.mjs";
+import { adminPage, adminRoutes, isAdminPage, notAdmin } from "./server/admin-api.mjs";
 import { mcpRoutes } from "./server/mcp/routes.mjs";
 import { isThesisPath, thesisAdminHandler } from "./server/thesis/admin-api.mjs";
 import { thesisRoutes } from "./server/thesis/webhook.mjs";
@@ -411,6 +412,7 @@ const routes = {
   "/api/t": createBeacon(),
   ...appRoutes,
   ...galleryRoutes,
+  ...adminRoutes,
   ...mcpRoutes,
   ...thesisRoutes,
 };
@@ -446,11 +448,14 @@ const server = createServer((req, res) => {
       else res.destroy();
     });
     if (url.pathname.startsWith("/api/")) return json(res, 404, { error: "not found" });
-    if (isAdminPath(url.pathname)) {
-      const thesisAdminUrl = (process.env.THESIS_ADMIN_URL ?? "").trim();
-      if (thesisAdminUrl) return void send(res, 302, "", { location: thesisAdminUrl, "cache-control": "no-store" });
-      return void send(res, 404, "not found\n", { "content-type": "text/plain" });
+    if (isAdminPage(url.pathname)) {
+      return void Promise.resolve(adminPage(req, res, (gatedReq, gatedRes, pathname) => serveStatic(gatedReq, gatedRes, pathname, "admin"))).catch((err) => {
+        console.error("admin page failed:", err);
+        if (!res.headersSent) send(res, 500, "internal server error\n", { "content-type": "text/plain" });
+        else res.destroy();
+      });
     }
+    if (isAdminPath(url.pathname)) return void notAdmin(res);
     if (req.method === "GET" && url.pathname === "/" && url.searchParams.has("ref")) return void captureReferral(req, res, url);
     const pagePathname = pagePath(url.pathname);
     const moved = MOVED_PAGES.get(pagePathname);

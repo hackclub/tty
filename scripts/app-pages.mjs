@@ -131,6 +131,9 @@ select{cursor:pointer}
 .me-head{justify-content:flex-start;align-items:center}
 .me-head .avatar{width:76px;height:76px;font-size:30px}
 .me-grid{display:grid;gap:48px}
+.rows li{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px 16px;padding:13px 0;border-bottom:1px solid var(--line)}
+.rows .meta{color:var(--soft);font-size:13.5px}
+body[data-page=admin] section{margin-bottom:44px}
 .ledger{display:grid}
 .ledger div{display:flex;justify-content:space-between;align-items:baseline;gap:24px;padding:13px 0;border-bottom:1px solid var(--line)}
 .ledger dt{color:var(--soft)}
@@ -354,4 +357,62 @@ export function renderAppPages({ iconVersion, script }) {
     "me/refer.html": appPage({ ...common, page: "refer", path: "/me/refer", title: "Refer friends", description: "Your tty referral link and the people who joined through it.", body: REFER }),
     "me/shop.html": appPage({ ...common, page: "shop", path: "/me/shop", title: "Shop", description: "Spend your tty shells on prizes.", body: shopBody() }),
   };
+}
+
+const ADMIN = `<header class="head">
+<div>
+<h1>Admin</h1>
+<p class="lede">Referral rewards, challenges and traffic. Users, prizes, orders, shells and review are in Thesis.</p>
+</div>
+</header>
+<section>
+<h2>Referrals</h2>
+<p class="notice" data-referral-totals></p>
+<form class="editor" data-reward-form>
+<div class="fields">
+<label class="field">Passive reward, shells<small>Paid when a referred person verifies their Hack Club identity. 0 turns it off.</small><input name="passive" type="number" min="0" step="0.01" required></label>
+<label class="field">Active reward, shells<small>Paid when a referred person reaches the approved hours. 0 turns it off.</small><input name="active" type="number" min="0" step="0.01" required></label>
+</div>
+<p class="form-error" role="alert" data-reward-error hidden></p>
+<div class="actions"><button class="btn primary" type="submit">Save rewards</button></div>
+</form>
+</section>
+<section>
+<h2>Challenges<span class="count" data-challenge-count></span></h2>
+<ul class="list" data-challenges></ul>
+<p class="empty" data-challenges-empty hidden>No challenges yet.</p>
+<form class="editor" data-challenge-form>
+<h2 data-challenge-heading>New challenge</h2>
+<div class="fields">
+<label class="field">Title<input name="title" maxlength="80" required></label>
+<label class="field">Slug<small>Lowercase letters and digits separated by dashes. Fixed once created.</small><input name="slug" maxlength="60" pattern="[a-z0-9]+(-[a-z0-9]+)*"></label>
+<label class="field">Description<textarea name="description" maxlength="500"></textarea></label>
+<label class="field">Shells per hour<small data-base-rate></small><input name="shellsPerHour" type="number" min="0.01" step="0.01" required></label>
+<label class="field">Starts<input name="startsAt" type="datetime-local" required></label>
+<label class="field">Ends<small>Never extended automatically.</small><input name="endsAt" type="datetime-local" required></label>
+<label class="check"><input name="active" type="checkbox" checked><span>Active</span></label>
+</div>
+<p class="form-error" role="alert" data-challenge-error hidden></p>
+<div class="actions">
+<button class="btn primary" type="submit" data-challenge-save>Create challenge</button>
+<button class="btn quiet" type="button" data-challenge-reset hidden>Cancel edit</button>
+</div>
+</form>
+</section>
+<section>
+<h2>Analytics</h2>
+<div class="actions"><label class="field">Range<select data-range><option value="24h">24 hours</option><option value="7d" selected>7 days</option><option value="30d">30 days</option></select></label></div>
+<dl class="ledger" data-traffic></dl>
+<h2>Signup funnel</h2>
+<dl class="ledger" data-funnel></dl>
+<h2>Shells</h2>
+<dl class="ledger" data-shells></dl>
+<h2>Top pages</h2>
+<ul class="list" data-pages></ul>
+<h2>Top referrers</h2>
+<ul class="list" data-referrers></ul>
+</section>`;
+
+export function renderAdminPage({ iconVersion, script }) {
+  return appPage({ iconVersion, script, page: "admin", path: "/admin", title: "Admin", description: "tty admin.", body: ADMIN });
 }
