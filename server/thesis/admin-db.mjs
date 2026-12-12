@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS thesis_idempotency (
   created_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (key_id, idem_key)
 );
+ALTER TABLE thesis_idempotency ADD COLUMN IF NOT EXISTS caller text NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS thesis_idempotency_created ON thesis_idempotency (created_at);
 `;
 
@@ -61,7 +62,7 @@ export async function recordNonce(keyId, nonce) {
   return rowCount === 1;
 }
 
-export async function beginIdempotent({ keyId, key, method, path, bodySha }) {
+export async function beginIdempotent({ keyId, key, method, path, bodySha, caller }) {
   const pool = await thesisAdminDb();
   await pool.query(
     `DELETE FROM thesis_idempotency WHERE key_id = $1 AND idem_key = $2
@@ -69,14 +70,14 @@ export async function beginIdempotent({ keyId, key, method, path, bodySha }) {
     [keyId, key],
   );
   const inserted = await pool.query(
-    "INSERT INTO thesis_idempotency (key_id, idem_key, method, path, body_sha) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING",
-    [keyId, key, method, path, bodySha],
+    "INSERT INTO thesis_idempotency (key_id, idem_key, method, path, body_sha, caller) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING",
+    [keyId, key, method, path, bodySha, caller],
   );
   if (inserted.rowCount === 1) return { state: "new" };
-  const { rows } = await pool.query("SELECT method, path, body_sha, status, response, state FROM thesis_idempotency WHERE key_id = $1 AND idem_key = $2", [keyId, key]);
+  const { rows } = await pool.query("SELECT method, path, body_sha, caller, status, response, state FROM thesis_idempotency WHERE key_id = $1 AND idem_key = $2", [keyId, key]);
   const row = rows[0];
-  if (!row) return beginIdempotent({ keyId, key, method, path, bodySha });
-  if (row.method !== method || row.path !== path || row.body_sha !== bodySha) return { state: "conflict" };
+  if (!row) return beginIdempotent({ keyId, key, method, path, bodySha, caller });
+  if (row.method !== method || row.path !== path || row.body_sha !== bodySha || row.caller !== caller) return { state: "conflict" };
   if (row.state === "running") return { state: "running" };
   return { state: "replay", status: row.status, response: row.response };
 }

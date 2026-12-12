@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readdirSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { StoreError } from "../app-store.mjs";
@@ -216,6 +217,10 @@ export async function thesisAdminHandler(req, res, url) {
   }
 }
 
+function callerHash(signed) {
+  return createHash("sha256").update(JSON.stringify([signed.actor, signed.actorSlackId, signed.role, signed.pii])).digest("hex");
+}
+
 async function dispatch(req, res, url, rawBody, signed) {
   const { routes } = await loadRegistry();
   const path = url.pathname.slice(THESIS_PREFIX.length) || "/";
@@ -232,7 +237,7 @@ async function dispatch(req, res, url, rawBody, signed) {
   gate(route, signed);
   if (route.method === "GET") return json(res, 200, await run(route, params, signed, url, rawBody, contentType));
   if (!IDEMPOTENCY_KEY.test(signed.idempotencyKey)) throw invalid("Send an idempotency-key of 8 to 128 characters (letters, digits, _ and -).", "idempotency-key");
-  const attempt = await beginIdempotent({ keyId: signed.keyId, key: signed.idempotencyKey, method: req.method, path: req.url.split("?")[0], bodySha: bodyHash(rawBody.toString("utf8")) });
+  const attempt = await beginIdempotent({ keyId: signed.keyId, key: signed.idempotencyKey, method: req.method, path: req.url.split("?")[0], bodySha: bodyHash(rawBody.toString("utf8")), caller: callerHash(signed) });
   if (attempt.state === "conflict") throw new ApiError(409, "idempotency_conflict", "That idempotency key was used for a different request.");
   if (attempt.state === "running") throw new ApiError(409, "in_progress", "That request is still running.");
   if (attempt.state === "replay") return json(res, attempt.status, attempt.response, { "idempotent-replayed": "true" });

@@ -272,13 +272,31 @@ test("idempotency: replay, conflict, missing key, in progress", async () => {
   assert.equal(missing.body.error.field, "idempotency-key");
   errorCode(await call("POST", `/users/${MAKER}/flags`, { idem: "short", body: { note: "bad key given" } }), 400, "invalid");
   const running = `idem-${nonce()}`;
-  await db.query("INSERT INTO thesis_idempotency (key_id, idem_key, method, path, body_sha, state) VALUES ($1, $2, 'POST', $3, $4, 'running')", [
+  const { createHash } = await import("node:crypto");
+  await db.query("INSERT INTO thesis_idempotency (key_id, idem_key, method, path, body_sha, caller, state) VALUES ($1, $2, 'POST', $3, $4, $5, 'running')", [
     KEY,
     running,
     `${THESIS_PREFIX}/users/${MAKER}/flags`,
-    (await import("node:crypto")).createHash("sha256").update(JSON.stringify({ note: "still running" })).digest("hex"),
+    createHash("sha256").update(JSON.stringify({ note: "still running" })).digest("hex"),
+    createHash("sha256").update(JSON.stringify([ADMIN_EMAIL, ADMIN, "admin", false])).digest("hex"),
   ]);
   errorCode(await call("POST", `/users/${MAKER}/flags`, { idem: running, body: { note: "still running" } }), 409, "in_progress");
+  await db.query("DELETE FROM user_flags WHERE slack_id = $1", [MAKER]);
+});
+
+test("idempotency replays are bound to actor, role and pii", async () => {
+  const idem = `idem-${nonce()}`;
+  const body = { note: "bound to caller" };
+  const first = await call("POST", `/users/${MAKER}/flags`, { idem, body });
+  ok(first);
+  errorCode(await call("POST", `/users/${MAKER}/flags`, { idem, body, actor: "someone-else@example.com" }), 409, "idempotency_conflict");
+  errorCode(await call("POST", `/users/${MAKER}/flags`, { idem, body, slack: THIRD }), 409, "idempotency_conflict");
+  errorCode(await call("POST", `/users/${MAKER}/flags`, { idem, body, role: "superadmin", slack: ADMIN, actor: ADMIN_EMAIL }), 409, "idempotency_conflict");
+  errorCode(await call("POST", `/users/${MAKER}/flags`, { idem, body, role: "superadmin", pii: true, slack: ADMIN, actor: ADMIN_EMAIL }), 409, "idempotency_conflict");
+  const same = await call("POST", `/users/${MAKER}/flags`, { idem, body });
+  ok(same);
+  assert.equal(same.headers.get("idempotent-replayed"), "true");
+  assert.equal(same.body.flag.id, first.body.flag.id);
   await db.query("DELETE FROM user_flags WHERE slack_id = $1", [MAKER]);
 });
 
