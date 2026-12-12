@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { QUEUE_TABS, adminStore } from "../../admin-store.mjs";
-import { evidence, note } from "../../admin-api.mjs";
+import { evidence, note } from "../../review-input.mjs";
 import { idSchema, offsetSchema, querySchema, readTool, writeTool } from "../define.mjs";
 
 export const REVIEW_WRITE_TOOLS = new Set(["claim_review", "claim_next_review", "decide_t1_review", "decide_t2_review", "decide_revert_approval"]);

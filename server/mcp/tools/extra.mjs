@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { adminStore } from "../../admin-store.mjs";
-import { note } from "../../admin-api.mjs";
+import { note } from "../../review-input.mjs";
 import * as prizes from "../../admin-prizes.mjs";
 import { MAX_REFERRAL_REWARD, getReferralRewards, setReferralRewards } from "../../settings.mjs";
 import { REGIONS } from "../../../src/lib/regions.mjs";
