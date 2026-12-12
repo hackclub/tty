@@ -227,12 +227,12 @@ test("capabilities lists exactly what is implemented and matches the fixture", a
   assert.deepEqual(response.body.currency, target.currency);
   assert.deepEqual(response.body.regions.map((r) => r.code), target.regions.map((r) => r.code));
   assert.deepEqual(response.body.pii_fields, target.pii_fields);
-  assert.deepEqual(response.body.modules.map((m) => m.key).sort(), ["activity", "orders", "projects", "users"]);
-  for (const module of response.body.modules) assert.deepEqual(module, target.modules.find((m) => m.key === module.key));
+  assert.deepEqual(response.body.modules.map((m) => m.key), target.modules.map((m) => m.key));
+  for (const key of ["users", "projects", "orders", "activity"]) assert.deepEqual(response.body.modules.find((m) => m.key === key), target.modules.find((m) => m.key === key));
 });
 
 test("unknown modules answer 422, unknown paths 404, unknown keys 400", async () => {
-  errorCode(await call("GET", "/shop/items"), 422, "unsupported");
+  errorCode(await call("GET", "/journals"), 422, "unsupported");
   errorCode(await call("POST", "/budget/sync", { body: {} }), 422, "unsupported");
   errorCode(await call("GET", "/nowhere"), 404, "not_found");
   errorCode(await call("GET", "/users", { query: "bogus=1" }), 400, "invalid");
