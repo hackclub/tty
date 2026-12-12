@@ -21,6 +21,7 @@ import { adminPage, adminRoutes, isAdminPage } from "./server/admin-api.mjs";
 import { mcpRoutes } from "./server/mcp/routes.mjs";
 import { thesisRoutes } from "./server/thesis/webhook.mjs";
 import { startThesisShipWorker } from "./server/thesis/ship-queue.mjs";
+import { startThesisStatusSync } from "./server/thesis/status-sync.mjs";
 import { galleryRoutes } from "./server/gallery.mjs";
 import { refreshIdentity } from "./server/identity-store.mjs";
 import { rewardPassiveReferralOnLogin } from "./server/referral-rewards.mjs";
@@ -533,6 +534,7 @@ function keepRunning() {
 
 startUnifiedWorker();
 startThesisShipWorker();
+startThesisStatusSync();
 startTrafficJob();
 startNameRefresh();
 void refreshBans();

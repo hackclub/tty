@@ -23,6 +23,7 @@ const { additionalJustification, loadFinalReview } = await import("../server/uni
 const { handleWebhook } = await import("../server/thesis/webhook.mjs");
 const { buildShipPayload, shipPayloadProblem, signIngest, signedHeaders, loadShipPayload } = await import("../server/thesis/ingest.mjs");
 const { enqueueThesisShip, kickThesisShipWorker } = await import("../server/thesis/ship-queue.mjs");
+const { statusAsDelivery, syncOnce } = await import("../server/thesis/status-sync.mjs");
 const { toolsFor } = await import("../server/mcp/server.mjs");
 const { securityConfigProblems } = await import("../server/keys.mjs");
 const { validate } = await import("./fixtures/thesis/validate.mjs");
@@ -501,6 +502,10 @@ test("the outbox retries with backoff, then sends, and handles every Thesis answ
     assert.equal(second.attempts, 2);
     const wait2 = (new Date(second.next_attempt_at).getTime() - Date.now()) / 1000;
     assert.ok(wait2 > 280 && wait2 < 320, `second retry in ${wait2}s`);
+    const [one, two] = out.calls;
+    assert.notEqual(one.headers["x-ari-timestamp"], two.headers["x-ari-timestamp"]);
+    assert.notEqual(one.headers["x-ari-signature"], two.headers["x-ari-signature"]);
+    for (const call of [one, two]) assert.equal(call.headers["x-ari-signature"], createHmac("sha256", INGEST_SECRET).update(`${call.headers["x-ari-timestamp"]}.${call.body}`).digest("hex"));
 
     mode = "ok";
     await db.query("UPDATE thesis_ships SET next_attempt_at = now() WHERE project_id = $1", [project.id]);
@@ -634,4 +639,45 @@ test("the ingest signer matches a hand-computed HMAC and never repeats a signatu
   assert.notEqual(first["x-ari-signature"], second["x-ari-signature"]);
   assert.ok(Math.abs(Number(second["x-ari-timestamp"]) - now / 1000) < 300);
   assert.match(first["x-ari-signature"], /^[0-9a-f]{64}$/);
+});
+
+test("the status poll settles a quiet ship through the webhook path and is idempotent", async () => {
+  const project = await makeProject({ slackId: "UFAKETHS013", shipId: "TH-42" });
+  await db.query("UPDATE projects SET submitted_at = now() - interval '7 hours' WHERE id = $1", [project.id]);
+  const fresh = await makeProject({ slackId: "UFAKETHS014", shipId: "TH-43" });
+  const status = fixture("status-v2-approved").body;
+  status.external_id = String(project.id);
+  let reads = 0;
+  const out = await stub((call) => {
+    reads += 1;
+    assert.equal(call.headers.authorization, `Bearer ${INGEST_SECRET}`);
+    assert.match(call.url, /^\/api\/ingest\/prog\/status\?id=TH-42&v=2$/);
+    return { status: 200, json: status };
+  });
+  try {
+    const config = { url: out.url, secret: INGEST_SECRET, missing: [] };
+    assert.equal(statusAsDelivery({ ...status, decision: null }), null);
+    assert.equal(statusAsDelivery(status).event, "review.approved");
+    const first = await syncOnce({ config });
+    assert.equal(first.applied, 1);
+    assert.equal(reads, 1);
+    const after = await row(project.id);
+    assert.equal(after.status, "approved");
+    assert.equal(Number(after.approved_shells), 42);
+    assert.equal(after.thesis_sequence, 7);
+    const delivery = await db.query("SELECT status FROM thesis_deliveries WHERE delivery_id = 'poll:TH-42:7'");
+    assert.equal(delivery.rows[0].status, "applied");
+    await db.query("DELETE FROM thesis_deliveries WHERE delivery_id = 'poll:TH-42:7'");
+    const again = await syncOnce({ config });
+    assert.equal(again.checked, 0);
+    assert.equal((await row(fresh.id)).status, "submitted");
+    await db.query("UPDATE projects SET status = 'submitted', approved_shells = 0, approved_hours = 0 WHERE id = $1", [project.id]);
+    await db.query("UPDATE projects SET thesis_sequence = 7 WHERE id = $1", [project.id]);
+    const lower = await syncOnce({ config });
+    assert.equal(lower.applied, 0);
+    assert.equal((await row(project.id)).status, "submitted");
+  } finally {
+    await out.close();
+    await db.query("DELETE FROM thesis_deliveries WHERE delivery_id LIKE 'poll:%'");
+  }
 });
