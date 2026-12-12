@@ -68,5 +68,12 @@ export function securityConfigProblems(env = process.env) {
     const raw = (env[name] ?? "").trim();
     if (raw && !(BASE64.test(raw) && Buffer.from(raw, "base64").length === 32)) problems.push(`${name} must be 32 bytes, base64 encoded`);
   }
+  if ((env.REVIEW_PROVIDER ?? "").trim().toLowerCase() === "thesis") {
+    const secrets = ["THESIS_INGEST_URL", "THESIS_INGEST_SECRET", "THESIS_WEBHOOK_SECRET"].map((name) => [name, (env[name] ?? "").trim()]);
+    if (env.NODE_ENV === "production") for (const [name, value] of secrets) if (!value) problems.push(`${name} must be set in production when REVIEW_PROVIDER is thesis`);
+    const ingest = secrets[1][1];
+    const webhook = secrets[2][1];
+    if (ingest && webhook && ingest === webhook) problems.push("THESIS_INGEST_SECRET and THESIS_WEBHOOK_SECRET must be different");
+  }
   return problems;
 }

@@ -31,16 +31,3 @@ CREATE TABLE IF NOT EXISTS thesis_deliveries (
   applied_at timestamptz
 );
 `;
-
-const state = globalThis;
-
-export function ensureThesisSchema(pool) {
-  state.__ttyThesisSchema ??= pool
-    .query(THESIS_SCHEMA)
-    .then(() => {})
-    .catch((err) => {
-      state.__ttyThesisSchema = null;
-      throw err;
-    });
-  return state.__ttyThesisSchema;
-}

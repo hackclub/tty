@@ -1,0 +1,341 @@
+import { lockBalance } from "../app-store.mjs";
+import { PROJECT_SELECT, adminStore, toProject } from "../admin-store.mjs";
+import { evidenceFor } from "../review-evidence.mjs";
+import { isSlackId } from "../slack-invite.mjs";
+import { hmacHex, safeEqual } from "../keys.mjs";
+import { json, origin, send } from "../http.mjs";
+import { afterCommit, applyReviewDecision, hours, requeueProject, writeLog } from "./review-effects.mjs";
+import { thesisMode } from "./mode.mjs";
+
+const MAX_BODY = 1024 * 1024;
+const WINDOW_S = 300;
+const DELIVERY_ID = /^[A-Za-z0-9._:-]{1,200}$/;
+const PROJECT_ID = /^[1-9]\d{0,17}$/;
+const FINAL_EVENTS = new Set(["review.approved", "review.changes", "review.rejected", "review.reverted", "review.requeued"]);
+const STAGE_EVENTS = new Set(["review.claimed", "review.released", "t1.decided", "fraud.sent", "fraud.scored", "review.fraud", "t2.decided", "t3.decided", "ship.updated", "ship.withdrawn"]);
+const BLANK_FIELDS = {
+  trackedHours: null,
+  approvedHours: null,
+  hackatimeRanges: "",
+  hackatimeUserId: "",
+  technicalNotes: "",
+  justification: "",
+  deflationReason: "",
+  duplicateJustification: "",
+  ageJustification: "",
+  additionalJustification: "",
+  challengeHours: null,
+};
+
+const text = (value, max = 2000) => (typeof value === "string" ? value.trim().slice(0, max) : "");
+const list = (value) => (Array.isArray(value) ? value.map((item) => text(item)).filter(Boolean) : []);
+const seconds = (value) => (typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null);
+const usDate = (value) => {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value ?? "");
+  return match ? `${Number(match[2])}/${Number(match[3])}/${match[1]}` : "";
+};
+
+export class WebhookError extends Error {
+  constructor(status, code, message = code) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+export function verifyDelivery({ headers, rawBody, secret, now = Date.now() }) {
+  const timestamp = String(headers["x-ari-timestamp"] ?? "");
+  const deliveryId = String(headers["x-ari-delivery-id"] ?? "");
+  const signature = String(headers["x-ari-signature"] ?? "").toLowerCase();
+  if (!/^\d{1,12}$/.test(timestamp) || !DELIVERY_ID.test(deliveryId) || !/^[0-9a-f]{64}$/.test(signature)) throw new WebhookError(401, "invalid_signature");
+  if (Math.abs(now / 1000 - Number(timestamp)) > WINDOW_S) throw new WebhookError(401, "stale_timestamp");
+  if (!safeEqual(signature, hmacHex(secret, `${timestamp}.${deliveryId}.${rawBody}`))) throw new WebhookError(401, "invalid_signature");
+  return { timestamp, deliveryId };
+}
+
+export function approvalFields(body, { challengeHours = null, description = "" } = {}) {
+  const review = body.review ?? {};
+  const stages = Array.isArray(body.stages) ? body.stages : [];
+  const t2 = [...stages].reverse().find((stage) => stage?.stage === "t2" && stage.decision === "approved") ?? [...stages].reverse().find((stage) => stage?.stage === "t2") ?? null;
+  const handbook = { ...(review.justification ?? {}), ...(t2?.handbook ?? {}) };
+  const block = t2?.justification ?? {};
+  const approvedSeconds = seconds(review.approved_seconds) ?? (seconds(review.approved_minutes) === null ? null : review.approved_minutes * 60) ?? (seconds(review.approved_hours) === null ? null : review.approved_hours * 3600);
+  if (approvedSeconds === null) throw new WebhookError(422, "invalid", "the approval carries no approved time");
+  const approvedHours = hours(approvedSeconds / 3600);
+  const tracked = seconds(t2?.hours?.tracked_seconds);
+  const trackedHours = Math.max(approvedHours, tracked === null ? approvedHours : hours(tracked / 3600));
+  const projects = Array.isArray(block.hackatime?.projects) ? block.hackatime.projects : [];
+  const composedRanges = projects
+    .map((entry) => [text(entry?.name, 80), usDate(entry?.from), usDate(entry?.to)])
+    .filter(([name]) => name)
+    .map(([name, from, to]) => (from && to ? `${name} ${from}-${to}` : name))
+    .join(", ");
+  const additional = list(block.additional).join("\n");
+  const hoursReasoning = text(handbook.hours_reasoning);
+  const technical = text(handbook.technical_features) || list(block.technical_features).join("; ") || text(description);
+  return {
+    trackedHours,
+    approvedHours,
+    hackatimeRanges: text(handbook.hackatime_projects) || composedRanges,
+    hackatimeUserId: text(handbook.hackatime_user_id, 40) || text(block.hackatime?.user_id === null || block.hackatime?.user_id === undefined ? "" : String(block.hackatime.user_id), 40),
+    technicalNotes: technical,
+    justification: hoursReasoning || additional,
+    deflationReason: text(handbook.deflation_reason) || text(block.deflation_reason),
+    duplicateJustification: text(handbook.duplicate_justification) || text(block.duplicate_justification),
+    ageJustification: text(handbook.age_justification) || text(block.age_justification),
+    additionalJustification: text(handbook.additional_justification) || (hoursReasoning ? additional : ""),
+    challengeHours,
+    challengeSecondsOverride: seconds(t2?.hours?.challenge_seconds),
+  };
+}
+
+function reviewerOf(body) {
+  const stages = Array.isArray(body.stages) ? body.stages : [];
+  const finalStage = [...stages].reverse().find((stage) => stage?.reviewer) ?? null;
+  const person = body.review?.reviewer ?? body.actor ?? finalStage?.reviewer ?? {};
+  const slackId = isSlackId(person.slack_id) ? person.slack_id : isSlackId(body.actor?.slack_id) ? body.actor.slack_id : "thesis";
+  const name = text(body.actor?.name ?? finalStage?.reviewer?.name ?? person.name, 80) || slackId;
+  return { slackId, name, role: "reviewer" };
+}
+
+async function loadProject(db, id) {
+  if (!PROJECT_ID.test(id)) return null;
+  const { rows } = await db.query(`${PROJECT_SELECT} WHERE p.id = $1`, [id]);
+  return rows[0] ? toProject(rows[0]) : null;
+}
+
+async function challengeHoursFor(project, body, approvedHours) {
+  if (!(project.challengeMultiplier > 1)) return { hours: null, total: null };
+  const stages = Array.isArray(body.stages) ? body.stages : [];
+  const t2 = [...stages].reverse().find((stage) => stage?.stage === "t2");
+  const override = seconds(t2?.hours?.challenge_seconds);
+  if (override !== null) return { hours: Math.min(hours(override / 3600), approvedHours), total: null };
+  const evidence = await evidenceFor(project, { refresh: true });
+  const found = evidence?.hackatime;
+  if (found?.status !== "ok" || typeof found.challengeSeconds !== "number") throw new WebhookError(503, "hackatime_unavailable", "Hackatime can't answer the challenge hours right now");
+  return { hours: Math.min(hours(found.challengeSeconds / 3600), approvedHours), total: found.totalSeconds };
+}
+
+async function claimDelivery(client, delivery) {
+  const inserted = await client.query(
+    "INSERT INTO thesis_deliveries (delivery_id, event, ship_id, project_id, sequence, status) VALUES ($1, $2, $3, $4, $5, 'applying') ON CONFLICT (delivery_id) DO NOTHING RETURNING delivery_id",
+    [delivery.deliveryId, delivery.event, delivery.shipId, delivery.projectId, delivery.sequence],
+  );
+  if (inserted.rows[0]) return true;
+  const current = await client.query("SELECT status FROM thesis_deliveries WHERE delivery_id = $1 FOR UPDATE", [delivery.deliveryId]);
+  if (current.rows[0]?.status !== "failed") return false;
+  await client.query("UPDATE thesis_deliveries SET status = 'applying', error = '', received_at = now() WHERE delivery_id = $1", [delivery.deliveryId]);
+  return true;
+}
+
+const settle = (client, delivery, status, error = "") =>
+  client.query("UPDATE thesis_deliveries SET status = $2, error = $3, applied_at = now() WHERE delivery_id = $1", [delivery.deliveryId, status, error.slice(0, 300)]);
+
+async function recordFailure(delivery, err) {
+  try {
+    const db = await adminStore.db();
+    await db.query(
+      `INSERT INTO thesis_deliveries (delivery_id, event, ship_id, project_id, sequence, status, error) VALUES ($1, $2, $3, $4, $5, 'failed', $6)
+       ON CONFLICT (delivery_id) DO UPDATE SET status = 'failed', error = $6 WHERE thesis_deliveries.status = 'failed'`,
+      [delivery.deliveryId, delivery.event, delivery.shipId, delivery.projectId, delivery.sequence, String(err?.message ?? err).slice(0, 300)],
+    );
+  } catch {}
+}
+
+const permanentOf = (body) => body.rejection?.permanent === true || body.permanent === true;
+
+export async function applyDelivery(body, deliveryId, { appUrl = "" } = {}) {
+  const event = String(body.event ?? "");
+  const version2 = body.payload_version === 2 && Number.isInteger(body.sequence) && body.sequence >= 1;
+  const delivery = {
+    deliveryId,
+    event,
+    shipId: typeof body.id === "string" ? body.id.slice(0, 40) : null,
+    projectId: PROJECT_ID.test(String(body.external_id ?? "")) ? String(body.external_id) : null,
+    sequence: version2 ? body.sequence : null,
+  };
+  const known = FINAL_EVENTS.has(event) || STAGE_EVENTS.has(event);
+  const db = await adminStore.db();
+  const preloaded = delivery.projectId ? await loadProject(db, delivery.projectId) : null;
+  let challenge = { hours: null, total: null };
+  const approving = event === "review.approved" && preloaded?.status === "submitted";
+  const approvedHours = approving ? approvalFields(body).approvedHours : 0;
+  if (approving) challenge = await challengeHoursFor(preloaded, body, approvedHours);
+
+  let outcome;
+  try {
+    outcome = await adminStore.transaction(async (client) => {
+      if (!(await claimDelivery(client, delivery))) return { duplicate: true };
+      if (!known || !preloaded) {
+        await settle(client, delivery, "ignored", known ? "unknown project" : "unknown event");
+        return { ignored: true };
+      }
+      await lockBalance(client, preloaded.user.slackId);
+      const locked = await client.query(`${PROJECT_SELECT} WHERE p.id = $1 FOR UPDATE OF p`, [preloaded.id]);
+      const project = toProject(locked.rows[0]);
+      const stored = locked.rows[0];
+      const makerSlackId = body.maker?.slack_id;
+      if (makerSlackId !== undefined && makerSlackId !== project.user.slackId) {
+        await settle(client, delivery, "ignored", "maker mismatch");
+        return { ignored: true };
+      }
+      if (stored.thesis_ship_id && delivery.shipId && stored.thesis_ship_id !== delivery.shipId) {
+        await settle(client, delivery, "ignored", "different ship");
+        return { ignored: true };
+      }
+      if (version2 && body.sequence <= stored.thesis_sequence) {
+        await settle(client, delivery, "ignored", "sequence not above the stored one");
+        return { ignored: true };
+      }
+      const display = (extra = {}) =>
+        client.query(
+          `UPDATE projects SET thesis_sequence = CASE WHEN $2::int IS NULL THEN thesis_sequence ELSE $2::int END, thesis_ship_id = coalesce($3, thesis_ship_id),
+             thesis_stage = $4, thesis_phase = coalesce($5, thesis_phase)${extra.permanent ? ", permanently_rejected = true" : ""} WHERE id = $1`,
+          [project.id, delivery.sequence, delivery.shipId, typeof body.stage === "string" ? body.stage : null, typeof body.ship_phase === "string" ? body.ship_phase : null],
+        );
+      if (STAGE_EVENTS.has(event)) {
+        await display();
+        await settle(client, delivery, "applied");
+        return { applied: true, display: true };
+      }
+
+      const actor = reviewerOf(body);
+      const thesis = { shipId: delivery.shipId, sequence: delivery.sequence, event };
+      const note = text(body.review?.note_to_maker, 1800);
+      const noteFor = (fallback) => note || fallback;
+      let result = null;
+      let stage = null;
+      let decision = null;
+
+      if (event === "review.approved") {
+        if (project.status !== "submitted") {
+          await settle(client, delivery, "ignored", `project is ${project.status}`);
+          return { ignored: true };
+        }
+        const fields = { ...approvalFields(body, { challengeHours: challenge.hours, description: project.description }) };
+        delete fields.challengeSecondsOverride;
+        stage = "t2";
+        decision = "approved";
+        result = await applyReviewDecision(client, {
+          project,
+          saved: stored.approved_snapshot,
+          where: "t2",
+          stage,
+          decision,
+          fields,
+          checklist: {},
+          noteToMaker: note,
+          internalNote: "",
+          snapshot: { source: "thesis", shipId: delivery.shipId, sequence: delivery.sequence, statusBefore: project.status, stageBefore: project.reviewStage, shellRate: project.shellRate, isUpdate: project.isUpdate, baselineHours: project.baselineHours, claimedHours: project.claimedHours },
+          actor,
+          source: "thesis",
+          deliveryId,
+          evidenceTotalSeconds: challenge.total,
+          thesis,
+        });
+      } else if (event === "review.changes" || event === "review.rejected") {
+        if (project.status !== "submitted") {
+          await settle(client, delivery, "ignored", `project is ${project.status}`);
+          return { ignored: true };
+        }
+        decision = event === "review.changes" ? "changes" : "rejected";
+        stage = project.reviewStage ?? "t1";
+        result = await applyReviewDecision(client, {
+          project,
+          saved: stored.approved_snapshot,
+          where: stage,
+          stage,
+          decision,
+          fields: { ...BLANK_FIELDS },
+          checklist: {},
+          noteToMaker: noteFor(decision === "changes" ? "Changes were requested in review." : "This project was rejected in review."),
+          internalNote: text(body.review?.audit_note),
+          snapshot: { source: "thesis", shipId: delivery.shipId, sequence: delivery.sequence, statusBefore: project.status, stageBefore: project.reviewStage, isUpdate: project.isUpdate },
+          actor,
+          source: "thesis",
+          deliveryId,
+          thesis,
+        });
+      } else if (event === "review.reverted" || (event === "review.requeued" && project.status === "approved")) {
+        if (project.status !== "approved") {
+          await settle(client, delivery, "ignored", `project is ${project.status}`);
+          return { ignored: true };
+        }
+        stage = "t2";
+        decision = "reverted";
+        result = await applyReviewDecision(client, {
+          project,
+          saved: stored.approved_snapshot,
+          where: "approved",
+          stage,
+          decision,
+          fields: { ...BLANK_FIELDS },
+          checklist: {},
+          noteToMaker: note,
+          internalNote: text(body.review?.audit_note) || note || (event === "review.requeued" ? "Requeued in Thesis." : "Reverted in Thesis."),
+          snapshot: { source: "thesis", shipId: delivery.shipId, sequence: delivery.sequence, statusBefore: project.status, approvedHoursBefore: project.approvedHours, approvedShellsBefore: project.approvedShells },
+          actor,
+          source: "thesis",
+          deliveryId,
+          thesis,
+        });
+      } else {
+        const requeued = await requeueProject(client, { project, actor, deliveryId });
+        result = { ...requeued, galleryChanged: false };
+      }
+      const permanent = event === "review.rejected" && permanentOf(body);
+      await display({ permanent });
+      await settle(client, delivery, "applied");
+      return { applied: true, result, stage, decision, actor };
+    });
+  } catch (err) {
+    await recordFailure(delivery, err);
+    throw err;
+  }
+  if (outcome.result && outcome.decision) {
+    try {
+      await afterCommit(await adminStore.db(), outcome.result, { actor: outcome.actor, stage: outcome.stage, decision: outcome.decision, appUrl });
+    } catch (err) {
+      console.error("thesis: after-commit effects failed:", err?.message ?? err);
+    }
+  } else if (outcome.result?.galleryChanged) {
+    await afterCommit(await adminStore.db(), outcome.result, { actor: outcome.actor ?? { slackId: "thesis", name: "thesis" }, stage: "none", decision: "requeued", appUrl }).catch(() => {});
+  }
+  return outcome.duplicate ? { ok: true, duplicate: true } : outcome.ignored ? { ok: true, ignored: true } : { ok: true };
+}
+
+async function readRaw(req) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > MAX_BODY) throw new WebhookError(413, "too_large");
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+export async function handleWebhook(req, res) {
+  const secret = (process.env.THESIS_WEBHOOK_SECRET ?? "").trim();
+  if (!thesisMode() || !secret) return send(res, 404, "");
+  if (req.method !== "POST") return json(res, 405, { error: "method_not_allowed" });
+  try {
+    const rawBody = await readRaw(req);
+    const { deliveryId } = verifyDelivery({ headers: req.headers, rawBody, secret });
+    let body;
+    try {
+      body = JSON.parse(rawBody);
+    } catch {
+      throw new WebhookError(400, "invalid_json");
+    }
+    if (!body || typeof body !== "object" || Array.isArray(body) || typeof body.event !== "string") throw new WebhookError(400, "invalid_body");
+    const out = await applyDelivery(body, deliveryId, { appUrl: process.env.APP_URL || origin(req) });
+    return json(res, 200, out);
+  } catch (err) {
+    if (err instanceof WebhookError) return json(res, err.status, { error: err.code });
+    console.error("thesis webhook failed:", err?.name ?? err, err?.message ?? "");
+    return json(res, 500, { error: "internal_error" });
+  }
+}
+
+export const thesisRoutes = { "/api/thesis/webhook": handleWebhook };

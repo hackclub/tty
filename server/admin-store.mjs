@@ -11,7 +11,6 @@ import { identityFor, identityStore } from "./identity-store.mjs";
 import { orderMessage, sendMakerDm } from "./maker-dm.mjs";
 import { formatShells } from "../src/lib/shells.mjs";
 import { REVIEW_SCHEMA } from "./review-schema.mjs";
-import { THESIS_SCHEMA } from "./thesis/schema.mjs";
 import { cachedEvidence, evidenceFlags, evidenceFor, normaliseRepoUrl } from "./review-evidence.mjs";
 import { BUSY_QUEUE_LENGTH, QUEUE_ORDER, REVIEW_GAP_MAX_MINUTES, isFastPass, perReviewMinutes, waitMinutes } from "./queue-config.mjs";
 import { IDENTITY_FIELDS, screenshotUrlProblem, unifiedPushFor } from "./unified.mjs";
@@ -20,7 +19,6 @@ import { forgetGalleryProject } from "./gallery.mjs";
 export { ACTIVE_REFERRAL_REASON, grantReferralReward };
 
 const SCHEMA = `${REVIEW_SCHEMA}
-${THESIS_SCHEMA}
 CREATE TABLE IF NOT EXISTS admin_log (
   id bigserial PRIMARY KEY,
   actor_slack_id text NOT NULL,
@@ -102,7 +100,7 @@ const identityClause = (text) => IDENTITY_REASON.test(text) || IDENTITY_FIELD_NA
 const AGE_REASON = /over 18 at review/;
 const PUSH_PREFIX = /^((?:attempt \d+ failed, retrying: |gave up after \d+ attempts: )?(?:not ready for Unified: )?)([\s\S]*)$/;
 
-const PROJECT_SELECT = `SELECT p.*, s.name AS user_name, rv.name AS reviewer_name, cl.name AS claimer_name, ch.title AS challenge_title, ch.starts_at AS challenge_starts_at, ch.ends_at AS challenge_ends_at, ${bannedOf("p.slack_id")} AS user_banned
+export const PROJECT_SELECT = `SELECT p.*, s.name AS user_name, rv.name AS reviewer_name, cl.name AS claimer_name, ch.title AS challenge_title, ch.starts_at AS challenge_starts_at, ch.ends_at AS challenge_ends_at, ${bannedOf("p.slack_id")} AS user_banned
   FROM projects p
   LEFT JOIN challenges ch ON ch.slug = p.challenge_slug
   LEFT JOIN rsvps s ON s.slack_id = p.slack_id
@@ -115,7 +113,7 @@ function claimOf(r) {
   return { ...toUser(r.review_claimed_by, r.claimer_name), at: iso(at), active: Boolean(at) && Date.now() - at.getTime() < CLAIM_MS };
 }
 
-const toProject = (r) => ({
+export const toProject = (r) => ({
   id: String(r.id),
   name: r.name,
   description: r.description,
@@ -489,8 +487,8 @@ class AdminStore {
     const db = await this.db();
     const [mine, length, gaps] = await Promise.all([
       db.query(
-        `SELECT id, stage, position::int FROM (
-           SELECT p.id, p.slack_id, coalesce(p.review_stage, 't1') AS stage, row_number() OVER (PARTITION BY coalesce(p.review_stage, 't1') ORDER BY ${QUEUE_ORDER}) AS position
+        `SELECT id, stage, position::int, thesis_stage, thesis_phase FROM (
+           SELECT p.id, p.slack_id, p.thesis_stage, p.thesis_phase, coalesce(p.review_stage, 't1') AS stage, row_number() OVER (PARTITION BY coalesce(p.review_stage, 't1') ORDER BY ${QUEUE_ORDER}) AS position
            FROM projects p WHERE p.status = 'submitted'
          ) q WHERE q.slack_id = $1`,
         [slackId],
@@ -506,7 +504,7 @@ class AdminStore {
     ]);
     const perReview = perReviewMinutes(gaps.rows[0].median === null ? null : Number(gaps.rows[0].median), gaps.rows[0].n);
     return {
-      projects: Object.fromEntries(mine.rows.map((r) => [String(r.id), { stage: r.stage, position: r.position, waitMinutes: waitMinutes({ stage: r.stage, position: r.position, perReview }) }])),
+      projects: Object.fromEntries(mine.rows.map((r) => [String(r.id), { stage: r.stage, position: r.position, waitMinutes: waitMinutes({ stage: r.stage, position: r.position, perReview }), ...(reviewProvider() === "thesis" && { thesis: { stage: r.thesis_stage ?? null, phase: r.thesis_phase ?? null } }) }])),
       queue: { length: length.rows[0].n, busy: length.rows[0].n >= BUSY_QUEUE_LENGTH, perReviewMinutes: perReview },
     };
   }

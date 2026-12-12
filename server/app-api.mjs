@@ -12,6 +12,8 @@ import { HackatimeError, assertOwnHackatimeProjects, connectHackatime, hackatime
 import { clientIp, cookieHeader, createRateLimiter, expiredCookie, json, origin, readCookie, sameOrigin, send } from "./http.mjs";
 import { identityFor, identityProblem, identityStale, identityStatus, regionChangeProblem } from "./identity-store.mjs";
 import { adminStore } from "./admin-store.mjs";
+import { thesisMode } from "./thesis/mode.mjs";
+import { kickThesisShipWorker } from "./thesis/ship-queue.mjs";
 import { activeChallenges, runningChallenge } from "./challenges.mjs";
 import { forgetGalleryProject } from "./gallery.mjs";
 import { inspectRepo, repoRecord, shipMessage, shipProblems } from "./repo-host.mjs";
@@ -388,6 +390,7 @@ export const appRoutes = {
         },
         { codeUrl: project.codeUrl, updatedAt: project.updatedAt },
       );
+      if (thesisMode()) void kickThesisShipWorker();
       serverEvent("project_shipped");
       return { project: shipped };
     },
@@ -420,6 +423,7 @@ export const appRoutes = {
         },
         { codeUrl: project.codeUrl, updatedAt: project.updatedAt },
       );
+      if (thesisMode()) void kickThesisShipWorker();
       serverEvent("project_shipped");
       return { project: shipped, challenge: project.challengeSlug ? { slug: project.challengeSlug, applied: Boolean(challenge) } : null };
     },

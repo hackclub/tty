@@ -19,6 +19,8 @@ import { appStore, REFERRAL_CODE } from "./server/app-store.mjs";
 import { MOVED_PAGES, appRoutes, isAccountPage } from "./server/app-api.mjs";
 import { adminPage, adminRoutes, isAdminPage } from "./server/admin-api.mjs";
 import { mcpRoutes } from "./server/mcp/routes.mjs";
+import { thesisRoutes } from "./server/thesis/webhook.mjs";
+import { startThesisShipWorker } from "./server/thesis/ship-queue.mjs";
 import { galleryRoutes } from "./server/gallery.mjs";
 import { refreshIdentity } from "./server/identity-store.mjs";
 import { rewardPassiveReferralOnLogin } from "./server/referral-rewards.mjs";
@@ -405,6 +407,7 @@ const routes = {
   ...galleryRoutes,
   ...adminRoutes,
   ...mcpRoutes,
+  ...thesisRoutes,
 };
 
 if (dev) {
@@ -529,6 +532,7 @@ function keepRunning() {
 }
 
 startUnifiedWorker();
+startThesisShipWorker();
 startTrafficJob();
 startNameRefresh();
 void refreshBans();
