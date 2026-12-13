@@ -234,6 +234,9 @@ what it gets.
     "fulfillers": [ { "user": { "id": "...", "slack_id": "U...", "display_name": "ada", "avatar_url": null }, "fulfilled": 12 } ]
   }
   ```
+  `open` may also carry `units` (items across the pending orders, quantities summed) and `cost`
+  (a currency amount: what the pending orders cost the makers, in the program's own currency);
+  Thesis shows them as "Prizes to post" and the amount committed, and hides a card it is not sent.
   `open` counts pending orders now, by age since `created_at`, in the fixed buckets `0_3`,
   `3_7`, `7_14`, `14_30`, `30_plus` (`min_days` inclusive, `max_days` exclusive, `null` for the
   last); `past_target` is pending orders older than `target_days`. `fulfilled` covers orders
