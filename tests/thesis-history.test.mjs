@@ -88,9 +88,7 @@ before(async () => {
   await rsvpStore.db();
   dir = mkdtempSync(join(tmpdir(), "tty-history-"));
   await cleanup();
-  await db.query("INSERT INTO rsvps (slack_id, name, sub) VALUES ($1, 'rev.one', 'x') ON CONFLICT (slack_id) DO NOTHING", [REVIEWER]).catch(async () => {
-    await db.query("INSERT INTO rsvps (slack_id, name) VALUES ($1, 'rev.one') ON CONFLICT (slack_id) DO NOTHING", [REVIEWER]);
-  });
+  await db.query("INSERT INTO rsvps (slack_id, name, sub, name_source, name_rule, name_checked_at) VALUES ($1, 'rev.one', 'x', 'slack', 'display', now()) ON CONFLICT (slack_id) DO NOTHING", [REVIEWER]);
 
   ids.approved = await makeProject("approved", { status: "approved" });
   await review(ids.approved, "t1", "approved", { at: "2026-12-02T10:00:00Z" });
