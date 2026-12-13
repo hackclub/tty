@@ -213,8 +213,19 @@ async function applyOnce(body, deliveryId, { appUrl = "" } = {}) {
         await settle(client, delivery, "ignored", "different ship");
         return { ignored: true };
       }
+      const approvalHeld = async () => {
+        const held = await client.query(
+          "SELECT 1 FROM admin_log WHERE action = 'review.t2.held_banned' AND target = $1 AND details::jsonb->>'shipId' IS NOT DISTINCT FROM $2::text AND ($3::int IS NULL OR (details::jsonb->>'sequence')::int >= $3::int) LIMIT 1",
+          [`project:${project.id}`, delivery.shipId == null ? null : String(delivery.shipId), delivery.sequence ?? null],
+        );
+        return held.rows.length > 0;
+      };
       if (version2 && body.sequence <= stored.thesis_sequence) {
         await settle(client, delivery, "ignored", "sequence not above the stored one");
+        return { ignored: true };
+      }
+      if (!version2 && stored.thesis_sequence > 0 && !(approval && (await approvalHeld()))) {
+        await settle(client, delivery, "ignored", "no sequence once the project has a stored one");
         return { ignored: true };
       }
       const display = (extra = {}) =>
@@ -249,11 +260,7 @@ async function applyOnce(body, deliveryId, { appUrl = "" } = {}) {
           return { held: true };
         }
         // a resend of a held approval stays refused, including v1 copies that carry no sequence; a later decision on the ship (higher sequence) or a new ship goes through
-        const held = await client.query(
-          "SELECT 1 FROM admin_log WHERE action = 'review.t2.held_banned' AND target = $1 AND details::jsonb->>'shipId' IS NOT DISTINCT FROM $2::text AND ($3::int IS NULL OR (details::jsonb->>'sequence')::int >= $3::int) LIMIT 1",
-          [`project:${project.id}`, delivery.shipId == null ? null : String(delivery.shipId), delivery.sequence ?? null],
-        );
-        if (held.rows.length > 0) {
+        if (await approvalHeld()) {
           await settle(client, delivery, "refused", "an approval for this project was held while its maker was banned");
           return { held: true };
         }

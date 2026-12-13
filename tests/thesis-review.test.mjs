@@ -461,6 +461,19 @@ test("requeued puts a rejected project back in review and reverts an approved on
   assert.equal(Number(reverted.approved_shells), 0);
 });
 
+test("a sequence-less copy is ignored once the project has a stored sequence", async () => {
+  const project = await makeProject({ slackId: "UFAKETHS011" });
+  assert.equal((await deliver(body("v2-review-claimed", project, { sequence: 3 }))).status, 200);
+  const copy = body("v1-review-approved", project);
+  assert.equal(copy.sequence, undefined);
+  const out = await deliver(copy, { id: "thtest-v1-copy" });
+  assert.deepEqual([out.status, out.body], [200, { ok: true, ignored: true }]);
+  assert.equal((await db.query("SELECT status FROM thesis_deliveries WHERE delivery_id = 'thtest-v1-copy'")).rows[0]?.status, "ignored");
+  assert.equal((await row(project.id)).status, "submitted");
+  assert.equal((await deliver(body("v2-review-approved", project, { sequence: 4 }))).status, 200);
+  assert.equal((await row(project.id)).status, "approved");
+});
+
 test("a v1 body without payload_version or sequence is accepted", async () => {
   const project = await makeProject({ slackId: "UFAKETHS005" });
   const payload = body("v1-review-approved", project);
