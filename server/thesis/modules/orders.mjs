@@ -147,22 +147,25 @@ async function exportGrants(ctx) {
   for (const r of rows) {
     if (!emails.has(r.slack_id)) emails.set(r.slack_id, (await readPii(ctx, r.slack_id, `order:${r.id}`, "grant export")).email);
   }
-  const grants = groupGrants(rows.map((r) => ({ id: String(r.id), email: emails.get(r.slack_id), prizeName: r.prize_name, quantity: r.quantity, valueCents: r.value_cents })));
-  const issues = grantIssues(grants);
+  let candidates = rows.map((r) => ({ id: String(r.id), email: emails.get(r.slack_id), prizeName: r.prize_name, quantity: r.quantity, valueCents: r.value_cents }));
+  const issues = grantIssues(groupGrants(candidates));
   if (issues.length) throw conflict(`Can't export card grants: ${issues.length} row${issues.length === 1 ? "" : "s"} need attention. ${issues.join(" ")}`);
-  const orders = grants.flatMap((g) => g.orderIds);
-  let marked = 0;
+  // an order someone else handled meanwhile is left out, so the csv never pays it twice
   if (ctx.body.mark_fulfilled) {
-    for (const id of orders) {
+    const claimed = [];
+    for (const order of candidates) {
       try {
-        await adminStore.decideOrder(ctx.actor, id, "fulfil", { note: "sent as an HCB card grant", appUrl: process.env.APP_URL || "" });
-        marked += 1;
+        await adminStore.decideOrder(ctx.actor, order.id, "fulfil", { note: "sent as an HCB card grant", appUrl: process.env.APP_URL || "" });
+        claimed.push(order);
       } catch (err) {
         if (!(err instanceof StoreError)) throw err;
       }
     }
+    candidates = claimed;
   }
-  ctx.audit = { target: "grants:export", details: { exported: orders.length, marked } };
+  const grants = groupGrants(candidates);
+  const orders = grants.flatMap((g) => g.orderIds);
+  ctx.audit = { target: "grants:export", details: { exported: orders.length, marked: ctx.body.mark_fulfilled ? orders.length : 0 } };
   return { csv: grantCsv(grants), orders };
 }
 
@@ -232,6 +235,7 @@ export default [
     action: "grants_export",
     superadmin: true,
     needsPii: true,
+    sealedReplay: ["csv"],
     body: { mark_fulfilled: flag(), ids: stringList({ max: MAX_BULK, required: false }) },
     handler: exportGrants,
   },

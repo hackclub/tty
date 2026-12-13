@@ -6,6 +6,7 @@ import { adminStore } from "../admin-store.mjs";
 import { createRateLimiter, json, send } from "../http.mjs";
 import { beginIdempotent, dropIdempotent, finishIdempotent, recordNonce } from "./admin-db.mjs";
 import { ApiError, LIST_QUERY, decodeCursor, forbidden, invalid, parseFields, queryObject } from "./fields.mjs";
+import { openText, sealText } from "../sealed.mjs";
 import { hash16 } from "./shape.mjs";
 import { IDEMPOTENCY_KEY, bodyHash, parseSecrets, readSigningHeaders, signatureMatches, timestampFresh } from "./signing.mjs";
 
@@ -240,7 +241,17 @@ async function dispatch(req, res, url, rawBody, signed) {
   const attempt = await beginIdempotent({ keyId: signed.keyId, key: signed.idempotencyKey, method: req.method, path: req.url.split("?")[0], bodySha: bodyHash(rawBody.toString("utf8")), caller: callerHash(signed) });
   if (attempt.state === "conflict") throw new ApiError(409, "idempotency_conflict", "That idempotency key was used for a different request.");
   if (attempt.state === "running") throw new ApiError(409, "in_progress", "That request is still running.");
-  if (attempt.state === "replay") return json(res, attempt.status, attempt.response, { "idempotent-replayed": "true" });
+  const replayContext = `thesis-replay:${signed.keyId}:${signed.idempotencyKey}`;
+  if (attempt.state === "replay") {
+    const kept = { ...attempt.response };
+    for (const field of route.sealedReplay ?? []) {
+      if (typeof kept[field] !== "string") continue;
+      const opened = openText(kept[field], replayContext);
+      if (opened === null) throw new ApiError(409, "conflict", "That answer can no longer be replayed. Send the request again with a new idempotency key.");
+      kept[field] = opened;
+    }
+    return json(res, attempt.status, kept, { "idempotent-replayed": "true" });
+  }
   let status = 200;
   let response;
   try {
@@ -254,6 +265,9 @@ async function dispatch(req, res, url, rawBody, signed) {
     status = api.status;
     response = errorBody(api);
   }
-  await finishIdempotent(signed.keyId, signed.idempotencyKey, status, response);
+  // personal data in a kept answer is sealed, so the replay table never holds it in the clear
+  const stored = { ...response };
+  for (const field of route.sealedReplay ?? []) if (typeof stored[field] === "string") stored[field] = sealText(stored[field], replayContext);
+  await finishIdempotent(signed.keyId, signed.idempotencyKey, status, stored);
   return json(res, status, response, status === 429 ? { "retry-after": "60" } : {});
 }

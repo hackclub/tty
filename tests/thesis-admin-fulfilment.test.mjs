@@ -223,12 +223,20 @@ test("grant export: digital prizes only, one row per maker and purpose, superadm
   assert.equal(await reads(), before + 1);
 
   const mark = { body: { mark_fulfilled: true, ids: [d1] }, role: "superadmin", pii: true, idem: "grant-export-mark-1" };
-  ok(await call("POST", "/grants/export", mark));
+  const marked = await call("POST", "/grants/export", mark);
+  ok(marked);
+  assert.deepEqual(marked.body.orders, [d1]);
   const status = async (id) => (await db.query("SELECT status FROM orders WHERE id = $1", [id])).rows[0].status;
   assert.equal(await status(d1), "fulfilled");
   assert.equal(await status(d2), "pending");
   const replay = await call("POST", "/grants/export", mark);
   assert.equal(replay.headers.get("idempotent-replayed"), "true");
+  assert.equal(replay.body.csv, marked.body.csv);
+  const kept = (await db.query("SELECT response::text AS r FROM thesis_idempotency WHERE key_id = $1 AND idem_key = $2", [KEY, "grant-export-mark-1"])).rows[0].r;
+  assert.doesNotMatch(kept, /@|amount_cents/);
+  const after = await call("POST", "/grants/export", { body: { mark_fulfilled: true, ids: [d1] }, role: "superadmin", pii: true });
+  assert.deepEqual(after.body.orders, []);
+  assert.equal(after.body.csv.split("\r\n").length, 1);
   assert.equal((await db.query("SELECT count(*)::int AS n FROM admin_log WHERE action = 'order.fulfil' AND target = $1", [`order:${d1}`])).rows[0].n, 1);
 
   await db.query("DELETE FROM identities WHERE slack_id = $1", [MAKER]);
