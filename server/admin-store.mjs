@@ -844,12 +844,28 @@ class AdminStore {
     };
   }
 
-  async listOrders({ status, q, offset }) {
+  async listOrders({ status, q, offset, prize, category, region, minAgeDays }) {
     const where = [];
     const params = [];
     if (status) {
       params.push(status);
       where.push(`o.status = $${params.length}`);
+    }
+    if (prize) {
+      params.push(prize);
+      where.push(`o.prize = $${params.length}`);
+    }
+    if (category) {
+      params.push(category);
+      where.push(`o.prize IN (SELECT slug FROM prizes WHERE category = $${params.length})`);
+    }
+    if (region) {
+      params.push(region);
+      where.push(`o.region = $${params.length}`);
+    }
+    if (minAgeDays !== undefined) {
+      params.push(minAgeDays);
+      where.push(`o.created_at <= now() - make_interval(days => $${params.length}::int)`);
     }
     if (q) {
       params.push(like(q));

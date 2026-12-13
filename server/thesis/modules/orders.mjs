@@ -1,12 +1,16 @@
 import { adminStore } from "../../admin-store.mjs";
+import { StoreError } from "../../app-store.mjs";
 import { openFulfilment } from "../../sealed.mjs";
-import { choice, notFound, text } from "../fields.mjs";
+import { choice, integer, invalid, notFound, text } from "../fields.mjs";
+import { loadWindow } from "../order-window.mjs";
+import { stringList } from "../spec.mjs";
 import { readPii } from "../pii.mjs";
 import { activityEntry, balanceParts, iso, orderExtras, orderSummary, pageBody, person } from "../shape.mjs";
 
-export const meta = { orders: { actionOrder: ["list", "get", "fulfil", "reject", "cancel", "reopen", "fulfilment"] } };
+export const meta = { orders: { actionOrder: ["list", "get", "fulfil", "reject", "cancel", "reopen", "fulfilment", "fulfil_bulk", "window"] } };
 
 const STATUSES = ["pending", "fulfilled", "rejected", "cancelled", "refunded"];
+const MAX_BULK = 100;
 const NOTE_MAX = 2000;
 
 const idParam = (ctx) => {
@@ -38,7 +42,15 @@ async function list(ctx) {
   const orders = [];
   let total = 0;
   for (let offset = ctx.page.offset; orders.length < ctx.page.limit; offset += 50) {
-    const found = await adminStore.listOrders({ status: ctx.query.status, q: ctx.query.q, offset });
+    const found = await adminStore.listOrders({
+      status: ctx.query.status,
+      q: ctx.query.q,
+      offset,
+      prize: ctx.query.item,
+      category: ctx.query.category,
+      region: ctx.query.region,
+      minAgeDays: ctx.query.min_age_days,
+    });
     total = found.total;
     orders.push(...found.orders);
     if (found.orders.length < 50) break;
@@ -97,8 +109,62 @@ async function act(ctx, action, options = {}) {
   return { order: (await summaries([await orderRow(id)]))[0] };
 }
 
+// one decideOrder per order, so each keeps its own log entry and maker DM; an order that moved on is skipped
+async function bulkFulfil(ctx) {
+  const ids = [...new Set(ctx.body.ids)];
+  if (!ids.length) throw invalid("Send 1 to 100 order ids.", "ids");
+  const fulfilled = [];
+  const skipped = [];
+  for (const id of ids) {
+    if (!/^[1-9]\d{0,17}$/.test(id)) {
+      skipped.push({ id, reason: "No such order." });
+      continue;
+    }
+    try {
+      await adminStore.decideOrder(ctx.actor, id, "fulfil", { note: ctx.body.note ?? "", appUrl: process.env.APP_URL || "" });
+      fulfilled.push(id);
+    } catch (err) {
+      if (!(err instanceof StoreError)) throw err;
+      skipped.push({ id, reason: err.status === 404 ? "No such order." : "Not pending, or your own order." });
+    }
+  }
+  ctx.audit = { target: "order:bulk", details: { fulfilled: fulfilled.length, skipped: skipped.length } };
+  return { fulfilled, skipped };
+}
+
 export default [
-  { method: "GET", pattern: "/orders", module: "orders", action: "list", list: true, query: { status: choice(STATUSES, { required: false }), q: text({ max: 100, required: false }) }, handler: list },
+  {
+    method: "GET",
+    pattern: "/orders",
+    module: "orders",
+    action: "list",
+    list: true,
+    query: {
+      status: choice(STATUSES, { required: false }),
+      q: text({ max: 100, required: false }),
+      item: text({ max: 60, required: false }),
+      category: text({ max: 100, required: false }),
+      region: text({ max: 32, required: false }),
+      min_age_days: integer({ min: 0, max: 3650, required: false }),
+    },
+    handler: list,
+  },
+  {
+    method: "GET",
+    pattern: "/orders/window",
+    module: "orders",
+    action: "window",
+    query: { weeks: integer({ min: 4, max: 52, required: false, fallback: 12 }), target_days: integer({ min: 1, max: 365, required: false, fallback: 14 }) },
+    handler: async (ctx) => loadWindow(await adminStore.db(), { weeks: ctx.query.weeks, targetDays: ctx.query.target_days }),
+  },
+  {
+    method: "POST",
+    pattern: "/orders/fulfil",
+    module: "orders",
+    action: "fulfil_bulk",
+    body: { ids: stringList({ max: MAX_BULK }), note: text({ max: 1000, required: false }) },
+    handler: bulkFulfil,
+  },
   { method: "GET", pattern: "/orders/:id", module: "orders", action: "get", handler: (ctx) => detail(ctx, idParam(ctx)) },
   {
     method: "POST",

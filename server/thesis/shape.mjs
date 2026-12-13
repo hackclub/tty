@@ -117,6 +117,9 @@ export function orderSummary(o, extra) {
     created_at: iso(o.createdAt),
     updated_at: iso(extra?.updatedAt ?? o.createdAt),
     has_fulfilment_note: o.hasFulfilmentNote === true,
+    fulfilled_at: o.status === "fulfilled" && extra?.fulfilledAt ? iso(extra.fulfilledAt) : null,
+    fulfilled_by: o.status === "fulfilled" && extra?.fulfilledBy ? person(extra.fulfilledBy, extra.fulfilledByName) : null,
+    category: extra?.category ?? null,
   };
 }
 
@@ -124,12 +127,26 @@ export async function orderExtras(db, ids) {
   const out = new Map();
   if (!ids.length) return out;
   const { rows } = await db.query(
-    `SELECT o.id, o.region, o.ship_country,
+    `SELECT o.id, o.region, o.ship_country, p.category, f.at AS fulfilled_at, f.actor_slack_id AS fulfilled_by, a.name AS fulfilled_by_name,
        greatest(o.created_at, coalesce((SELECT max(l.at) FROM admin_log l WHERE l.target = 'order:' || o.id), o.created_at)) AS updated_at
-     FROM orders o WHERE o.id = ANY($1::bigint[])`,
+     FROM orders o
+     LEFT JOIN prizes p ON p.slug = o.prize
+     LEFT JOIN LATERAL (SELECT l.at, l.actor_slack_id FROM admin_log l WHERE l.target = 'order:' || o.id AND l.action = 'order.fulfil' ORDER BY l.at DESC, l.id DESC LIMIT 1) f ON true
+     LEFT JOIN rsvps a ON a.slack_id = f.actor_slack_id
+     WHERE o.id = ANY($1::bigint[])`,
     [ids],
   );
-  for (const r of rows) out.set(String(r.id), { region: r.region ?? null, shipCountry: r.ship_country ?? null, updatedAt: r.updated_at });
+  for (const r of rows) {
+    out.set(String(r.id), {
+      region: r.region ?? null,
+      shipCountry: r.ship_country ?? null,
+      updatedAt: r.updated_at,
+      category: r.category ?? null,
+      fulfilledAt: r.fulfilled_at ?? null,
+      fulfilledBy: r.fulfilled_by ?? null,
+      fulfilledByName: r.fulfilled_by_name ?? null,
+    });
+  }
   return out;
 }
 
