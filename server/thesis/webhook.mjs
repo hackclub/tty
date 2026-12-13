@@ -4,7 +4,7 @@ import { evidenceFor } from "../review-evidence.mjs";
 import { isSlackId } from "../slack-invite.mjs";
 import { hmacHex, safeEqual } from "../keys.mjs";
 import { clientIp, createRateLimiter, json, origin, rateKey, send } from "../http.mjs";
-import { afterCommit, applyReviewDecision, hours, requeueProject, writeLog } from "./review-effects.mjs";
+import { afterCommit, applyReviewDecision, hours, makerBanned, requeueProject, writeLog } from "./review-effects.mjs";
 import { thesisMode } from "./mode.mjs";
 
 const MAX_BODY = 1024 * 1024;
@@ -239,6 +239,13 @@ async function applyOnce(body, deliveryId, { appUrl = "" } = {}) {
 
       if (event === "review.approved") {
         if (project.status !== "submitted") throw new WebhookError(409, "approval_not_applied", `the approval was not applied, the project is ${project.status}`);
+        if (await makerBanned(client, project.user.slackId)) {
+          const reason = "Thesis approved this project while its maker is banned, so nothing was credited or shipped";
+          await writeLog(client, actor, "review.t2.held_banned", `project:${project.id}`, project.user.slackId, { project: project.name, via: "thesis", deliveryId, ...thesis });
+          await client.query("INSERT INTO user_flags (slack_id, note, created_by) VALUES ($1, $2, $3)", [project.user.slackId, `${reason} ("${project.name}")`, actor.slackId]);
+          await settle(client, delivery, "refused", "the maker is banned, approval held");
+          return { held: true };
+        }
         const fields = { ...approvalFields(body, { challengeHours: challenge.hours, description: project.description }) };
         delete fields.challengeSecondsOverride;
         stage = "t2";
@@ -320,6 +327,7 @@ async function applyOnce(body, deliveryId, { appUrl = "" } = {}) {
     await recordFailure(delivery, err);
     throw err;
   }
+  if (outcome.held) throw new WebhookError(409, "approval_not_applied", "the maker is banned, the approval was held and nothing was applied");
   if (outcome.result && outcome.decision) {
     try {
       await afterCommit(await adminStore.db(), outcome.result, { actor: outcome.actor, stage: outcome.stage, decision: outcome.decision, appUrl });

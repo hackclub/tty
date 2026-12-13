@@ -863,3 +863,31 @@ test("the status poll settles a quiet ship through the webhook path and is idemp
     await db.query("DELETE FROM thesis_deliveries WHERE delivery_id LIKE 'poll:%'");
   }
 });
+
+test("an approval for a banned maker is held and flagged, never credited, queued or refused-then-applied", async () => {
+  const banned = "UFAKETHS009";
+  await db.query("INSERT INTO bans (slack_id, reason, banned_by) VALUES ($1, 'testing', $2)", [banned, OWNER.slackId]);
+  try {
+    const project = await makeProject({ slackId: banned, shellRate: 6 });
+    const out = await deliver(body("v2-review-approved", project));
+    assert.equal(out.status, 409);
+    assert.equal(out.body.error, "approval_not_applied");
+    const after = await row(project.id);
+    assert.equal(after.status, "submitted");
+    assert.equal(Number(after.approved_shells), 0);
+    assert.equal((await adjustments(banned, "challenge")).length, 0);
+    assert.equal((await db.query("SELECT count(*)::int AS n FROM shell_adjustments WHERE slack_id = $1", [banned])).rows[0].n, 0);
+    assert.equal((await db.query("SELECT count(*)::int AS n FROM unified_pushes WHERE project_id = $1", [project.id])).rows[0].n, 0);
+    const log = await db.query("SELECT 1 FROM admin_log WHERE action = 'review.t2.held_banned' AND user_slack_id = $1", [banned]);
+    assert.equal(log.rows.length, 1);
+    const flags = await db.query("SELECT note FROM user_flags WHERE slack_id = $1", [banned]);
+    assert.equal(flags.rows.length, 1);
+    assert.equal((await db.query("SELECT status FROM thesis_deliveries WHERE delivery_id = $1", [out.id])).rows[0].status, "refused");
+
+    const rejected = await deliver(body("v2-review-rejected-permanent", project));
+    assert.equal(rejected.status, 200);
+    assert.equal((await row(project.id)).status, "rejected");
+  } finally {
+    await db.query("DELETE FROM bans WHERE slack_id = $1", [banned]);
+  }
+});

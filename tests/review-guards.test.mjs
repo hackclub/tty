@@ -19,6 +19,8 @@ const ADMIN = { slackId: "UFAKEFIXDTA", name: "Test Admin", role: "admin" };
 let db;
 
 async function cleanup() {
+  await db.query("DELETE FROM bans WHERE slack_id LIKE 'UFAKEFIXDT%'");
+  await db.query("DELETE FROM user_flags WHERE slack_id LIKE 'UFAKEFIXDT%'");
   await db.query("DELETE FROM project_reviews WHERE reviewer_slack_id LIKE 'UFAKEFIXDT%'");
   await db.query("DELETE FROM admin_log WHERE actor_slack_id LIKE 'UFAKEFIXDT%' OR user_slack_id LIKE 'UFAKEFIXDT%'");
   await db.query("DELETE FROM shell_adjustments WHERE slack_id LIKE 'UFAKEFIXDT%'");
@@ -203,4 +205,59 @@ test("approving an update after changes keeps the reviewed edits and clears the 
   assert.equal(after.description, "now with a settings screen");
   assert.equal(Number(after.approved_hours), 7);
   assert.equal(after.approved_snapshot, null);
+});
+
+const unban = (slackId) => db.query("UPDATE bans SET lifted_at = now() WHERE slack_id = $1 AND lifted_at IS NULL", [slackId]);
+
+test("a banned maker's T2 approval, order fulfil and positive grants are refused, everything else still works", async () => {
+  const owners = process.env.ADMIN_SLACK_IDS;
+  process.env.ADMIN_SLACK_IDS = ADMIN.slackId;
+  const banned = "UFAKEFIXDT2";
+  try {
+    const project = await appStore.createProject(banned, fields("tstfix-banned"));
+    await appStore.setProjectStatus(banned, project.id, "submitted", { shellRate: 5 });
+    await decide(REVIEWER, project.id, { stage: "t1", decision: "approved", checklist });
+    const pending = (await db.query("INSERT INTO orders (slack_id, prize, prize_name, quantity, hours, status) VALUES ($1, 'tstfix', 'Test prize', 1, 5, 'pending') RETURNING id", [banned])).rows[0].id;
+    await adminStore.flagUser(ADMIN, banned, "earlier note about this maker");
+
+    await db.query("INSERT INTO shell_adjustments (slack_id, amount, reason, kind, created_by) VALUES ($1, 10, 'seed', 'manual', 'UFAKEFIXDTA')", [banned]);
+    const ban = await adminStore.banUser(ADMIN, banned, "testing the ban guard");
+    assert.deepEqual(ban.openWork, { pendingOrders: 1, submittedProjects: 1 });
+
+    await assert.rejects(decide(REVIEWER, project.id, t2(3)), /this maker is banned, lift the ban first/);
+    assert.equal((await row(project.id)).status, "submitted");
+    assert.equal((await db.query("SELECT count(*)::int AS n FROM shell_adjustments WHERE slack_id = $1", [banned])).rows[0].n, 1);
+    assert.equal((await db.query("SELECT count(*)::int AS n FROM unified_pushes WHERE project_id = $1", [project.id])).rows[0].n, 0);
+
+    await assert.rejects(adminStore.decideOrder(ADMIN, pending, "fulfil"), /this maker is banned, lift the ban first/);
+    assert.equal((await db.query("SELECT status FROM orders WHERE id = $1", [pending])).rows[0].status, "pending");
+    await assert.rejects(adminStore.adjustShells(ADMIN, banned, { amount: 5, reason: "goodwill grant" }), /this maker is banned, lift the ban first/);
+    await assert.rejects(adminStore.adjustShells(ADMIN, banned, { amount: 5, reason: "goodwill grant", kind: "correction" }), /banned/);
+
+    const refused = await adminStore.decideOrder(ADMIN, pending, "reject", { note: "banned" });
+    assert.equal(refused.order.status, "rejected");
+    assert.equal(refused.makerFlags.length, 1);
+    await adminStore.decideOrder(ADMIN, pending, "reopen");
+    await adminStore.decideOrder(ADMIN, pending, "reject", { note: "still banned" });
+
+    const taken = await adminStore.adjustShells(ADMIN, banned, { amount: -4, reason: "taking back shells", kind: "correction" });
+    assert.equal(taken.balance.available, 6);
+
+    const rejected = await decide(REVIEWER, project.id, { stage: "t2", decision: "rejected", noteToMaker: "no" });
+    assert.equal(rejected.project.status, "rejected");
+    assert.equal(rejected.makerFlags[0].note, "earlier note about this maker");
+
+    await unban(banned);
+    const open = await appStore.createProject(banned, fields("tstfix-unbanned"));
+    await appStore.setProjectStatus(banned, open.id, "submitted", { shellRate: 5 });
+    await decide(REVIEWER, open.id, { stage: "t1", decision: "approved", checklist });
+    await decide(ADMIN, open.id, t2(3));
+    assert.equal((await row(open.id)).status, "approved");
+    const granted = await adminStore.adjustShells(ADMIN, banned, { amount: 2, reason: "goodwill grant" });
+    assert.equal(granted.adjustment.amount, 2);
+  } finally {
+    process.env.ADMIN_SLACK_IDS = owners;
+    await db.query("DELETE FROM bans WHERE slack_id = 'UFAKEFIXDT2'");
+    await db.query("DELETE FROM user_flags WHERE slack_id = 'UFAKEFIXDT2'");
+  }
 });

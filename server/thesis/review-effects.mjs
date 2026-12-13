@@ -1,4 +1,4 @@
-import { ACTIVE_REFERRAL_HOURS, balanceWith, insertAdjustment } from "../app-store.mjs";
+import { ACTIVE_REFERRAL_HOURS, StoreError, balanceWith, insertAdjustment } from "../app-store.mjs";
 import { grantPassiveReferralReward, notifyPassiveReward } from "../referral-rewards.mjs";
 import { getReferralRewards } from "../settings.mjs";
 import { isBanned } from "../session.mjs";
@@ -11,6 +11,17 @@ import { cancelUnifiedPush, enqueueUnifiedPush, kickUnifiedWorker } from "../uni
 import { forgetGalleryProject } from "../gallery.mjs";
 
 export const ACTIVE_REFERRAL_REASON = "referral reward: someone you referred got a project approved";
+
+export const BANNED_MAKER = "this maker is banned, lift the ban first";
+
+export async function makerBanned(client, slackId) {
+  const { rows } = await client.query("SELECT 1 FROM bans WHERE slack_id = $1 AND lifted_at IS NULL", [slackId]);
+  return rows.length > 0;
+}
+
+export async function assertMakerNotBanned(client, slackId) {
+  if (await makerBanned(client, slackId)) throw new StoreError(409, BANNED_MAKER);
+}
 
 export const hours = (value) => Math.round(Number(value) * 100) / 100;
 export const isSeeded = (slackId) => /^UFAKE/.test(slackId ?? "");
@@ -135,6 +146,8 @@ export async function applyReviewDecision(client, input) {
   const id = project.id;
   const slackId = project.user.slackId;
   const { hoursUncapped = false, hoursCappedAtShip = null, challengeUncapped = false } = audit;
+
+  if (stage === "t2" && decision === "approved") await assertMakerNotBanned(client, slackId);
 
   let shortfall = 0;
   if (decision === "reverted" && source === "thesis") {

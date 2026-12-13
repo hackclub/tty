@@ -1,5 +1,5 @@
 import { MAX_ADJUSTMENT, appStore, balanceWith, insertAdjustment, lockBalance, StoreError } from "./app-store.mjs";
-import { ACTIVE_REFERRAL_REASON, afterCommit, applyReviewDecision, challengeOutstanding, grantReferralReward, hours, keepsApprovedVersion, writeLog } from "./thesis/review-effects.mjs";
+import { ACTIVE_REFERRAL_REASON, afterCommit, applyReviewDecision, assertMakerNotBanned, challengeOutstanding, grantReferralReward, hours, keepsApprovedVersion, writeLog } from "./thesis/review-effects.mjs";
 import { REVIEW_IN_THESIS, makerQueueStage, makerThesisLabel, reviewProvider } from "./thesis/mode.mjs";
 import { setBannedLocally } from "./bans.mjs";
 import { isOwner } from "./owner.mjs";
@@ -670,6 +670,11 @@ class AdminStore {
     return rows[0] ? String(rows[0].id) : null;
   }
 
+  async makerFlags(db, slackId) {
+    const { rows } = await db.query("SELECT id, note, created_at FROM user_flags WHERE slack_id = $1 AND cleared_at IS NULL ORDER BY id", [slackId]);
+    return rows.map((r) => ({ id: String(r.id), note: r.note, createdAt: iso(r.created_at) }));
+  }
+
   async decide(actor, id, body, { appUrl }) {
     if (reviewProvider() === "thesis") throw new StoreError(409, REVIEW_IN_THESIS);
     const decision = String(body.decision ?? "");
@@ -702,6 +707,7 @@ class AdminStore {
         throw new StoreError(409, "tty has no copy of the approved version of this update, so rejecting it can't restore it. ask for changes or approve it instead");
       }
       stage = where === "approved" ? "t2" : where;
+      if (stage === "t2" && decision === "approved") await assertMakerNotBanned(client, slackId);
       if (project.claim?.active && project.claim.slackId !== actor.slackId) {
         throw new StoreError(409, `${project.claim.name ?? project.claim.slackId} is reviewing this. Take it over first.`);
       }
@@ -844,6 +850,7 @@ class AdminStore {
       approvedShells: result.approvedShells,
       balance: result.balance,
       dm,
+      makerFlags: await this.makerFlags(db, updated.rows[0].slack_id),
       next: decision === "reverted" ? null : await this.nextForReview(db, actor.slackId, id, stage),
     };
   }
@@ -928,6 +935,7 @@ class AdminStore {
       await lockBalance(client, slackId);
       const current = (await client.query("SELECT * FROM orders WHERE id = $1 FOR UPDATE", [id])).rows[0];
       if (!rule.from.includes(current.status)) throw new StoreError(409, `a ${current.status} order can't be changed that way`);
+      if (action === "fulfil") await assertMakerNotBanned(client, slackId);
       if (!SPENDING.has(current.status) && SPENDING.has(rule.to)) {
         const balance = await balanceWith(client, slackId);
         const cost = hours(current.hours);
@@ -967,7 +975,7 @@ class AdminStore {
       result.row.dm_status = dm.status;
       result.row.dm_detail = dm.detail;
     }
-    return { order: { ...toOrder({ ...result.row, user_name: result.userName }), fulfilmentNote: openFulfilment(result.row) }, balance: result.balance, dm };
+    return { order: { ...toOrder({ ...result.row, user_name: result.userName }), fulfilmentNote: openFulfilment(result.row) }, balance: result.balance, dm, makerFlags: await this.makerFlags(await this.db(), result.row.slack_id) };
   }
 
   async setFulfilmentNote(actor, id, note) {
@@ -1128,6 +1136,7 @@ class AdminStore {
       );
       if (!known.rows[0]) throw new StoreError(404, "user not found");
       await lockBalance(client, slackId);
+      if (n > 0) await assertMakerNotBanned(client, slackId);
       const before = await balanceWith(client, slackId);
       if (hours(before.available + n) < 0) {
         throw new StoreError(409, `this would leave the balance at ${formatShells(hours(before.available + n))}. it has ${formatShells(before.available)} unspent`);
@@ -1146,7 +1155,7 @@ class AdminStore {
     if (slackId === actor.slackId) throw new StoreError(409, "you can't ban yourself");
     if (ownerIds().has(slackId)) throw new StoreError(409, "this person is an owner from ADMIN_SLACK_IDS and can't be banned here");
     const why = text(reason, BAN_REASON_MAX, "the reason", { required: true, min: 3 });
-    const projects = await this.transaction(async (client) => {
+    const held = await this.transaction(async (client) => {
       const inserted = await client.query(
         "INSERT INTO bans (slack_id, reason, banned_by) VALUES ($1, $2, $3) ON CONFLICT (slack_id) WHERE lifted_at IS NULL DO NOTHING RETURNING id",
         [slackId, why, actor.slackId],
@@ -1163,11 +1172,13 @@ class AdminStore {
         });
       if (removed === "admin" && !isOwner(actor)) throw new StoreError(409, "only owners can ban an admin");
       await writeLog(client, actor, "user.ban", `user:${slackId}`, slackId, { reason: why, ...(removed && { roleRemoved: removed }) });
-      return (await client.query("SELECT id FROM projects WHERE slack_id = $1", [slackId])).rows;
+      const owned = (await client.query("SELECT id, status FROM projects WHERE slack_id = $1", [slackId])).rows;
+      const pending = await client.query("SELECT count(*)::int AS n FROM orders WHERE slack_id = $1 AND status = 'pending'", [slackId]);
+      return { projects: owned, pendingOrders: pending.rows[0].n };
     });
     setBannedLocally(slackId, true);
-    for (const { id } of projects) forgetGalleryProject(id);
-    return this.userDetail(slackId);
+    for (const { id } of held.projects) forgetGalleryProject(id);
+    return { ...(await this.userDetail(slackId)), openWork: { pendingOrders: held.pendingOrders, submittedProjects: held.projects.filter((p) => p.status === "submitted").length } };
   }
 
   async unbanUser(actor, slackId) {
