@@ -136,7 +136,8 @@ test("aggregation and 30 day retention", { skip: !process.env.DATABASE_URL }, as
     await insertEvent({ at: old, kind: "view", name: "view", path: "/test-old", device: "desktop", visitor: `${mark}1` });
     await insertEvent({ at: old, kind: "view", name: "view", path: "/test-old", device: "mobile", visitor: `${mark}2` });
     await insertEvent({ at: recent, kind: "view", name: "view", path: "/test-new", device: "mobile", visitor: `${mark}3` });
-    await aggregateTraffic();
+    const runs = await Promise.all([aggregateTraffic(), aggregateTraffic(), aggregateTraffic()]);
+    assert.ok(runs.some((run) => !run.skipped));
     const old1 = await db.query("SELECT views, visitors FROM traffic_daily WHERE day = $1::date AND metric = 'page' AND key = '/test-old'", [day]);
     assert.deepEqual(old1.rows[0], { views: 3, visitors: 2 });
     const purged = await purgeRawTraffic();

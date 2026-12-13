@@ -212,6 +212,12 @@ export async function aggregateTraffic({ from } = {}) {
   const client = await db.connect();
   try {
     await client.query("BEGIN");
+    // both pods aggregate on start; the one that loses the lock skips, the other's run covers it
+    const { rows: lock } = await client.query("SELECT pg_try_advisory_xact_lock(hashtext('traffic_daily_aggregate')) AS got");
+    if (!lock[0].got) {
+      await client.query("ROLLBACK");
+      return { from: start, skipped: true };
+    }
     await client.query("DELETE FROM traffic_daily WHERE day >= $1::date", [start]);
     await client.query(AGGREGATE, [start]);
     await client.query(FOLD_KEYS, [start, MAX_DAILY_KEYS]);
