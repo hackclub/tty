@@ -875,8 +875,8 @@ async function projectsPage() {
     if (line) info.append(h("p", { class: "review-line" }, line));
     if (project.status === "submitted" && project.queue) {
       const stageLabel = project.queue.thesis?.phase ?? project.queue.thesis?.stage;
+      info.append(h("p", { class: "queue-line" }, `Number ${project.queue.position} in the ${project.queue.stage === "t1" ? "first" : "second"} review queue, estimated wait ${formatWait(project.queue.waitMinutes)}.`));
       if (stageLabel) info.append(h("p", { class: "queue-line" }, `Review status: ${stageLabel}.`));
-      else info.append(h("p", { class: "queue-line" }, `Number ${project.queue.position} in the ${project.queue.stage === "t1" ? "first" : "second"} review queue, estimated wait ${formatWait(project.queue.waitMinutes)}.`));
     }
     if (project.challengeSlug) {
       const name = challengeTitle(project.challengeSlug);

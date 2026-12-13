@@ -35,8 +35,8 @@ const shells = (value: number) => `${value} ${value === 1 ? "shell" : "shells"}`
 function queueLine(project: Project) {
   if (project.status !== "submitted" || !project.queue) return "";
   const stageLabel = project.queue.thesis?.phase ?? project.queue.thesis?.stage;
-  if (stageLabel) return `review status: ${stageLabel}`;
-  return `queue #${project.queue.position} (${project.queue.stage}), ${formatWait(project.queue.waitMinutes)}`;
+  const position = `queue #${project.queue.position} (${project.queue.stage}), ${formatWait(project.queue.waitMinutes)}`;
+  return stageLabel ? `${position}, review status: ${stageLabel}` : position;
 }
 
 function challengeLine(project: Project, challenges: Challenge[]) {
