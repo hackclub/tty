@@ -22,7 +22,7 @@ h2 .count{display:inline-block;color:var(--mute);font-weight:500;margin-left:6px
 .btn.primary:disabled:hover{background:var(--text)}
 .notice{margin-bottom:36px;padding:13px 16px;border-radius:12px;background:#1d1d20;border:1px solid var(--line);color:var(--soft);font-size:14.5px;max-width:720px}
 .notice a{color:var(--text);text-underline-offset:3px}
-.notice.relogin{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 16px;margin-bottom:28px}
+.notice.relogin,.notice.retry{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 16px;margin-bottom:28px}
 .notice.relogin .btn{height:34px;padding:0 16px;font-size:13.5px;color:#141416}
 body:has(.toast) .app{padding-bottom:128px}
 .toasts{position:fixed;left:0;right:0;bottom:0;z-index:20;display:flex;justify-content:center;padding:0 16px max(16px,env(safe-area-inset-bottom));pointer-events:none}
@@ -50,6 +50,7 @@ body:has(.toast) .app{padding-bottom:128px}
 .empty a{color:var(--text);text-underline-offset:3px}
 input,textarea,select{width:100%;font:inherit;font-size:15px;color:var(--text);background:#141416;border:1px solid var(--line);border-radius:10px;padding:10px 13px;transition:border-color .15s}
 input:focus,textarea:focus,select:focus{outline:none;border-color:#5f5f69}
+input:focus-visible,textarea:focus-visible,select:focus-visible{outline:2px solid var(--text);outline-offset:2px}
 textarea{min-height:108px;resize:vertical;line-height:1.5}
 select{cursor:pointer}
 .editor{display:grid;gap:20px;padding:clamp(18px,3vw,28px);margin-bottom:36px;border-radius:16px;background:#1b1b1e;border:1px solid var(--line);max-width:860px}
@@ -190,7 +191,16 @@ body[data-page=admin] section{margin-bottom:44px}
 }
 @media (min-width:760px){.project{grid-template-columns:minmax(0,1fr) auto;align-items:start}}
 @media (min-width:900px){.me-grid{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:64px}}
-@media (max-width:599px){.balance{margin-left:0;text-align:left}.order .what{flex-basis:100%}}
+@media (max-width:599px){.balance{margin-left:0;text-align:left}.order .what{flex-basis:100%}
+  .btn{height:44px}
+  .notice.relogin .btn,.picker-status .btn,.order .end .btn{height:44px}
+  .choice span{height:44px}
+  .option{min-height:44px}
+  .chip button{position:relative}
+  .chip button::after{content:"";position:absolute;inset:-10px}
+  .toast-close{position:relative}
+  .toast-close::after{content:"";position:absolute;inset:-8px}
+  .picker-toggle::after{content:"";position:absolute;inset:-7px}}
 @media (max-width:520px){.share{flex-wrap:wrap;border-radius:18px}.share .btn{flex:1}}
 @media (prefers-reduced-motion:reduce){.btn,.links a,input,textarea,select,.toast[data-leaving],.picker-box,.picker-toggle svg,.choice span{transition:none}.toast{animation:none}}`;
 
@@ -232,6 +242,7 @@ const ME = `<header class="head me-head">
 <p class="lede" data-joined>Signed in with Hack Club</p>
 </div>
 </header>
+<p class="notice retry" role="status" data-loading>Loading your account...</p>
 <div class="me-grid">
 <section>
 <h2>Shells</h2>
@@ -264,6 +275,7 @@ const PROJECTS = `<header class="head">
 </header>
 <p class="notice" data-queue-busy hidden></p>
 <p class="notice promo" data-challenge-banner hidden></p>
+<p class="notice retry" role="status" data-loading>Loading your projects...</p>
 <form class="editor" data-editor hidden>
 <h2 data-editor-title>New project</h2>
 <div class="fields">

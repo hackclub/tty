@@ -14,7 +14,7 @@ export const ARROW_ICON = `<svg viewBox="0 0 16 16" fill="none" stroke="currentC
 export const CLOSE_ICON = `<svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7"/></svg>`;
 
 export const BASE_CSS = `@font-face{font-family:"Geist";font-style:normal;font-weight:100 900;font-display:swap;src:url("/fonts/geist-latin.woff2") format("woff2")}
-:root{--gutter:#000;--panel:#161617;--raise:#1d1d20;--line:#2c2c31;--text:#eeedf2;--mute:#6f6e76;--soft:#a3a2ab;
+:root{--gutter:#000;--panel:#161617;--raise:#1d1d20;--line:#2c2c31;--text:#eeedf2;--mute:#908f98;--soft:#a3a2ab;
 --ok:#90b99f;--warn:#e6b99d;--bad:#f5a191;
 --sans:"Geist",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;color-scheme:dark}
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
@@ -45,6 +45,10 @@ a{color:inherit}
 .me-chip .me-name{max-width:16ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media (max-width:599px),(hover:none){.tab:not([data-current]) .close{display:none}.tab:not([data-current]) a{padding-right:14px}}
 @media (max-width:599px){.me-chip{padding-right:4px}.me-chip .me-name{display:none}
+  .tab{height:44px}.me-chip{height:44px}
+  .close{position:relative;width:28px;height:28px;margin-right:0}
+  .close::after{content:"";position:absolute;inset:-8px}
+  .legal a{padding:12px 0}
   .tabs{padding-right:28px;-webkit-mask-image:linear-gradient(to right,#000 calc(100% - 32px),transparent);mask-image:linear-gradient(to right,#000 calc(100% - 32px),transparent)}}
 .legal{display:flex;flex-wrap:wrap;gap:6px 20px;justify-content:center;padding:20px 12px 8px;font-size:13px;color:var(--mute)}
 .legal a{color:var(--mute);text-underline-offset:3px}
@@ -59,7 +63,7 @@ export function tabBar(current) {
     const on = href === current;
     return `<div class="tab"${on ? " data-current" : ""}><a href="${href}"${on ? ' aria-current="page"' : ""}>${label}</a><button class="close" type="button" aria-label="Close ${label} tab">${CLOSE_ICON}</button></div>`;
   });
-  const chip = `<a class="me-chip" href="/me"${current === "/me" ? ' data-current aria-current="page"' : ""} hidden><span class="avatar" aria-hidden="true"></span><span class="me-name"></span></a>`;
+  const chip = `<a class="me-chip" href="/me" aria-label="Your account"${current === "/me" ? ' data-current aria-current="page"' : ""} hidden><span class="avatar" aria-hidden="true"></span><span class="me-name"></span></a>`;
   return `<div class="bar">\n<nav class="tabs" aria-label="site">\n${items.join("\n")}\n</nav>\n${chip}\n</div>`;
 }
 

@@ -28,6 +28,7 @@ h1 .later{color:var(--mute)}
 .note a{color:var(--text);text-underline-offset:3px}
 .art{display:block;justify-self:center;order:-1;width:min(78%,320px);height:auto;filter:drop-shadow(0 24px 40px rgba(0,0,0,.55))}
 @media (max-width:899px){.icon{display:none}}
+@media (max-width:599px){.logout{height:44px}}
 @media (min-width:900px){
   .stage{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
   .art{order:0;justify-self:end;width:min(100%,620px,68vh)}
@@ -53,7 +54,7 @@ ${headTags({ title: "tty", description, iconVersion })}
 ${tabBar("/")}
 <div class="stage">
 <div class="copy">
-<img class="icon" src="${assets.icon}" width="76" height="76" alt="">
+<img class="icon" src="${assets.icon}" width="76" height="76" alt="" decoding="async">
 <h1><span><span class="pre" aria-hidden="true"></span>tty.</span><span class="later">You ship a terminal app,</span><span class="later">we ship you prizes.</span><span class="sizer" aria-hidden="true"></span></h1>
 <p class="lede">${lede}</p>
 <p class="promo" data-challenge hidden></p>
@@ -67,7 +68,7 @@ ${tabBar("/")}
 <p class="note" hidden></p>
 </div>
 </div>
-<img class="art" src="${assets.sticker}" width="1100" height="1100" alt="A dinosaur and a penguin at a computer, with a speech bubble saying TTY!">
+<img class="art" src="${assets.sticker}" width="1100" height="1100" decoding="async" alt="A dinosaur and a penguin at a computer, with a speech bubble saying TTY!">
 </div>
 ${siteFooter()}
 </main>

@@ -240,6 +240,7 @@ function showIdentityNotice(account: Account) {
 
 async function mePage() {
   const logout = $<HTMLButtonElement>("[data-logout]");
+  const loading = $("[data-loading]");
   logout.addEventListener("click", () =>
     busy(logout, async () => {
       await api("/api/auth/logout", "POST");
@@ -249,37 +250,60 @@ async function mePage() {
   void loadRate().then((current) => {
     if (current) fill("[data-rate]", String(current.rate));
   });
-  const account = await api<Account>("/api/account");
-  showIdentityNotice(account);
-  const name = account.user.name.trim();
-  const { approved, spent, available } = account.balance;
-  const adjustments = account.adjustments ?? [];
-  fill("[data-name]", name);
-  for (const avatar of document.querySelectorAll("[data-avatar]")) showAvatar(avatar, name);
-  const via = account.user.dev ? "Signed in with DEV_USER, local only." : "Signed in with Hack Club.";
-  fill("[data-joined]", account.joinedAt ? `Joined tty on ${date(account.joinedAt)}. ${via}` : via);
-  fill("[data-approved]", formatShells(approved));
-  const adjusted = account.balance.adjustments ?? 0;
-  $("[data-adjustments-row]").hidden = adjustments.length === 0;
-  fill("[data-adjustments-total]", adjusted < 0 ? `−${formatShells(-adjusted)}` : formatShells(adjusted));
-  const adjustmentList = $("[data-adjustment-list]");
-  adjustmentList.replaceChildren(
-    ...adjustments.map((a) =>
-      h(
-        "li",
-        { class: "order adjustment" },
-        h("span", { class: "reason" }, a.reason),
-        h("span", { class: "when" }, date(a.createdAt)),
-        h("span", { class: "hours" }, `${a.amount > 0 ? "+" : "−"}${formatShells(Math.abs(a.amount))}`),
+
+  async function run() {
+    const account = await api<Account>("/api/account");
+    showIdentityNotice(account);
+    const name = account.user.name.trim();
+    const { approved, spent, available } = account.balance;
+    const adjustments = account.adjustments ?? [];
+    fill("[data-name]", name);
+    for (const avatar of document.querySelectorAll("[data-avatar]")) showAvatar(avatar, name);
+    const via = account.user.dev ? "Signed in with DEV_USER, local only." : "Signed in with Hack Club.";
+    fill("[data-joined]", account.joinedAt ? `Joined tty on ${date(account.joinedAt)}. ${via}` : via);
+    fill("[data-approved]", formatShells(approved));
+    const adjusted = account.balance.adjustments ?? 0;
+    $("[data-adjustments-row]").hidden = adjustments.length === 0;
+    fill("[data-adjustments-total]", adjusted < 0 ? `−${formatShells(-adjusted)}` : formatShells(adjusted));
+    const adjustmentList = $("[data-adjustment-list]");
+    adjustmentList.replaceChildren(
+      ...adjustments.map((a) =>
+        h(
+          "li",
+          { class: "order adjustment" },
+          h("span", { class: "reason" }, a.reason),
+          h("span", { class: "when" }, date(a.createdAt)),
+          h("span", { class: "hours" }, `${a.amount > 0 ? "+" : "−"}${formatShells(Math.abs(a.amount))}`),
+        ),
       ),
-    ),
+    );
+    adjustmentList.hidden = adjustments.length === 0;
+    fill("[data-spent]", spent > 0 ? `−${formatShells(spent)}` : formatShells(spent));
+    fill("[data-available]", formatShells(available));
+    fill("[data-projects]", account.projects ? `${account.projects} tracked, ${account.approvedProjects} approved` : "None yet");
+    fill("[data-orders]", account.orders ? plural(account.orders, "order") : "None yet");
+    fill("[data-referrals]", account.referrals ? `${account.activeReferrals ?? 0} active, ${account.passiveReferrals ?? account.referrals - (account.activeReferrals ?? 0)} passive` : "None yet");
+  }
+
+  function showLoadError(err: unknown) {
+    if (err instanceof ApiError && err.status === 401) return;
+    loading.setAttribute("role", "alert");
+    const retry = h("button", { class: "btn primary", type: "button" }, "Try again");
+    retry.addEventListener("click", () => {
+      loading.setAttribute("role", "status");
+      loading.replaceChildren("Loading your account...");
+      void run().then(
+        () => (loading.hidden = true),
+        showLoadError,
+      );
+    });
+    loading.replaceChildren(h("span", {}, `${errorText(err)} `), retry);
+  }
+
+  await run().then(
+    () => (loading.hidden = true),
+    showLoadError,
   );
-  adjustmentList.hidden = adjustments.length === 0;
-  fill("[data-spent]", spent > 0 ? `−${formatShells(spent)}` : formatShells(spent));
-  fill("[data-available]", formatShells(available));
-  fill("[data-projects]", account.projects ? `${account.projects} tracked, ${account.approvedProjects} approved` : "None yet");
-  fill("[data-orders]", account.orders ? plural(account.orders, "order") : "None yet");
-  fill("[data-referrals]", account.referrals ? `${account.activeReferrals ?? 0} active, ${account.passiveReferrals ?? account.referrals - (account.activeReferrals ?? 0)} passive` : "None yet");
 }
 
 const MAX_HACKATIME_PROJECTS = 10;
@@ -1020,13 +1044,40 @@ async function projectsPage() {
     );
   });
 
-  await reload();
+  const loading = $("[data-loading]");
+  let loaded = false;
+
+  function showLoadError(err: unknown) {
+    if (err instanceof ApiError && err.status === 401) return;
+    loading.setAttribute("role", "alert");
+    const retry = h("button", { class: "btn primary", type: "button" }, "Try again");
+    retry.addEventListener("click", () => {
+      loading.setAttribute("role", "status");
+      loading.replaceChildren("Loading your projects...");
+      void reload().then(
+        () => {
+          loading.hidden = true;
+          loaded = true;
+        },
+        showLoadError,
+      );
+    });
+    loading.replaceChildren(h("span", {}, `${errorText(err)} `), retry);
+  }
+
+  await reload().then(
+    () => {
+      loading.hidden = true;
+      loaded = true;
+    },
+    showLoadError,
+  );
 
   const params = new URLSearchParams(location.search);
   const result = params.get("hackatime");
   const target = params.get("edit");
   if (result || target) history.replaceState(null, "", location.pathname);
-  if (target) {
+  if (loaded && target) {
     const draft = takeDraft();
     const project = target === "new" ? null : projects.find((p) => p.id === target);
     if (project === null || (project && EDITABLE.includes(project.status))) open(project, draft?.id === target ? draft : null);
