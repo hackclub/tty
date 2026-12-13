@@ -243,6 +243,8 @@ async function applyOnce(body, deliveryId, { appUrl = "" } = {}) {
           const reason = "Thesis approved this project while its maker is banned, so nothing was credited or shipped";
           await writeLog(client, actor, "review.t2.held_banned", `project:${project.id}`, project.user.slackId, { project: project.name, via: "thesis", deliveryId, ...thesis });
           await client.query("INSERT INTO user_flags (slack_id, note, created_by) VALUES ($1, $2, $3)", [project.user.slackId, `${reason} ("${project.name}")`, actor.slackId]);
+          // storing the sequence turns a resend of this approval into a no-op, so lifting the ban never applies it
+          await client.query("UPDATE projects SET thesis_sequence = coalesce($2::int, thesis_sequence), thesis_ship_id = coalesce($3, thesis_ship_id) WHERE id = $1", [project.id, delivery.sequence, delivery.shipId]);
           await settle(client, delivery, "refused", "the maker is banned, approval held");
           return { held: true };
         }

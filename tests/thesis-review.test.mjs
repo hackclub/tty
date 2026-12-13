@@ -884,7 +884,14 @@ test("an approval for a banned maker is held and flagged, never credited, queued
     assert.equal(flags.rows.length, 1);
     assert.equal((await db.query("SELECT status FROM thesis_deliveries WHERE delivery_id = $1", [out.id])).rows[0].status, "refused");
 
-    const rejected = await deliver(body("v2-review-rejected-permanent", project));
+    await db.query("DELETE FROM bans WHERE slack_id = $1", [banned]);
+    const resent = await deliver(body("v2-review-approved", project), { id: "thtest-held-resend" });
+    assert.deepEqual(resent.body, { ok: true, ignored: true });
+    assert.equal((await row(project.id)).status, "submitted");
+    assert.equal((await db.query("SELECT count(*)::int AS n FROM user_flags WHERE slack_id = $1", [banned])).rows[0].n, 1);
+    await db.query("INSERT INTO bans (slack_id, reason, banned_by) VALUES ($1, 'testing', $2)", [banned, OWNER.slackId]);
+
+    const rejected = await deliver(body("v2-review-rejected-permanent", project, { sequence: 99 }));
     assert.equal(rejected.status, 200);
     assert.equal((await row(project.id)).status, "rejected");
   } finally {
