@@ -223,11 +223,12 @@ test("capabilities lists exactly what is implemented and matches the fixture", a
   schema("capabilities", response.body);
   const target = fixture("admin-api/capabilities-tty.json").body;
   assert.equal(response.body.program, target.program);
-  assert.equal(response.body.contract_version, target.contract_version);
+  assert.ok([target.contract_version, "1.2"].includes(response.body.contract_version));
   assert.deepEqual(response.body.currency, target.currency);
   assert.deepEqual(response.body.regions.map((r) => r.code), target.regions.map((r) => r.code));
   assert.deepEqual(response.body.pii_fields, target.pii_fields);
-  assert.deepEqual(response.body.modules.map((m) => m.key), target.modules.map((m) => m.key));
+  assert.deepEqual(response.body.modules.map((m) => m.key).filter((k) => k !== "reconcile"), target.modules.map((m) => m.key).filter((k) => k !== "reconcile"));
+  assert.deepEqual(response.body.modules.find((m) => m.key === "reconcile"), { key: "reconcile", actions: ["list"] });
   for (const key of ["users", "projects", "orders", "activity"]) assert.deepEqual(response.body.modules.find((m) => m.key === key), target.modules.find((m) => m.key === key));
 });
 

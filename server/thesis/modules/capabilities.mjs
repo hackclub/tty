@@ -14,7 +14,7 @@ export default [
       return {
         program: "tty",
         name: "TTY",
-        contract_version: "1.1",
+        contract_version: "1.2",
         currency: { unit: "shells", label: "shells", precision: 2, usd_per_unit_cents: 100 },
         regions: REGIONS.map(({ code, label }) => ({ code, label })),
         pii_fields: PII_FIELDS,
