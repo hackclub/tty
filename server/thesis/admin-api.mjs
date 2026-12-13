@@ -149,6 +149,7 @@ function actorFor(signed) {
 function gate(route, signed) {
   if (signed.role === "reviewer" && !route.anyRole) throw forbidden("Reviewers cannot use admin modules.");
   if (signed.role === "system" && route.method !== "GET") throw forbidden("The system role can only read.");
+  if (signed.role === "system" && route.noSystem) throw forbidden("The system role cannot read this.");
   if (route.superadmin && signed.role !== "superadmin") throw forbidden("Only a superadmin can do that.");
   if (route.needsPii && !signed.pii) throw forbidden("This needs a superadmin request that allows personal data.");
 }

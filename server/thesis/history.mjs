@@ -1,3 +1,4 @@
+import { NAME_RULE } from "../rsvp-store.mjs";
 import { buildShipPayload, ingestConfig, signedHeaders } from "./ingest.mjs";
 
 export const MAX_IMPORT_LINES = 1000;
@@ -226,8 +227,8 @@ export function buildProjectRecords(project, reviews, names = new Map()) {
     .filter(Boolean);
 }
 
-export async function* exportHistory(db, { includeFake = false, batch = 200 } = {}) {
-  let after = 0;
+export async function* exportHistory(db, { includeFake = false, batch = 200, startAfter = 0 } = {}) {
+  let after = startAfter;
   for (;;) {
     const { rows: projects } = await db.query(
       `SELECT * FROM projects p WHERE p.id > $1 AND status <> 'building'
@@ -243,7 +244,10 @@ export async function* exportHistory(db, { includeFake = false, batch = 200 } = 
       [ids],
     );
     const slackIds = [...new Set(reviews.map((row) => row.reviewer_slack_id))];
-    const { rows: people } = await db.query("SELECT slack_id, name FROM rsvps WHERE slack_id = ANY($1::text[])", [slackIds]);
+    const { rows: people } = await db.query(
+      "SELECT slack_id, CASE WHEN name_source = 'slack' AND name_rule = $2 THEN name END AS name FROM rsvps WHERE slack_id = ANY($1::text[])",
+      [slackIds, NAME_RULE],
+    );
     const names = new Map(people.map((row) => [row.slack_id, row.name]));
     const byProject = new Map();
     for (const row of reviews) {
