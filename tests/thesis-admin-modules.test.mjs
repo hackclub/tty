@@ -1,3 +1,5 @@
+import "./_db-guard.mjs";
+import { ensureSchema } from "./_schema.mjs";
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
@@ -11,6 +13,7 @@ process.env.UNIFIED_SYNC = "off";
 delete process.env.NODE_ENV;
 const SECRET = "tas_test_mods_8m2kQ9vXr4LwYc1Nf7Hb0sJd";
 const KEY = "kthmA";
+process.env.ADMIN_SLACK_IDS = [process.env.ADMIN_SLACK_IDS, "UFAKETHMO1"].filter(Boolean).join(",");
 process.env.THESIS_ADMIN_SECRETS = `${KEY}:${SECRET}`;
 
 const { appStore } = await import("../server/app-store.mjs");
@@ -60,6 +63,8 @@ async function cleanup() {
   await db.query("DELETE FROM thesis_nonces WHERE key_id = $1", [KEY]);
   await db.query("DELETE FROM thesis_idempotency WHERE key_id = $1", [KEY]);
 }
+
+await ensureSchema();
 
 before(async () => {
   db = await adminStore.db();

@@ -1,4 +1,5 @@
-import { after, before, test } from "node:test";
+import "./_db-guard.mjs";
+import { after, before, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 
@@ -40,10 +41,17 @@ before(async () => {
   process.env.ADMIN_SLACK_IDS = [process.env.ADMIN_SLACK_IDS, ADMIN.slackId].filter(Boolean).join(",");
 });
 
-after(async () => {
+beforeEach(async () => {
   await setRates({ baseRate: originalRates.baseRate });
-  await cleanup();
-  await db.end?.().catch(() => {});
+});
+
+after(async () => {
+  try {
+    await setRates({ baseRate: originalRates.baseRate });
+  } finally {
+    await cleanup();
+    await db.end?.().catch(() => {});
+  }
 });
 
 const fields = (name, extra = {}) => ({

@@ -1,3 +1,5 @@
+import "./_db-guard.mjs";
+import { ensureSchema } from "./_schema.mjs";
 import { after, before, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
@@ -24,6 +26,8 @@ let stored;
 let rsvps;
 let hackatimeAnswer;
 let upstreamCalls;
+
+await ensureSchema();
 
 before(async () => {
   for (const name of ["get", "remove", "save", "slackIdForHackatimeId"]) originals[name] = hackatimeStore[name];

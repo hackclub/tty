@@ -1,3 +1,4 @@
+import "./_db-guard.mjs";
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";

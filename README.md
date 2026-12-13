@@ -14,7 +14,7 @@
   <br>
 
   [![License](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
-  [![Slack](https://img.shields.io/badge/slack-join%20us-4A154B?logo=slack&logoColor=white&style=flat-square)](SLACK_INVITE_URL)
+  [![Slack](https://img.shields.io/badge/slack-join%20us-4A154B?logo=slack&logoColor=white&style=flat-square)](https://slack.hackclub.com/)
   [![Website](https://img.shields.io/badge/website-tty.hackclub.com-111111?style=flat-square)](https://tty.hackclub.com/)
 
   <br><br>
@@ -46,6 +46,7 @@ Contributions to this repository are welcome!
 If you want to help improve TTY, take a look at:
 
 - [CONTRIBUTING.md](CONTRIBUTING.md)
+- [HACKING.md](HACKING.md)
 
 Please open an issue before making large changes so we can discuss the approach.
 

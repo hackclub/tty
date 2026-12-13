@@ -1,23 +1,10 @@
+import { assertLocalDatabase } from "./db-guard.mjs";
 import { NAME_RULE, rsvpStore } from "../server/rsvp-store.mjs";
 
 const PREFIX = "UFAKE";
 const LIKE = `${PREFIX}%`;
-const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
 
-function refuse(message) {
-  console.error(`seed: ${message}`);
-  process.exit(1);
-}
-
-if (process.env.NODE_ENV === "production") refuse("refusing to run with NODE_ENV=production");
-if (!process.env.DATABASE_URL) refuse("DATABASE_URL is not set");
-let host = "";
-try {
-  host = new URL(process.env.DATABASE_URL).hostname;
-} catch {
-  refuse("DATABASE_URL is not a valid URL");
-}
-if (!LOCAL_HOSTS.has(host)) refuse("refusing to run: DATABASE_URL does not point at localhost or 127.0.0.1");
+assertLocalDatabase("seed");
 
 const pool = await rsvpStore.db();
 const { adminStore } = await import("../server/admin-store.mjs");

@@ -1,3 +1,5 @@
+import "./_db-guard.mjs";
+import { ensureSchema } from "./_schema.mjs";
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
@@ -62,6 +64,8 @@ async function cleanup() {
   await db.query("DELETE FROM identities WHERE slack_id ~ '^(UFAKETHS|UTHSUNI)'");
   await db.query("DELETE FROM rsvps WHERE slack_id ~ '^(UFAKETHS|UTHSUNI)'");
 }
+
+await ensureSchema();
 
 before(async () => {
   db = await adminStore.db();

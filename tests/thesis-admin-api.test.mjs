@@ -1,3 +1,5 @@
+import "./_db-guard.mjs";
+import { ensureSchema } from "./_schema.mjs";
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
@@ -47,6 +49,8 @@ async function cleanup() {
   await db.query("DELETE FROM thesis_nonces WHERE key_id LIKE 'ktha%' OR key_id LIKE 'kthsA%'");
   await db.query("DELETE FROM thesis_idempotency WHERE key_id LIKE 'kths%'");
 }
+
+await ensureSchema();
 
 before(async () => {
   db = await adminStore.db();

@@ -1,3 +1,5 @@
+import "./_db-guard.mjs";
+import { ensureSchema } from "./_schema.mjs";
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
@@ -16,6 +18,8 @@ const { adminPage, adminRoutes, isAdminPage } = await import("../server/admin-ap
 const { signSession } = await import("../src/lib/session-token.mjs");
 const { refreshRevokedSessions } = await import("../server/revoked-sessions.mjs");
 const { adminStore } = await import("../server/admin-store.mjs");
+
+await ensureSchema();
 
 let db;
 let server;

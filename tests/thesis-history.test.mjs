@@ -1,3 +1,5 @@
+import "./_db-guard.mjs";
+import { ensureSchema } from "./_schema.mjs";
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -82,6 +84,8 @@ async function review(projectId, stage, decision, extra = {}) {
     ],
   );
 }
+
+await ensureSchema();
 
 before(async () => {
   db = await adminStore.db();

@@ -1,3 +1,5 @@
+import "./_db-guard.mjs";
+import { ensureSchema } from "./_schema.mjs";
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
@@ -13,6 +15,8 @@ const { appStore } = await import("../server/app-store.mjs");
 let server;
 let base;
 let db;
+
+await ensureSchema();
 
 before(async () => {
   db = await appStore.db();

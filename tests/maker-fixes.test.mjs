@@ -1,3 +1,4 @@
+import "./_db-guard.mjs";
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
@@ -17,6 +18,9 @@ const { normaliseRepoUrl, evidenceFlags } = await import("../server/review-evide
 const { normalizeRepoUrl, buildUnifiedFields, UNIFIED_FIELDS } = await import("../server/unified.mjs");
 const { sealFulfilment } = await import("../server/sealed.mjs");
 
+const { createPrize } = await import("../server/admin-prizes.mjs");
+
+const PRIZE_ADMIN = { slackId: "UFAKEFIXCP", name: "Fix Admin", role: "admin" };
 const MAKER = "UFAKEFIXCA";
 const OTHER = "UFAKEFIXCB";
 const routes = { ...appRoutes, ...galleryRoutes };
@@ -110,13 +114,18 @@ test("a pending order with a fulfilment note can't be cancelled and its note sta
 });
 
 test("order quantity must be a JSON integer", async () => {
-  const { rows } = await db.query("SELECT slug FROM prizes WHERE active ORDER BY sort_order LIMIT 1");
-  if (!rows[0]) return;
-  for (const quantity of ["1", true, [1], 1.5, null]) {
-    const res = await call("/api/orders", "POST", { prize: rows[0].slug, quantity });
-    assert.equal(res.status, 400, JSON.stringify(quantity));
+  const slug = "ufakefixc-qty";
+  await createPrize(PRIZE_ADMIN, { slug, name: slug, category: "digital", valueCents: 500, imageUrl: "/prizes/kagi.jpg" });
+  try {
+    for (const quantity of ["1", true, [1], 1.5, null]) {
+      const res = await call("/api/orders", "POST", { prize: slug, quantity });
+      assert.equal(res.status, 400, JSON.stringify(quantity));
+    }
+    assert.equal((await db.query("SELECT count(*)::int AS n FROM orders WHERE slack_id = $1 AND prize = $2", [MAKER, slug])).rows[0].n, 0);
+  } finally {
+    await db.query("DELETE FROM prizes WHERE slug = $1", [slug]);
+    await db.query("DELETE FROM admin_log WHERE actor_slack_id = $1", [PRIZE_ADMIN.slackId]).catch(() => {});
   }
-  assert.equal((await db.query("SELECT count(*)::int AS n FROM orders WHERE slack_id = $1 AND prize = $2", [MAKER, rows[0].slug])).rows[0].n, 0);
 });
 
 test("an oversized JSON body gets a 413 answer", async () => {
