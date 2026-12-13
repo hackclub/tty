@@ -16,7 +16,7 @@ import { thesisMode } from "./thesis/mode.mjs";
 import { kickThesisShipWorker } from "./thesis/ship-queue.mjs";
 import { activeChallenges, runningChallenge } from "./challenges.mjs";
 import { forgetGalleryProject } from "./gallery.mjs";
-import { inspectRepo, repoRecord, shipMessage, shipProblems } from "./repo-host.mjs";
+import { BUSY_MESSAGE, cachedInspectRepo, repoRecord, shipMessage, shipProblems } from "./repo-host.mjs";
 
 function identityReason(status) {
   if (status.complete && !identityStale(status.checkedAt) && status.verificationStatus === "verified") return null;
@@ -43,6 +43,12 @@ export const MIN_UPDATE_HOURS = 2;
 const UNSENT_PUSH = new Set(["pending", "sending", "failed"]);
 const writeLimit = createRateLimiter({ limit: 60, windowMs: 60_000 });
 const hackatimeLimit = createRateLimiter({ limit: 20, windowMs: 60_000 });
+export const SHIP_ATTEMPTS_PER_MINUTE = 5;
+let shipAttemptLimit = createRateLimiter({ limit: SHIP_ATTEMPTS_PER_MINUTE, windowMs: 60_000 });
+
+export const resetShipAttempts = () => {
+  shipAttemptLimit = createRateLimiter({ limit: SHIP_ATTEMPTS_PER_MINUTE, windowMs: 60_000 });
+};
 
 class BadRequest extends StoreError {
   constructor(message) {
@@ -266,9 +272,11 @@ function publicGet(handler) {
   };
 }
 
-async function shipChecks(project, { enforce }) {
-  const result = await inspectRepo(project.codeUrl);
+async function shipChecks(project, { enforce, slackId }) {
+  if (slackId && !shipAttemptLimit(slackId)) throw new StoreError(429, "too many ship attempts, try again in a minute");
+  const result = await cachedInspectRepo(project.codeUrl);
   const problems = shipProblems(result);
+  if (enforce && problems.busy) throw new StoreError(429, BUSY_MESSAGE);
   if (enforce && problems.refuse.length) throw new StoreError(409, shipMessage(problems.refuse));
   return {
     pin: result.state === "ok" && result.sha ? { sha: result.sha, branch: result.branch, url: result.url } : null,
@@ -384,7 +392,7 @@ export const appRoutes = {
         id,
         note,
         {
-          ...(await shipChecks(project, { enforce: false })),
+          ...(await shipChecks(project, { enforce: false, slackId: user.slackId })),
           claimedHours: await claimedHoursFor(user, project, { since: project.trackedBaselineHours, fresh: true }),
           shellRate: await currentRate(),
         },
@@ -409,7 +417,7 @@ export const appRoutes = {
       if (!project.demoUrl) throw new StoreError(409, DEMO_REQUIRED);
       const identityMissing = user.dev ? null : await identityProblem(user.slackId, { requireVerified: true });
       if (identityMissing) throw new StoreError(409, identityMissing);
-      const checks = await shipChecks(project, { enforce: true });
+      const checks = await shipChecks(project, { enforce: true, slackId: user.slackId });
       const challenge = project.challengeSlug ? await runningChallenge(await appStore.db(), project.challengeSlug) : null;
       const shipped = await appStore.setProjectStatus(
         user.slackId,

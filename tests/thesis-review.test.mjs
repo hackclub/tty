@@ -199,6 +199,46 @@ test("a delivery id that was applied again answers duplicate and applies nothing
   assert.equal(Number((await row(project.id)).approved_shells), 42);
 });
 
+test("a delivery that was already settled is answered before any Hackatime call", async () => {
+  const { hackatimeStore } = await import("../server/hackatime-store.mjs");
+  await db.query("INSERT INTO challenges (slug, title, multiplier, starts_at, ends_at) VALUES ('ufake-th-dedupe', 'Dedupe', 1.5, now() - interval '3 days', now() + interval '3 days') ON CONFLICT DO NOTHING");
+  const project = await makeProject({ slackId: "UTHSUNI0003", challengeSlug: "ufake-th-dedupe", challengeMultiplier: 1.5 });
+  const payload = body("v2-review-approved", project);
+  const real = Object.fromEntries(["get", "connected"].map((name) => [name, hackatimeStore[name]]));
+  const env = { HACKATIME_CLIENT_ID: process.env.HACKATIME_CLIENT_ID, HACKATIME_CLIENT_SECRET: process.env.HACKATIME_CLIENT_SECRET };
+  process.env.HACKATIME_CLIENT_ID = "ufake-client";
+  process.env.HACKATIME_CLIENT_SECRET = "ufake-secret";
+  let lookups = 0;
+  for (const name of Object.keys(real)) {
+    hackatimeStore[name] = async (...args) => {
+      lookups += 1;
+      return real[name].apply(hackatimeStore, args);
+    };
+  }
+  try {
+    for (const status of ["applied", "ignored", "applying"]) {
+      const id = `thtest-settled-${status}`;
+      await db.query("INSERT INTO thesis_deliveries (delivery_id, event, project_id, status) VALUES ($1, 'review.approved', $2, $3)", [id, project.id, status]);
+      const answer = await deliver(payload, { id });
+      assert.deepEqual([answer.status, answer.body], [200, { ok: true, duplicate: true }]);
+    }
+    await db.query("INSERT INTO thesis_deliveries (delivery_id, event, project_id, status) VALUES ('thtest-settled-refused', 'review.approved', $1, 'refused')", [project.id]);
+    assert.equal((await deliver(payload, { id: "thtest-settled-refused" })).status, 409);
+    assert.equal(lookups, 0);
+    assert.equal((await row(project.id)).status, "submitted");
+
+    await db.query("INSERT INTO thesis_deliveries (delivery_id, event, project_id, status) VALUES ('thtest-settled-failed', 'review.approved', $1, 'failed')", [project.id]);
+    assert.equal((await deliver(payload, { id: "thtest-settled-failed" })).status, 503);
+    assert.ok(lookups > 0);
+  } finally {
+    Object.assign(hackatimeStore, real);
+    for (const [name, value] of Object.entries(env)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+});
+
 test("a sequence that is not above the stored one is ignored", async () => {
   const project = await makeProject();
   const high = body("v2-review-claimed", project, { sequence: 9 });

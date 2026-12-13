@@ -8,7 +8,10 @@ process.env.SESSION_SECRET = "x".repeat(40);
 const SECRET = "t".repeat(40);
 const MAKER = "UFAKETHS001";
 
-const { thesisRoute, resetThesisReplays } = await import("../server/thesis-hours.mjs");
+const { thesisRoute, replayStore } = await import("../server/thesis-hours.mjs");
+const replays = new Set();
+replayStore.claim = async (signature) => !replays.has(signature) && Boolean(replays.add(signature));
+const resetThesisReplays = () => replays.clear();
 const { hackatimeStore } = await import("../server/hackatime-store.mjs");
 const { rsvpStore } = await import("../server/rsvp-store.mjs");
 

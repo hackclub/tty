@@ -103,6 +103,12 @@ async function readCapped(res, max) {
   return { text: Buffer.concat(chunks).toString("utf8"), bytes, truncated };
 }
 
+function isRateLimited(res) {
+  if (res.status === 429) return true;
+  if (res.status !== 403) return false;
+  return res.headers.get("x-ratelimit-remaining") === "0" || res.headers.has("retry-after");
+}
+
 async function call(url, { accept = "application/json", raw = false } = {}) {
   const headers = githubAuth(url, { "user-agent": USER_AGENT, accept });
   try {
@@ -113,6 +119,7 @@ async function call(url, { accept = "application/json", raw = false } = {}) {
     }
     if (!res.ok) {
       await res.body?.cancel().catch(() => {});
+      if (isRateLimited(res)) return { state: "rate_limited", status: res.status };
       return { state: "unavailable", status: res.status };
     }
     const read = await readCapped(res, raw ? MAX_README_READ : MAX_JSON_BYTES);
@@ -165,6 +172,28 @@ async function readmeBytes(adapter, ref, branch, entry) {
   return file.state === "ok" ? file.bytes : null;
 }
 
+const INSPECT_TTL_MS = 60_000;
+const INSPECT_MAX_ENTRIES = 500;
+const inspected = new Map();
+
+export const clearInspectCache = () => inspected.clear();
+
+export async function cachedInspectRepo(codeUrl) {
+  const key = repoKey(codeUrl);
+  const now = Date.now();
+  const hit = key ? inspected.get(key) : null;
+  if (hit && hit.expires > now) return hit.result;
+  const result = await inspectRepo(codeUrl);
+  if (key && (result.state === "ok" || result.state === "missing")) {
+    if (inspected.size >= INSPECT_MAX_ENTRIES) {
+      for (const [k, v] of inspected) if (v.expires <= now) inspected.delete(k);
+      if (inspected.size >= INSPECT_MAX_ENTRIES) inspected.delete(inspected.keys().next().value);
+    }
+    inspected.set(key, { result, expires: now + INSPECT_TTL_MS });
+  }
+  return result;
+}
+
 export async function inspectRepo(codeUrl) {
   const ref = parseRepoUrl(codeUrl);
   if (!ref) return { state: "unsupported", ref: null };
@@ -181,6 +210,7 @@ export async function inspectRepo(codeUrl) {
     call(adapter.root(ref, branch)),
     adapter.licenses && !meta.license ? call(adapter.licenses(ref)) : null,
   ]);
+  if ([head, root, licenses].some((part) => part?.state === "rate_limited")) return { state: "rate_limited", ref };
   const sha = head.state === "ok" ? adapter.sha(head.body) : null;
   if (typeof sha === "string" && /^[0-9a-f]{7,64}$/i.test(sha)) {
     result.sha = sha.toLowerCase();
@@ -203,7 +233,10 @@ export async function inspectRepo(codeUrl) {
   return result;
 }
 
+export const BUSY_MESSAGE = "GitHub is busy, try again in a few minutes";
+
 export function shipProblems(result) {
+  if (result.state === "rate_limited") return { refuse: [], unavailable: true, busy: true };
   if (result.state === "unsupported") return { refuse: ["a public code repo on GitHub, GitLab or Codeberg"], unavailable: false };
   if (result.state === "missing") return { refuse: [`a public code repo (${hostName(result.ref.host)} says ${result.ref.web} doesn't exist or isn't public)`], unavailable: false };
   if (result.state === "unavailable") return { refuse: [], unavailable: true };

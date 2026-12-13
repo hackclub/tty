@@ -9,15 +9,26 @@ process.env.SLACK_SYNC = "off";
 process.env.DEV_USER = "UFAKETST001:Test Maker";
 delete process.env.NODE_ENV;
 
-const { appRoutes } = await import("../server/app-api.mjs");
+const { appRoutes, resetShipAttempts } = await import("../server/app-api.mjs");
 const { appStore } = await import("../server/app-store.mjs");
 const { adminStore } = await import("../server/admin-store.mjs");
 const { createChallenge, updateChallenge, activeChallenges } = await import("../server/challenges.mjs");
-const { repoHost, inspectRepo, shipProblems, shipMessage, parseRepoUrl } = await import("../server/repo-host.mjs");
+const { repoHost, clearInspectCache, inspectRepo, shipProblems, shipMessage, parseRepoUrl } = await import("../server/repo-host.mjs");
 const { loadFinalReview, additionalJustification } = await import("../server/unified.mjs");
 const { rsvpStore } = await import("../server/rsvp-store.mjs");
 const { FAST_PASS_HOURS, waitMinutes, perReviewMinutes, DEFAULT_REVIEW_MINUTES } = await import("../server/queue-config.mjs");
 const { formatWait } = await import("../src/lib/queue-wait.mjs");
+
+let hostImpl = repoHost.fetch;
+Object.defineProperty(repoHost, "fetch", {
+  configurable: true,
+  get: () => hostImpl,
+  set(fn) {
+    hostImpl = fn;
+    clearInspectCache();
+    resetShipAttempts();
+  },
+});
 
 const MAKER = "UFAKETST001";
 const MAKER2 = "UFAKETST002";
@@ -271,4 +282,77 @@ test("the challenge multiplier is credited only before the deadline, and Unified
   const reverted = await adminStore.decide(REVIEWER, early.id, { decision: "reverted", internalNote: "test revert", stage: "approved" }, { appUrl: origin });
   assert.equal(reverted.balance.adjustments, 0);
   assert.equal(reverted.balance.approved, 5 * rate);
+});
+
+const limited = (headers, status = 403) => async () => new Response("{}", { status, headers });
+
+test("a GitHub rate limit is its own state, never a pass for the licence and README check", async () => {
+  for (const answer of [limited({ "x-ratelimit-remaining": "0" }), limited({ "retry-after": "60" }), limited({}, 429)]) {
+    repoHost.fetch = answer;
+    const result = await inspectRepo(REPO);
+    assert.equal(result.state, "rate_limited");
+    assert.deepEqual(shipProblems(result), { refuse: [], unavailable: true, busy: true });
+  }
+  repoHost.fetch = limited({});
+  assert.equal((await inspectRepo(REPO)).state, "unavailable");
+  repoHost.fetch = async () => new Response("{}", { status: 502 });
+  assert.equal((await inspectRepo(REPO)).state, "unavailable");
+});
+
+test("a rate limit that hits after the repo lookup is still rate_limited", async () => {
+  const ok = githubStub();
+  repoHost.fetch = async (url) => (/\/contents\?ref=main$/.test(url) ? new Response("{}", { status: 403, headers: { "x-ratelimit-remaining": "0" } }) : ok(url));
+  assert.equal((await inspectRepo(REPO)).state, "rate_limited");
+});
+
+test("shipping while GitHub is rate limiting is refused with a retry message, and works once it recovers", async () => {
+  repoHost.fetch = limited({ "x-ratelimit-remaining": "0" });
+  const project = await makeProject(MAKER, "tstship-busy");
+  const refused = await call(`/api/projects/status?id=${project.id}`, "POST", { status: "submitted" });
+  assert.equal(refused.status, 429);
+  assert.equal(refused.body.error, "GitHub is busy, try again in a few minutes");
+  assert.equal((await appStore.listProjects(MAKER)).find((p) => p.id === project.id).status, "building");
+  repoHost.fetch = githubStub();
+  assert.equal((await call(`/api/projects/status?id=${project.id}`, "POST", { status: "submitted" })).status, 200);
+});
+
+test("inspections are cached for a minute per repo, failures are not", async () => {
+  let hits = 0;
+  const stub = githubStub();
+  repoHost.fetch = async (url) => {
+    hits += 1;
+    return stub(url);
+  };
+  const { cachedInspectRepo } = await import("../server/repo-host.mjs");
+  await cachedInspectRepo(REPO);
+  const after = hits;
+  assert.ok(after > 0);
+  await cachedInspectRepo(`${REPO}/`);
+  await cachedInspectRepo(REPO.toUpperCase().replace("HTTPS", "https"));
+  assert.equal(hits, after);
+  repoHost.fetch = githubStub({ fail: true });
+  await cachedInspectRepo(REPO);
+  repoHost.fetch = async () => {
+    hits += 1;
+    return new Response("{}", { status: 502 });
+  };
+  const before = hits;
+  await cachedInspectRepo("https://github.com/tty-tests/other");
+  await cachedInspectRepo("https://github.com/tty-tests/other");
+  assert.ok(hits - before >= 2);
+});
+
+test("a maker gets 5 ship attempts a minute before any host call is made", async () => {
+  let hits = 0;
+  repoHost.fetch = async () => {
+    hits += 1;
+    return json({}, 404);
+  };
+  const project = await makeProject(MAKER, "tstship-flood");
+  const statuses = [];
+  for (let i = 0; i < 7; i++) statuses.push((await call(`/api/projects/status?id=${project.id}`, "POST", { status: "submitted" })).status);
+  assert.deepEqual(statuses, [409, 409, 409, 409, 409, 429, 429]);
+  const spent = hits;
+  await call(`/api/projects/status?id=${project.id}`, "POST", { status: "submitted" });
+  assert.equal(hits, spent);
 });

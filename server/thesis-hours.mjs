@@ -3,6 +3,7 @@ import { hackatimeStore } from "./hackatime-store.mjs";
 import { rsvpStore } from "./rsvp-store.mjs";
 import { hmacHex, safeEqual } from "./keys.mjs";
 import { clientIp, createRateLimiter, json, rateKey } from "./http.mjs";
+import { appStore } from "./app-store.mjs";
 import { isSlackId } from "./slack-invite.mjs";
 
 const MAX_BODY_BYTES = 16 * 1024;
@@ -12,10 +13,49 @@ const MAX_NAME_LENGTH = 200;
 const MAX_WINDOW_DAYS = 400;
 const DAY_MS = 86_400_000;
 
-const seen = new Map();
+const REPLAY_SECONDS = 2 * WINDOW_SECONDS;
+const PRUNE_EVERY_MS = 30_000;
 const addressLimit = createRateLimiter({ limit: 600, windowMs: 60_000 });
 
-export const resetThesisReplays = () => seen.clear();
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS thesis_hours_replays (
+  signature text PRIMARY KEY,
+  seen_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS thesis_hours_replays_seen ON thesis_hours_replays (seen_at);
+`;
+
+let ready = null;
+let prunedAt = 0;
+
+async function replayDb() {
+  const pool = await appStore.db();
+  ready ??= pool.query(SCHEMA).catch((err) => {
+    ready = null;
+    throw err;
+  });
+  await ready;
+  return pool;
+}
+
+export const replayStore = {
+  async claim(signature) {
+    const pool = await replayDb();
+    if (Date.now() - prunedAt >= PRUNE_EVERY_MS) {
+      prunedAt = Date.now();
+      pool.query(`DELETE FROM thesis_hours_replays WHERE seen_at < now() - make_interval(secs => ${REPLAY_SECONDS})`).catch(() => {});
+    }
+    await pool.query(`DELETE FROM thesis_hours_replays WHERE signature = $1 AND seen_at < now() - make_interval(secs => ${REPLAY_SECONDS})`, [signature]);
+    const { rowCount } = await pool.query("INSERT INTO thesis_hours_replays (signature) VALUES ($1) ON CONFLICT DO NOTHING", [signature]);
+    return rowCount === 1;
+  },
+  async reset() {
+    const pool = await replayDb();
+    await pool.query("DELETE FROM thesis_hours_replays");
+  },
+};
+
+export const resetThesisReplays = () => replayStore.reset();
 
 const secret = () => (process.env.THESIS_SIGNING_SECRET ?? "").trim();
 
@@ -32,16 +72,13 @@ function readRaw(req) {
   });
 }
 
-function verified(req, raw, now) {
+function signatureOf(req, raw, now) {
   const stamp = String(req.headers["x-ari-timestamp"] ?? "");
   const signature = String(req.headers["x-ari-signature"] ?? "");
-  if (!/^\d{1,12}$/.test(stamp) || !/^[0-9a-f]{64}$/.test(signature)) return false;
-  if (Math.abs(now / 1000 - Number(stamp)) > WINDOW_SECONDS) return false;
-  if (!safeEqual(hmacHex(secret(), Buffer.concat([Buffer.from(`${stamp}.`), raw])), signature)) return false;
-  for (const [key, expires] of seen) if (expires <= now) seen.delete(key);
-  if (seen.has(signature)) return false;
-  seen.set(signature, now + 2 * WINDOW_SECONDS * 1000);
-  return true;
+  if (!/^\d{1,12}$/.test(stamp) || !/^[0-9a-f]{64}$/.test(signature)) return null;
+  if (Math.abs(now / 1000 - Number(stamp)) > WINDOW_SECONDS) return null;
+  if (!safeEqual(hmacHex(secret(), Buffer.concat([Buffer.from(`${stamp}.`), raw])), signature)) return null;
+  return signature;
 }
 
 const isDay = (value) => typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) && new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) === value;
@@ -91,7 +128,15 @@ export async function thesisRoute(req, res) {
     if (err.tooLarge) return json(res, 413, { error: "request body too large" });
     return json(res, 400, { error: "invalid_request" });
   }
-  if (!verified(req, raw, Date.now())) return json(res, 401, { error: "unauthorized" });
+  const signature = signatureOf(req, raw, Date.now());
+  if (!signature) return json(res, 401, { error: "unauthorized" });
+  let fresh;
+  try {
+    fresh = await replayStore.claim(signature);
+  } catch {
+    return json(res, 503, { error: "unavailable" }, { "retry-after": "5" });
+  }
+  if (!fresh) return json(res, 401, { error: "unauthorized" });
   let body;
   try {
     body = JSON.parse(raw.toString("utf8"));

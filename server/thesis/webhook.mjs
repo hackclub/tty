@@ -144,9 +144,28 @@ async function recordFailure(delivery, err) {
   } catch {}
 }
 
+const inflight = new Set();
+
+async function settledEarlier(db, deliveryId) {
+  const { rows } = await db.query("SELECT status FROM thesis_deliveries WHERE delivery_id = $1", [deliveryId]);
+  const status = rows[0]?.status;
+  if (status === "refused") throw new WebhookError(409, "approval_not_applied", "this delivery was refused earlier and stays refused");
+  return Boolean(status) && status !== "failed";
+}
+
 const permanentOf = (body) => body.rejection?.permanent === true || body.permanent === true;
 
-export async function applyDelivery(body, deliveryId, { appUrl = "" } = {}) {
+export async function applyDelivery(body, deliveryId, options = {}) {
+  if (inflight.has(deliveryId)) return { ok: true, duplicate: true };
+  inflight.add(deliveryId);
+  try {
+    return await applyOnce(body, deliveryId, options);
+  } finally {
+    inflight.delete(deliveryId);
+  }
+}
+
+async function applyOnce(body, deliveryId, { appUrl = "" } = {}) {
   const event = String(body.event ?? "");
   const version2 = body.payload_version === 2 && Number.isInteger(body.sequence) && body.sequence >= 1;
   const delivery = {
@@ -159,6 +178,7 @@ export async function applyDelivery(body, deliveryId, { appUrl = "" } = {}) {
   const approval = event === "review.approved";
   const known = FINAL_EVENTS.has(event) || STAGE_EVENTS.has(event);
   const db = await adminStore.db();
+  if (await settledEarlier(db, deliveryId)) return { ok: true, duplicate: true };
   const preloaded = delivery.projectId ? await loadProject(db, delivery.projectId) : null;
   let challenge = { hours: null, total: null };
   const approving = event === "review.approved" && preloaded?.status === "submitted";
