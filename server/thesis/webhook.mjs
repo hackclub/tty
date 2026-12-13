@@ -248,6 +248,12 @@ async function applyOnce(body, deliveryId, { appUrl = "" } = {}) {
           await settle(client, delivery, "refused", "the maker is banned, approval held");
           return { held: true };
         }
+        // v1 deliveries carry no sequence, so a held project refuses every later Thesis approval; an admin decides it in tty
+        const held = await client.query("SELECT 1 FROM admin_log WHERE action = 'review.t2.held_banned' AND target = $1 LIMIT 1", [`project:${project.id}`]);
+        if (held.rows.length > 0) {
+          await settle(client, delivery, "refused", "an approval for this project was held while its maker was banned");
+          return { held: true };
+        }
         const fields = { ...approvalFields(body, { challengeHours: challenge.hours, description: project.description }) };
         delete fields.challengeSecondsOverride;
         stage = "t2";
