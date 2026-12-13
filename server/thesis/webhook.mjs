@@ -123,6 +123,7 @@ async function claimDelivery(client, delivery) {
   );
   if (inserted.rows[0]) return true;
   const current = await client.query("SELECT status FROM thesis_deliveries WHERE delivery_id = $1 FOR UPDATE", [delivery.deliveryId]);
+  if (current.rows[0]?.status === "refused") throw new WebhookError(409, "approval_not_applied", "this delivery was refused earlier and stays refused");
   if (current.rows[0]?.status !== "failed") return false;
   await client.query("UPDATE thesis_deliveries SET status = 'applying', error = '', received_at = now() WHERE delivery_id = $1", [delivery.deliveryId]);
   return true;
@@ -135,9 +136,9 @@ async function recordFailure(delivery, err) {
   try {
     const db = await adminStore.db();
     await db.query(
-      `INSERT INTO thesis_deliveries (delivery_id, event, ship_id, project_id, sequence, status, error) VALUES ($1, $2, $3, $4, $5, 'failed', $6)
-       ON CONFLICT (delivery_id) DO UPDATE SET status = 'failed', error = $6 WHERE thesis_deliveries.status = 'failed'`,
-      [delivery.deliveryId, delivery.event, delivery.shipId, delivery.projectId, delivery.sequence, String(err?.message ?? err).slice(0, 300)],
+      `INSERT INTO thesis_deliveries (delivery_id, event, ship_id, project_id, sequence, status, error) VALUES ($1, $2, $3, $4, $5, $7, $6)
+       ON CONFLICT (delivery_id) DO UPDATE SET status = $7, error = $6 WHERE thesis_deliveries.status = 'failed'`,
+      [delivery.deliveryId, delivery.event, delivery.shipId, delivery.projectId, delivery.sequence, String(err?.message ?? err).slice(0, 300), err instanceof WebhookError && (err.status === 404 || err.status === 409) ? "refused" : "failed"],
     );
   } catch {}
 }
@@ -154,6 +155,7 @@ export async function applyDelivery(body, deliveryId, { appUrl = "" } = {}) {
     projectId: PROJECT_ID.test(String(body.external_id ?? "")) ? String(body.external_id) : null,
     sequence: version2 ? body.sequence : null,
   };
+  const approval = event === "review.approved";
   const known = FINAL_EVENTS.has(event) || STAGE_EVENTS.has(event);
   const db = await adminStore.db();
   const preloaded = delivery.projectId ? await loadProject(db, delivery.projectId) : null;
@@ -166,8 +168,13 @@ export async function applyDelivery(body, deliveryId, { appUrl = "" } = {}) {
   try {
     outcome = await adminStore.transaction(async (client) => {
       if (!(await claimDelivery(client, delivery))) return { duplicate: true };
-      if (!known || !preloaded) {
-        await settle(client, delivery, "ignored", known ? "unknown project" : "unknown event");
+      if (!known) {
+        await settle(client, delivery, "ignored", "unknown event");
+        return { ignored: true };
+      }
+      if (!preloaded) {
+        if (approval) throw new WebhookError(404, "unknown_project", "the approval names a project this app does not have");
+        await settle(client, delivery, "ignored", "unknown project");
         return { ignored: true };
       }
       await lockBalance(client, preloaded.user.slackId);
@@ -176,10 +183,12 @@ export async function applyDelivery(body, deliveryId, { appUrl = "" } = {}) {
       const stored = locked.rows[0];
       const makerSlackId = body.maker?.slack_id;
       if (makerSlackId !== undefined && makerSlackId !== project.user.slackId) {
+        if (approval) throw new WebhookError(409, "maker_mismatch", "the approval names a different maker than the project's");
         await settle(client, delivery, "ignored", "maker mismatch");
         return { ignored: true };
       }
       if (stored.thesis_ship_id && delivery.shipId && stored.thesis_ship_id !== delivery.shipId) {
+        if (approval) throw new WebhookError(503, "approval_not_applied", "the approval is for a different ship than the one stored for the project");
         await settle(client, delivery, "ignored", "different ship");
         return { ignored: true };
       }
@@ -208,10 +217,7 @@ export async function applyDelivery(body, deliveryId, { appUrl = "" } = {}) {
       let decision = null;
 
       if (event === "review.approved") {
-        if (project.status !== "submitted") {
-          await settle(client, delivery, "ignored", `project is ${project.status}`);
-          return { ignored: true };
-        }
+        if (project.status !== "submitted") throw new WebhookError(409, "approval_not_applied", `the approval was not applied, the project is ${project.status}`);
         const fields = { ...approvalFields(body, { challengeHours: challenge.hours, description: project.description }) };
         delete fields.challengeSecondsOverride;
         stage = "t2";

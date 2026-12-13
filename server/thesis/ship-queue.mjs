@@ -1,5 +1,5 @@
 import { appStore } from "../app-store.mjs";
-import { IngestError, ingestConfig, loadShipPayload, sendShip, shipPayloadProblem } from "./ingest.mjs";
+import { IngestError, ingestConfig, loadShipPayload, readStatus, sendShip, shipPayloadProblem, withdrawShip } from "./ingest.mjs";
 import { thesisMode } from "./mode.mjs";
 import { enqueueThesisShip } from "./ship-enqueue.mjs";
 
@@ -11,6 +11,8 @@ const TICK_MS = 30_000;
 const BATCH = 10;
 const STALE_CLAIM = "10 minutes";
 const MAX_ERROR = 500;
+
+const OPEN_PHASES = new Set(["processing", "review", "fraud_review", "under_review", "second_pass"]);
 
 const clip = (value) => String(value ?? "").slice(0, MAX_ERROR);
 
@@ -48,12 +50,26 @@ async function markPermanentlyRejected(claim, shipId) {
   );
 }
 
+async function openShip(projectId, shipId, config) {
+  const status = await readStatus(shipId ? { shipId } : { externalId: projectId }, config);
+  const bound = status && String(status.external_id) === String(projectId) && (!shipId || status.id === shipId);
+  if (!bound || !OPEN_PHASES.has(status.phase) || status.decision) {
+    throw new IngestError("Thesis answered already_queued but its status shows no open ship for this project", { transient: true, code: "already_queued" });
+  }
+  return { id: typeof status.id === "string" ? status.id : null, phase: status.phase };
+}
+
 export async function processShip(claim, config = ingestConfig()) {
   const db = await appStore.db();
   try {
     const { rows } = await db.query("SELECT * FROM projects WHERE id = $1", [claim.projectId]);
     const project = rows[0];
     if (!project || project.status !== "submitted") {
+      if (project) {
+        const withdrawn = await withdrawShip(project.id, config);
+        await finish(claim, { status: "failed", error: `the project is no longer in review, nothing was sent (${withdrawn.status === "withdrawn" ? "the ship was withdrawn from Thesis" : "Thesis held no open ship"})`, shipId: withdrawn.shipId });
+        return { ok: false, skipped: true, withdrawn: withdrawn.status === "withdrawn" };
+      }
       await finish(claim, { status: "failed", error: "the project is no longer in review, nothing was sent" });
       return { ok: false, skipped: true };
     }
@@ -69,9 +85,16 @@ export async function processShip(claim, config = ingestConfig()) {
       await finish(claim, { status: "failed", error: "Thesis refused the ship: it was rejected permanently", shipId: result.shipId });
       return { ok: false, permanentlyRejected: true };
     }
-    await db.query("UPDATE projects SET thesis_ship_id = coalesce($2, thesis_ship_id), thesis_phase = coalesce(thesis_phase, 'processing') WHERE id = $1", [claim.projectId, result.shipId]);
-    await finish(claim, { status: "sent", shipId: result.shipId });
-    return { ok: true, ...result };
+    let shipId = result.shipId;
+    let phase = null;
+    if (result.outcome === "already_queued") {
+      const open = await openShip(claim.projectId, result.shipId, config);
+      shipId = open.id ?? shipId;
+      phase = open.phase;
+    }
+    await db.query("UPDATE projects SET thesis_ship_id = coalesce($2, thesis_ship_id), thesis_phase = coalesce($3, thesis_phase, 'processing') WHERE id = $1", [claim.projectId, shipId, phase]);
+    await finish(claim, { status: "sent", shipId });
+    return { ok: true, ...result, shipId };
   } catch (err) {
     const transient = err instanceof IngestError ? err.transient : true;
     const message = err instanceof IngestError ? err.message : "unexpected error while sending (see server logs)";

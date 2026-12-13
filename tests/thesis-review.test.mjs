@@ -390,16 +390,39 @@ test("a v1 body without payload_version or sequence is accepted", async () => {
   assert.equal(review.trackedHours, 7);
 });
 
-test("an approval for another maker, an unknown project or an unknown event changes nothing", async () => {
+test("an approval that was not applied answers non-2xx so Thesis retries, an unknown event is still ignored", async () => {
   const project = await makeProject({ slackId: "UFAKETHS006" });
   const wrong = body("v2-review-approved", project);
   wrong.maker.slack_id = "U0SOMEONE";
-  assert.deepEqual((await deliver(wrong)).body, { ok: true, ignored: true });
+  const mismatch = await deliver(wrong);
+  assert.equal(mismatch.status, 409);
+  assert.equal(mismatch.body.error, "maker_mismatch");
   assert.equal((await row(project.id)).status, "submitted");
-  const unknown = body("v2-review-approved", project, { external_id: "999999999999" });
-  assert.deepEqual((await deliver(unknown)).body, { ok: true, ignored: true });
-  const strange = body("v2-review-approved", project, { event: "something.new" });
-  assert.deepEqual((await deliver(strange)).body, { ok: true, ignored: true });
+  const unknown = await deliver(body("v2-review-approved", project, { external_id: "999999999999" }));
+  assert.equal(unknown.status, 404);
+  assert.equal(unknown.body.error, "unknown_project");
+  await db.query("UPDATE projects SET thesis_ship_id = 'TH-1' WHERE id = $1", [project.id]);
+  const stale = await deliver(body("v2-review-approved", project, { id: "TH-2" }));
+  assert.equal(stale.status, 503);
+  assert.equal(stale.body.error, "approval_not_applied");
+  assert.equal((await row(project.id)).status, "submitted");
+  const strange = await deliver(body("v2-review-approved", project, { event: "something.new" }));
+  assert.deepEqual(strange.body, { ok: true, ignored: true });
+});
+
+test("an approval for a project that is not in review answers 409, and the same delivery stays refused after a resubmission", async () => {
+  const project = await makeProject({ slackId: "UFAKETHS016", status: "changes" });
+  const payload = body("v2-review-approved", project);
+  const first = await deliver(payload, { id: "thtest-notyet" });
+  assert.equal(first.status, 409);
+  assert.equal(first.body.error, "approval_not_applied");
+  assert.equal((await row(project.id)).status, "changes");
+  const failed = await db.query("SELECT status FROM thesis_deliveries WHERE delivery_id = 'thtest-notyet'");
+  assert.equal(failed.rows[0].status, "refused");
+  await db.query("UPDATE projects SET status = 'submitted' WHERE id = $1", [project.id]);
+  const retried = await deliver(payload, { id: "thtest-notyet" });
+  assert.equal(retried.status, 409);
+  assert.equal((await row(project.id)).status, "submitted");
 });
 
 test("an approval without time is refused, and one that can't get challenge hours answers 503 so Thesis retries", async () => {
@@ -425,6 +448,11 @@ test("an approval without time is refused, and one that can't get challenge hour
   assert.equal(Number(bonus[0].amount), 21);
 });
 
+const lastExternal = (calls) => {
+  const post = [...calls].reverse().find((call) => !call.url.includes("/status") && call.body);
+  return post ? JSON.parse(post.body).external_id : "";
+};
+
 function stub(handler) {
   const calls = [];
   const srv = createServer(async (req, res) => {
@@ -432,7 +460,7 @@ function stub(handler) {
     for await (const chunk of req) chunks.push(chunk);
     const call = { url: req.url, headers: req.headers, body: Buffer.concat(chunks).toString("utf8") };
     calls.push(call);
-    const { status, json } = handler(call, calls.length);
+    const { status, json } = handler(call, calls);
     res.writeHead(status, { "content-type": "application/json" });
     res.end(JSON.stringify(json));
   });
@@ -496,7 +524,8 @@ test("the ship payload has every field Thesis requires and is signed", async () 
 test("the outbox retries with backoff, then sends, and handles every Thesis answer", async () => {
   await identityStore.save(MAKER, { firstName: "Maker", lastName: "Example", email: "maker@example.com", verificationStatus: "verified", yswsEligible: true });
   let mode = "500";
-  const out = await stub(() => {
+  const out = await stub((call, calls) => {
+    if (call.url.includes("/status")) return { status: 200, json: { id: "TH-12", external_id: lastExternal(calls), version: 1, phase: "processing", decision: null } };
     if (mode === "500") return { status: 500, json: { error: "boom" } };
     if (mode === "ok") return { status: 200, json: { status: "duplicate", id: "TH-11" } };
     if (mode === "queued") return { status: 409, json: { error: "already_queued", id: "TH-12" } };
@@ -563,6 +592,67 @@ test("the outbox retries with backoff, then sends, and handles every Thesis answ
     const incomplete = await enqueue(noIdentity);
     assert.equal(incomplete.status, "failed");
     assert.match(incomplete.last_error, /maker\.email/);
+  } finally {
+    await out.close();
+  }
+});
+
+test("already_queued counts as sent only when Thesis's status shows an open ship", async () => {
+  await identityStore.save(MAKER, { firstName: "Maker", lastName: "Example", email: "maker@example.com", verificationStatus: "verified", yswsEligible: true });
+  let status = { id: "TH-21", version: 1, phase: "review", decision: null };
+  let foreign = false;
+  const out = await stub((call, calls) => (call.url.includes("/status") ? { status: 200, json: { ...status, external_id: foreign ? "999" : lastExternal(calls) } } : { status: 409, json: { error: "already_queued", id: "TH-21" } }));
+  process.env.THESIS_INGEST_URL = out.url;
+  try {
+    const open = await makeProject();
+    const sent = await enqueue(open);
+    assert.equal(sent.status, "sent");
+    assert.equal(sent.ship_id, "TH-21");
+    assert.equal((await row(open.id)).thesis_phase, "review");
+    assert.match(out.calls[1].url, /\/status\?id=TH-21&v=2$/);
+
+    foreign = true;
+    const other = await enqueue(await makeProject());
+    assert.equal(other.status, "pending");
+    assert.match(other.last_error, /no open ship/);
+    foreign = false;
+    status = { id: "TH-21", version: 1, phase: "reviewed", decision: "approved" };
+    const closed = await enqueue(await makeProject());
+    assert.equal(closed.status, "pending");
+    assert.match(closed.last_error, /no open ship/);
+
+    status = { id: "TH-21", version: 1, phase: "withdrawn", decision: null };
+    const withdrawn = await enqueue(await makeProject());
+    assert.equal(withdrawn.status, "pending");
+    assert.equal(withdrawn.sent_at, null);
+  } finally {
+    await out.close();
+  }
+});
+
+test("a ship whose project left review is withdrawn from Thesis instead of sent", async () => {
+  await identityStore.save(MAKER, { firstName: "Maker", lastName: "Example", email: "maker@example.com", verificationStatus: "verified", yswsEligible: true });
+  let answer = { status: 200, json: { status: "withdrawn", id: "TH-31" } };
+  const out = await stub(() => answer);
+  process.env.THESIS_INGEST_URL = out.url;
+  try {
+    const left = await makeProject({ status: "changes" });
+    const done = await enqueue(left);
+    assert.equal(done.status, "failed");
+    assert.match(done.last_error, /withdrawn from Thesis/);
+    assert.equal(done.ship_id, "TH-31");
+    assert.equal(out.calls.length, 1);
+    assert.equal(out.calls[0].url, "/api/ingest/prog/withdraw");
+    assert.deepEqual(JSON.parse(out.calls[0].body), { external_id: String(left.id) });
+
+    answer = { status: 404, json: { error: "not_queued" } };
+    const none = await enqueue(await makeProject({ status: "approved" }));
+    assert.equal(none.status, "failed");
+    assert.match(none.last_error, /no open ship/);
+
+    answer = { status: 503, json: {} };
+    const retry = await enqueue(await makeProject({ status: "changes" }));
+    assert.equal(retry.status, "pending");
   } finally {
     await out.close();
   }
