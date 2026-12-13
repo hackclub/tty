@@ -736,6 +736,16 @@ test("the maker's queue estimate shows a maker-safe Thesis stage, never the frau
   assert.deepEqual((await adminStore.queueStatus("UFAKETHS012")).projects[String(project.id)].thesis, { stage: "final review", phase: "final review" });
 });
 
+test("a ship at fraud never shows as the second review queue", async () => {
+  const project = await makeProject({ slackId: "UFAKETHS013" });
+  await db.query("UPDATE projects SET review_stage = 't2', thesis_stage = 'fraud', thesis_phase = 'fraud_review' WHERE id = $1", [project.id]);
+  const shown = (await adminStore.queueStatus("UFAKETHS013")).projects[String(project.id)];
+  assert.equal(shown.stage, "t1");
+  assert.deepEqual(shown.thesis, { stage: "in review", phase: "in review" });
+  await db.query("UPDATE projects SET thesis_stage = 't2', thesis_phase = 'under_review' WHERE id = $1", [project.id]);
+  assert.equal((await adminStore.queueStatus("UFAKETHS013")).projects[String(project.id)].stage, "t2");
+});
+
 test("the ingest signer matches a hand-computed HMAC and never repeats a signature", () => {
   assert.equal(signIngest("secret", "1700000000", "{\"a\":1}"), createHmac("sha256", "secret").update("1700000000.{\"a\":1}").digest("hex"));
   assert.equal(signIngest("secret", "1700000000", "{\"a\":1}"), "49f24e537407743fa4a0242bb63b94b9a47ee99cbbe071ccd8a22550ae411686");

@@ -23,7 +23,7 @@ type Project = {
   challengeMultiplier?: number | null;
   isUpdate?: boolean;
   updates?: number;
-  queue?: { stage: "t1" | "t2"; position: number; waitMinutes: number } | null;
+  queue?: { stage: "t1" | "t2"; position: number; waitMinutes: number; thesis?: { stage: string | null; phase: string | null } } | null;
   updatedAt: string;
 };
 
@@ -34,6 +34,8 @@ const shells = (value: number) => `${value} ${value === 1 ? "shell" : "shells"}`
 
 function queueLine(project: Project) {
   if (project.status !== "submitted" || !project.queue) return "";
+  const stageLabel = project.queue.thesis?.phase ?? project.queue.thesis?.stage;
+  if (stageLabel) return `review status: ${stageLabel}`;
   return `queue #${project.queue.position} (${project.queue.stage}), ${formatWait(project.queue.waitMinutes)}`;
 }
 

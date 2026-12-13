@@ -29,7 +29,7 @@ type Project = {
   showInGallery?: boolean;
   challengeSlug?: string | null;
   challengeMultiplier?: number | null;
-  queue?: { stage: "t1" | "t2"; position: number; waitMinutes: number } | null;
+  queue?: { stage: "t1" | "t2"; position: number; waitMinutes: number; thesis?: { stage: string | null; phase: string | null } } | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -874,7 +874,9 @@ async function projectsPage() {
     const line = REVIEW_LINE[project.status];
     if (line) info.append(h("p", { class: "review-line" }, line));
     if (project.status === "submitted" && project.queue) {
-      info.append(h("p", { class: "queue-line" }, `Number ${project.queue.position} in the ${project.queue.stage === "t1" ? "first" : "second"} review queue, estimated wait ${formatWait(project.queue.waitMinutes)}.`));
+      const stageLabel = project.queue.thesis?.phase ?? project.queue.thesis?.stage;
+      if (stageLabel) info.append(h("p", { class: "queue-line" }, `Review status: ${stageLabel}.`));
+      else info.append(h("p", { class: "queue-line" }, `Number ${project.queue.position} in the ${project.queue.stage === "t1" ? "first" : "second"} review queue, estimated wait ${formatWait(project.queue.waitMinutes)}.`));
     }
     if (project.challengeSlug) {
       const name = challengeTitle(project.challengeSlug);
