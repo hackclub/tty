@@ -248,8 +248,11 @@ async function applyOnce(body, deliveryId, { appUrl = "" } = {}) {
           await settle(client, delivery, "refused", "the maker is banned, approval held");
           return { held: true };
         }
-        // v1 deliveries carry no sequence, so a held project refuses every later Thesis approval; an admin decides it in tty
-        const held = await client.query("SELECT 1 FROM admin_log WHERE action = 'review.t2.held_banned' AND target = $1 LIMIT 1", [`project:${project.id}`]);
+        // a resend of a held approval stays refused, including v1 copies that carry no sequence; a later decision on the ship (higher sequence) or a new ship goes through
+        const held = await client.query(
+          "SELECT 1 FROM admin_log WHERE action = 'review.t2.held_banned' AND target = $1 AND details::jsonb->>'shipId' IS NOT DISTINCT FROM $2::text AND ($3::int IS NULL OR (details::jsonb->>'sequence')::int >= $3::int) LIMIT 1",
+          [`project:${project.id}`, delivery.shipId == null ? null : String(delivery.shipId), delivery.sequence ?? null],
+        );
         if (held.rows.length > 0) {
           await settle(client, delivery, "refused", "an approval for this project was held while its maker was banned");
           return { held: true };

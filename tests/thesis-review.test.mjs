@@ -264,6 +264,26 @@ test("a delivery that was already settled is answered before any Hackatime call"
   }
 });
 
+test("after a ban is lifted only a held approval's own copies stay refused", async () => {
+  const banned = "UFAKETHS010";
+  await db.query("INSERT INTO bans (slack_id, reason, banned_by) VALUES ($1, 'testing', $2)", [banned, OWNER.slackId]);
+  const project = await makeProject({ slackId: banned, shellRate: 6 });
+  const approval = body("v2-review-approved", project);
+  assert.equal((await deliver(approval)).status, 409);
+  await db.query("DELETE FROM bans WHERE slack_id = $1", [banned]);
+
+  const copy = structuredClone(approval);
+  delete copy.sequence;
+  const refused = await deliver(copy, { id: "thtest-held-copy" });
+  assert.equal(refused.status, 409);
+  assert.equal((await db.query("SELECT error FROM thesis_deliveries WHERE delivery_id = 'thtest-held-copy'")).rows[0]?.error, "an approval for this project was held while its maker was banned");
+  assert.equal((await row(project.id)).status, "submitted");
+
+  const later = await deliver(body("v2-review-approved", project, { sequence: (approval.sequence ?? 0) + 5 }), { id: "thtest-held-later" });
+  assert.equal(later.status, 200);
+  assert.equal((await row(project.id)).status, "approved");
+});
+
 test("a sequence that is not above the stored one is ignored", async () => {
   const project = await makeProject();
   const high = body("v2-review-claimed", project, { sequence: 9 });
@@ -889,10 +909,6 @@ test("an approval for a banned maker is held and flagged, never credited, queued
     assert.deepEqual(resent.body, { ok: true, ignored: true });
     assert.equal((await row(project.id)).status, "submitted");
     assert.equal((await db.query("SELECT count(*)::int AS n FROM user_flags WHERE slack_id = $1", [banned])).rows[0].n, 1);
-    const later = await deliver(body("v2-review-approved", project, { sequence: 50 }), { id: "thtest-held-later" });
-    assert.equal(later.status, 409);
-    assert.equal((await row(project.id)).status, "submitted");
-    assert.equal(Number((await row(project.id)).approved_shells), 0);
     await db.query("INSERT INTO bans (slack_id, reason, banned_by) VALUES ($1, 'testing', $2)", [banned, OWNER.slackId]);
 
     const rejected = await deliver(body("v2-review-rejected-permanent", project, { sequence: 99 }));
