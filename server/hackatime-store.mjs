@@ -84,6 +84,11 @@ class HackatimeStore {
     });
   }
 
+  async slackIdForHackatimeId(hackatimeId) {
+    const { rows } = await (await this.db()).query("SELECT slack_id FROM hackatime_tokens WHERE hackatime_user_id = $1", [hackatimeId]);
+    return rows.length === 1 ? rows[0].slack_id : null;
+  }
+
   async connected(slackId) {
     return Boolean(await this.get(slackId));
   }

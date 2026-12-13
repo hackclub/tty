@@ -23,6 +23,7 @@ import { isThesisPath, thesisAdminHandler } from "./server/thesis/admin-api.mjs"
 import { thesisRoutes } from "./server/thesis/webhook.mjs";
 import { startThesisShipWorker } from "./server/thesis/ship-queue.mjs";
 import { startThesisStatusSync } from "./server/thesis/status-sync.mjs";
+import { thesisRoutes as thesisHoursRoutes } from "./server/thesis-hours.mjs";
 import { galleryRoutes } from "./server/gallery.mjs";
 import { refreshIdentity } from "./server/identity-store.mjs";
 import { rewardPassiveReferralOnLogin } from "./server/referral-rewards.mjs";
@@ -415,6 +416,7 @@ const routes = {
   ...adminRoutes,
   ...mcpRoutes,
   ...thesisRoutes,
+  ...thesisHoursRoutes,
 };
 
 if (dev) {

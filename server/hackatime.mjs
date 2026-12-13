@@ -292,3 +292,17 @@ export async function hackatimeProjectRanges(slackId, names) {
   });
   return { hackatimeUserId: stored?.hackatimeUserId ?? null, ranges, since };
 }
+
+export async function hackatimeWindowProjects(slackId, { start, end }) {
+  if (!(await hackatimeStore.get(slackId))) return { state: "not_linked", projects: [] };
+  const since = `${start}T00:00:00.000Z`;
+  const until = new Date(new Date(`${end}T00:00:00Z`).getTime() + 86_400_000).toISOString();
+  let found;
+  try {
+    found = await withToken(slackId, (token) => fetchProjects(token, since, undefined, until));
+  } catch (err) {
+    if (err.upstream === 403) return { state: "token_expired", projects: [] };
+    throw err;
+  }
+  return found ? { state: "ok", projects: found } : { state: "token_expired", projects: [] };
+}

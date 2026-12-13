@@ -137,6 +137,16 @@ export const FEATURES = [
     ],
   },
   {
+    name: "Thesis",
+    variables: [
+      variable("THESIS_SIGNING_SECRET", "the Thesis hours endpoint answers 404", {
+        optional: true,
+        security: true,
+        check: (v) => (v.trim().length >= 32 ? "" : "must be at least 32 characters"),
+      }),
+    ],
+  },
+  {
     name: "Event dates",
     variables: [
       variable("EVENT_START_DATE", "Hackatime hours count from the start of time, and production refuses to start while Hackatime is configured", {
