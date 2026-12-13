@@ -1,3 +1,4 @@
+import { publicUrl } from "./safe-fetch.mjs";
 const DEFAULT_BASE = "https://cdn.hackclub.com";
 const TIMEOUT_MS = 20_000;
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
@@ -77,13 +78,9 @@ export async function uploadToCdn({ bytes, filename, contentType }) {
 }
 
 export async function importToCdn(source) {
-  let url;
-  try {
-    url = new URL(source);
-  } catch {
-    throw new CdnError(400, "the image URL must be a full https URL");
-  }
-  if (url.protocol !== "https:" || String(source).length > MAX_URL_LENGTH) throw new CdnError(400, "the image URL must be an https URL");
+  const url = publicUrl(String(source));
+  if (!url) throw new CdnError(400, "the image URL must be a public https URL");
+  if (String(source).length > MAX_URL_LENGTH) throw new CdnError(400, "the image URL must be an https URL");
   return send("/api/v4/upload_from_url", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ url: url.href }) });
 }
 

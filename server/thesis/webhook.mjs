@@ -3,11 +3,12 @@ import { PROJECT_SELECT, adminStore, toProject } from "../admin-store.mjs";
 import { evidenceFor } from "../review-evidence.mjs";
 import { isSlackId } from "../slack-invite.mjs";
 import { hmacHex, safeEqual } from "../keys.mjs";
-import { json, origin, send } from "../http.mjs";
+import { clientIp, createRateLimiter, json, origin, rateKey, send } from "../http.mjs";
 import { afterCommit, applyReviewDecision, hours, requeueProject, writeLog } from "./review-effects.mjs";
 import { thesisMode } from "./mode.mjs";
 
 const MAX_BODY = 1024 * 1024;
+const addressLimit = createRateLimiter({ limit: 1200, windowMs: 60_000 });
 const WINDOW_S = 300;
 const DELIVERY_ID = /^[A-Za-z0-9._:-]{1,200}$/;
 const PROJECT_ID = /^[1-9]\d{0,17}$/;
@@ -49,7 +50,7 @@ export function verifyDelivery({ headers, rawBody, secret, now = Date.now() }) {
   const signature = String(headers["x-ari-signature"] ?? "").toLowerCase();
   if (!/^\d{1,12}$/.test(timestamp) || !DELIVERY_ID.test(deliveryId) || !/^[0-9a-f]{64}$/.test(signature)) throw new WebhookError(401, "invalid_signature");
   if (Math.abs(now / 1000 - Number(timestamp)) > WINDOW_S) throw new WebhookError(401, "stale_timestamp");
-  if (!safeEqual(signature, hmacHex(secret, `${timestamp}.${deliveryId}.${rawBody}`))) throw new WebhookError(401, "invalid_signature");
+  if (!safeEqual(signature, hmacHex(secret, Buffer.concat([Buffer.from(`${timestamp}.${deliveryId}.`), Buffer.from(rawBody)])))) throw new WebhookError(401, "invalid_signature");
   return { timestamp, deliveryId };
 }
 
@@ -319,19 +320,20 @@ async function readRaw(req) {
     if (size > MAX_BODY) throw new WebhookError(413, "too_large");
     chunks.push(chunk);
   }
-  return Buffer.concat(chunks).toString("utf8");
+  return Buffer.concat(chunks);
 }
 
 export async function handleWebhook(req, res) {
   const secret = (process.env.THESIS_WEBHOOK_SECRET ?? "").trim();
   if (!thesisMode() || !secret) return send(res, 404, "");
   if (req.method !== "POST") return json(res, 405, { error: "method_not_allowed" });
+  if (!addressLimit(rateKey(clientIp(req)))) return json(res, 429, { error: "rate_limited" }, { "retry-after": "60" });
   try {
     const rawBody = await readRaw(req);
     const { deliveryId } = verifyDelivery({ headers: req.headers, rawBody, secret });
     let body;
     try {
-      body = JSON.parse(rawBody);
+      body = JSON.parse(rawBody.toString("utf8"));
     } catch {
       throw new WebhookError(400, "invalid_json");
     }

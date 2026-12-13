@@ -3,7 +3,7 @@ import { readdirSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { StoreError } from "../app-store.mjs";
 import { adminStore } from "../admin-store.mjs";
-import { createRateLimiter, json, send } from "../http.mjs";
+import { clientIp, createRateLimiter, json, rateKey, send } from "../http.mjs";
 import { beginIdempotent, dropIdempotent, finishIdempotent, recordNonce } from "./admin-db.mjs";
 import { ApiError, LIST_QUERY, decodeCursor, forbidden, invalid, parseFields, queryObject } from "./fields.mjs";
 import { openText, sealText } from "../sealed.mjs";
@@ -20,6 +20,7 @@ const CONTRACT_MODULES = new Set([
 ]);
 const MODULE_ORDER = ["overview", "users", "projects", "shop", "orders", "referrals", "challenges", "analytics", "unified", "activity", "team", "settings", "mcp_tokens"];
 const keyLimit = createRateLimiter({ limit: 600, windowMs: 60_000 });
+const addressLimit = createRateLimiter({ limit: 1200, windowMs: 60_000 });
 
 export const isThesisPath = (pathname) => pathname === THESIS_PREFIX || pathname.startsWith(`${THESIS_PREFIX}/`);
 
@@ -198,6 +199,7 @@ async function run(route, params, signed, url, rawBody, contentType) {
 export async function thesisAdminHandler(req, res, url) {
   const secrets = parseSecrets();
   if (!secrets.size) return send(res, 404, "");
+  if (!addressLimit(rateKey(clientIp(req)))) return respondError(res, new ApiError(429, "rate_limited", "Too many requests."));
   const rawPath = (req.url ?? "").split("?")[0];
   const rawQuery = url.search.replace(/^\?/, "");
   let signed;
@@ -207,7 +209,7 @@ export async function thesisAdminHandler(req, res, url) {
     if (!secrets.has(early.keyId)) throw new ApiError(401, "unauthorized", "Unknown key id.");
     if (!timestampFresh(early.timestamp)) throw new ApiError(401, "stale_timestamp", "The request timestamp is outside the allowed window.");
     const rawBody = await readBody(req);
-    signed = authenticate(req, rawPath, rawQuery, rawBody.toString("utf8"), secrets);
+    signed = authenticate(req, rawPath, rawQuery, rawBody, secrets);
     if (!(await recordNonce(signed.keyId, signed.nonce))) throw new ApiError(401, "replayed", "This nonce was already used.");
     if (signed.pii && signed.role !== "superadmin") throw forbidden("Only a superadmin may ask for personal data.");
     if (!keyLimit(signed.keyId)) throw new ApiError(429, "rate_limited", "Too many requests.");
@@ -239,7 +241,7 @@ async function dispatch(req, res, url, rawBody, signed) {
   gate(route, signed);
   if (route.method === "GET") return json(res, 200, await run(route, params, signed, url, rawBody, contentType));
   if (!IDEMPOTENCY_KEY.test(signed.idempotencyKey)) throw invalid("Send an idempotency-key of 8 to 128 characters (letters, digits, _ and -).", "idempotency-key");
-  const attempt = await beginIdempotent({ keyId: signed.keyId, key: signed.idempotencyKey, method: req.method, path: req.url.split("?")[0], bodySha: bodyHash(rawBody.toString("utf8")), caller: callerHash(signed) });
+  const attempt = await beginIdempotent({ keyId: signed.keyId, key: signed.idempotencyKey, method: req.method, path: req.url.split("?")[0], bodySha: bodyHash(rawBody), caller: callerHash(signed) });
   if (attempt.state === "conflict") throw new ApiError(409, "idempotency_conflict", "That idempotency key was used for a different request.");
   if (attempt.state === "running") throw new ApiError(409, "in_progress", "That request is still running.");
   const replayContext = `thesis-replay:${signed.keyId}:${signed.idempotencyKey}`;

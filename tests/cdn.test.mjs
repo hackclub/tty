@@ -179,3 +179,9 @@ test("set_region_prices applies every row in one transaction", async () => {
     assert.equal((await getAdminPrize("zz-reg-a")).prize.regions.in?.priceCents ?? null, null);
   });
 });
+
+test("importing refuses URLs that point inside the network or carry credentials", async () => {
+  for (const url of ["https://127.0.0.1/a.png", "https://localhost/a.png", "https://169.254.169.254/latest/meta-data", "https://[::1]/a.png", "https://user:pw@example.com/a.png", "https://intranet/a.png"]) {
+    await rejects(importToCdn(url), 400);
+  }
+});

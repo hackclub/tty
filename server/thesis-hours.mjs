@@ -2,7 +2,7 @@ import { hackatimeWindowProjects, HackatimeError } from "./hackatime.mjs";
 import { hackatimeStore } from "./hackatime-store.mjs";
 import { rsvpStore } from "./rsvp-store.mjs";
 import { hmacHex, safeEqual } from "./keys.mjs";
-import { json } from "./http.mjs";
+import { clientIp, createRateLimiter, json, rateKey } from "./http.mjs";
 import { isSlackId } from "./slack-invite.mjs";
 
 const MAX_BODY_BYTES = 16 * 1024;
@@ -13,6 +13,7 @@ const MAX_WINDOW_DAYS = 400;
 const DAY_MS = 86_400_000;
 
 const seen = new Map();
+const addressLimit = createRateLimiter({ limit: 600, windowMs: 60_000 });
 
 export const resetThesisReplays = () => seen.clear();
 
@@ -26,7 +27,7 @@ function readRaw(req) {
       size += chunk.length;
       if (size <= MAX_BODY_BYTES) chunks.push(chunk);
     });
-    req.on("end", () => (size > MAX_BODY_BYTES ? reject(Object.assign(new Error("too large"), { tooLarge: true })) : resolve(Buffer.concat(chunks).toString("utf8"))));
+    req.on("end", () => (size > MAX_BODY_BYTES ? reject(Object.assign(new Error("too large"), { tooLarge: true })) : resolve(Buffer.concat(chunks))));
     req.on("error", reject);
   });
 }
@@ -36,7 +37,7 @@ function verified(req, raw, now) {
   const signature = String(req.headers["x-ari-signature"] ?? "");
   if (!/^\d{1,12}$/.test(stamp) || !/^[0-9a-f]{64}$/.test(signature)) return false;
   if (Math.abs(now / 1000 - Number(stamp)) > WINDOW_SECONDS) return false;
-  if (!safeEqual(hmacHex(secret(), `${stamp}.${raw}`), signature)) return false;
+  if (!safeEqual(hmacHex(secret(), Buffer.concat([Buffer.from(`${stamp}.`), raw])), signature)) return false;
   for (const [key, expires] of seen) if (expires <= now) seen.delete(key);
   if (seen.has(signature)) return false;
   seen.set(signature, now + 2 * WINDOW_SECONDS * 1000);
@@ -82,6 +83,7 @@ export async function thesisHours({ slackId, hackatimeId, projects, start, end }
 export async function thesisRoute(req, res) {
   if (!secret()) return json(res, 404, { error: "not found" });
   if (req.method !== "POST") return json(res, 405, { error: "method not allowed" });
+  if (!addressLimit(rateKey(clientIp(req)))) return json(res, 429, { error: "rate_limited" }, { "retry-after": "60" });
   let raw;
   try {
     raw = await readRaw(req);
@@ -92,7 +94,7 @@ export async function thesisRoute(req, res) {
   if (!verified(req, raw, Date.now())) return json(res, 401, { error: "unauthorized" });
   let body;
   try {
-    body = JSON.parse(raw);
+    body = JSON.parse(raw.toString("utf8"));
   } catch {
     return json(res, 400, { error: "invalid_json" });
   }
