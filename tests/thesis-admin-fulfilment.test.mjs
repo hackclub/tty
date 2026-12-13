@@ -180,6 +180,9 @@ test("window route validates and counts recorded fulfilments", async () => {
   ok(response);
   schema("orderWindow", response.body);
   assert.equal(response.body.target_days, 7);
+  const pending = (await db.query("SELECT coalesce(sum(quantity), 0)::int AS units, coalesce(sum(hours), 0)::numeric AS shells FROM orders WHERE status = 'pending'")).rows[0];
+  assert.equal(response.body.open.units, pending.units);
+  assert.deepEqual(response.body.open.cost, { amount: Number(pending.shells).toFixed(2), unit: "shells" });
   assert.ok(response.body.fulfilled.count >= 2);
   assert.ok(response.body.fulfillers.some((f) => f.user.id === ADMIN && f.fulfilled >= 2));
   assert.equal((await call("GET", "/orders/window", { query: "weeks=99" })).status, 400);

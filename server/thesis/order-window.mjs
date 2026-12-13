@@ -1,4 +1,4 @@
-import { person } from "./shape.mjs";
+import { person, shells } from "./shape.mjs";
 
 const DAY = 86_400_000;
 const HOUR = 3_600_000;
@@ -68,7 +68,7 @@ export function buildWindow({ now, weeks, targetDays, openCreatedAt, placedAt, f
 export async function loadWindow(db, { now = new Date(), weeks, targetDays }) {
   const start = windowStart(now, weeks);
   const [open, placed, done] = await Promise.all([
-    db.query("SELECT created_at FROM orders WHERE status = 'pending'"),
+    db.query("SELECT created_at, quantity, hours FROM orders WHERE status = 'pending'"),
     db.query("SELECT created_at FROM orders WHERE created_at >= $1", [start]),
     db.query(
       `SELECT o.created_at, f.at AS fulfilled_at, f.actor_slack_id, a.name AS actor_display
@@ -79,7 +79,7 @@ export async function loadWindow(db, { now = new Date(), weeks, targetDays }) {
       [start],
     ),
   ]);
-  return buildWindow({
+  const window = buildWindow({
     now,
     weeks,
     targetDays,
@@ -87,4 +87,7 @@ export async function loadWindow(db, { now = new Date(), weeks, targetDays }) {
     placedAt: placed.rows.map((r) => new Date(r.created_at)),
     fulfilled: done.rows.map((r) => ({ createdAt: new Date(r.created_at), fulfilledAt: new Date(r.fulfilled_at), by: r.actor_slack_id, byName: r.actor_display })),
   });
+  const units = open.rows.reduce((sum, r) => sum + Number(r.quantity), 0);
+  const cost = shells(open.rows.reduce((sum, r) => sum + Number(r.hours), 0));
+  return { ...window, open: { ...window.open, units, cost } };
 }
