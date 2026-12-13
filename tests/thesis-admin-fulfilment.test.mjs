@@ -19,6 +19,8 @@ const { listPrizes } = await import("../server/prize-store.mjs");
 const { THESIS_PREFIX, thesisAdminHandler } = await import("../server/thesis/admin-api.mjs");
 const { thesisAdminDb } = await import("../server/thesis/admin-db.mjs");
 const { buildWindow } = await import("../server/thesis/order-window.mjs");
+const { identityStore } = await import("../server/identity-store.mjs");
+const { csvCell, purposeForGrantItem } = await import("../server/thesis/grant-export.mjs");
 const { sign, validate } = await import("./fixtures/thesis/validate.mjs");
 
 const MAKER = "UFAKETHF01";
@@ -36,6 +38,7 @@ async function cleanup() {
   await db.query("DELETE FROM admin_log WHERE actor_slack_id LIKE 'UFAKETHF%' OR user_slack_id LIKE 'UFAKETHF%'");
   await db.query("DELETE FROM projects WHERE slack_id LIKE 'UFAKETHF%'");
   await db.query("DELETE FROM rsvps WHERE slack_id LIKE 'UFAKETHF%'");
+  await db.query("DELETE FROM identities WHERE slack_id LIKE 'UFAKETHF%'");
   await db.query("DELETE FROM thesis_nonces WHERE key_id = $1", [KEY]);
   await db.query("DELETE FROM thesis_idempotency WHERE key_id = $1", [KEY]);
 }
@@ -43,7 +46,7 @@ async function cleanup() {
 before(async () => {
   db = await adminStore.db();
   await thesisAdminDb();
-  await Promise.all([listPrizes({ includeInactive: true }), appStore.db()]);
+  await Promise.all([listPrizes({ includeInactive: true }), appStore.db(), identityStore.db()]);
   await cleanup();
   server = createServer((req, res) => {
     thesisAdminHandler(req, res, new URL(req.url, "http://localhost")).catch(() => res.writeHead(500).end());
@@ -68,12 +71,12 @@ after(async () => {
 let counter = 0;
 const nonce = () => `f${Date.now()}${++counter}${randomBytes(6).toString("hex")}`.padEnd(22, "x");
 
-async function call(method, path, { query = "", body, role = "admin", idem } = {}) {
+async function call(method, path, { query = "", body, role = "admin", idem, pii = false } = {}) {
   const payload = body === undefined ? "" : JSON.stringify(body);
   const slackId = role === "superadmin" ? OWNER : ADMIN;
   const email = role === "superadmin" ? "owner-fulfil@example.com" : "admin-fulfil@example.com";
   const idempotencyKey = idem ?? (method === "GET" ? "" : `idem-${nonce()}`);
-  const request = { timestamp: Math.floor(Date.now() / 1000), keyId: KEY, actor: email, actorSlackId: slackId, role, pii: false, nonce: nonce(), method, path: `${THESIS_PREFIX}${path}`, query, idempotencyKey, body: payload };
+  const request = { timestamp: Math.floor(Date.now() / 1000), keyId: KEY, actor: email, actorSlackId: slackId, role, pii, nonce: nonce(), method, path: `${THESIS_PREFIX}${path}`, query, idempotencyKey, body: payload };
   const out = await fetch(`${base}${request.path}${query ? `?${query}` : ""}`, {
     method,
     headers: {
@@ -83,7 +86,7 @@ async function call(method, path, { query = "", body, role = "admin", idem } = {
       "x-thesis-actor": email,
       "x-thesis-actor-slack-id": slackId,
       "x-thesis-role": role,
-      "x-thesis-pii": "0",
+      "x-thesis-pii": pii ? "1" : "0",
       ...(idempotencyKey && { "idempotency-key": idempotencyKey }),
       "x-thesis-signature": sign(SECRET, request),
       ...(payload && { "content-type": "application/json" }),
@@ -181,4 +184,57 @@ test("window route validates and counts recorded fulfilments", async () => {
   assert.ok(response.body.fulfillers.some((f) => f.user.id === ADMIN && f.fulfilled >= 2));
   assert.equal((await call("GET", "/orders/window", { query: "weeks=99" })).status, 400);
   assert.equal((await call("GET", "/orders/window", { role: "reviewer" })).status, 403);
+});
+
+test("grant csv cells and purposes match Embassy's buildGrantCsv", () => {
+  assert.equal(purposeForGrantItem("$20 Domain credit (yearly)"), "Domain credit");
+  assert.equal(purposeForGrantItem("5$ Steam card"), "Steam card");
+  assert.equal(purposeForGrantItem("A very long prize name that keeps on going"), "A very long prize name that ke");
+  assert.equal(csvCell("=HYPERLINK(1)"), "'=HYPERLINK(1)");
+  assert.equal(csvCell('say "hi", ok'), '"say ""hi"", ok"');
+});
+
+test("grant export: digital prizes only, one row per maker and purpose, superadmin with pii only", async () => {
+  await db.query("DELETE FROM orders WHERE slack_id LIKE 'UFAKETHF%'");
+  await db.query("INSERT INTO prizes (slug, name, description, category, value_cents, physical) VALUES ('ths-ful-domain', '$20 Domain credit (yearly)', '', 'Digital', 2000, false), ('ths-ful-hw', 'Keyboard', '', 'Hardware', 4000, true)");
+  await identityStore.save(MAKER, { firstName: "Mak", lastName: "Er", email: "maker-fulfil@example.com", verificationStatus: "verified", yswsEligible: true });
+  const place = async (slackId, prize, name, value, daysAgo) =>
+    String((await db.query("INSERT INTO orders (slack_id, prize, prize_name, quantity, hours, value_cents, status, created_at) VALUES ($1, $2, $3, 1, 1, $4, 'pending', now() - make_interval(days => $5::int)) RETURNING id", [slackId, prize, name, value, daysAgo])).rows[0].id);
+  const d1 = await place(MAKER, "ths-ful-domain", "$20 Domain credit (yearly)", 2000, 5);
+  const d2 = await place(MAKER, "ths-ful-domain", "$20 Domain credit (yearly)", 2000, 4);
+  const hw = await place(MAKER, "ths-ful-hw", "Keyboard", 4000, 3);
+  const own = await place(OWNER, "ths-ful-domain", "$20 Domain credit (yearly)", 2000, 2);
+
+  assert.equal((await call("POST", "/grants/export", { body: { mark_fulfilled: false } })).status, 403);
+  assert.equal((await call("POST", "/grants/export", { body: { mark_fulfilled: false }, role: "superadmin" })).status, 403);
+  const reads = async () => (await db.query("SELECT count(*)::int AS n FROM admin_log WHERE action = 'identity.read' AND user_slack_id = $1", [MAKER])).rows[0].n;
+  const before = await reads();
+  const all = await call("POST", "/grants/export", { body: { mark_fulfilled: false, ids: [d1, d2, hw, own] }, role: "superadmin", pii: true });
+  ok(all);
+  schema("grantExport", all.body);
+  assert.deepEqual(all.body.orders, [d1, d2]);
+  assert.equal(
+    all.body.csv,
+    [
+      "email,amount_cents,purpose,instructions,one_time_use,pre_authorization_required,invite_message,merchant_lock,category_lock,keyword_lock,banned_merchants,banned_categories",
+      "maker-fulfil@example.com,4000,Domain credit,\"if anything goes wrong, ask in #tty\",false,true,Hack Club tty prize grant,,,,,",
+    ].join("\r\n"),
+  );
+  assert.equal(await reads(), before + 1);
+
+  const mark = { body: { mark_fulfilled: true, ids: [d1] }, role: "superadmin", pii: true, idem: "grant-export-mark-1" };
+  ok(await call("POST", "/grants/export", mark));
+  const status = async (id) => (await db.query("SELECT status FROM orders WHERE id = $1", [id])).rows[0].status;
+  assert.equal(await status(d1), "fulfilled");
+  assert.equal(await status(d2), "pending");
+  const replay = await call("POST", "/grants/export", mark);
+  assert.equal(replay.headers.get("idempotent-replayed"), "true");
+  assert.equal((await db.query("SELECT count(*)::int AS n FROM admin_log WHERE action = 'order.fulfil' AND target = $1", [`order:${d1}`])).rows[0].n, 1);
+
+  await db.query("DELETE FROM identities WHERE slack_id = $1", [MAKER]);
+  const missing = await call("POST", "/grants/export", { body: { mark_fulfilled: true, ids: [d2] }, role: "superadmin", pii: true });
+  assert.equal(missing.status, 409);
+  assert.doesNotMatch(missing.text, /@/);
+  assert.equal(await status(d2), "pending");
+  assert.equal((await call("POST", "/grants/export", { body: { mark_fulfilled: false, ids: [] }, role: "superadmin", pii: true })).status, 400);
 });
