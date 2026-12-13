@@ -188,6 +188,27 @@ test("stage events are display only", async () => {
   assert.equal((await adjustments(MAKER, "challenge")).length, 0);
 });
 
+test("a v2 ship.updated for entering t1 sets the display phase and stage only", async () => {
+  const project = await makeProject({ shipId: "TH-42" });
+  await db.query("UPDATE projects SET thesis_phase = 'processing', thesis_stage = NULL WHERE id = $1", [project.id]);
+  const entered = body("v2-review-claimed", project, { event: "ship.updated", sequence: 5, ship_phase: "review", stage: "t1", edited_by: null, changes: [] });
+  delete entered.claim;
+  delete entered.actor;
+  const out = await deliver(entered);
+  assert.equal(out.status, 200);
+  assert.equal(out.body.ok, true);
+  const after = await row(project.id);
+  assert.equal(after.thesis_phase, "review");
+  assert.equal(after.thesis_stage, "t1");
+  assert.equal(after.thesis_sequence, 5);
+  assert.equal(after.status, "submitted");
+  assert.equal(after.review_stage, project.review_stage);
+  assert.equal(Number(after.approved_shells), 0);
+  assert.equal(after.permanently_rejected, false);
+  assert.equal((await db.query("SELECT 1 FROM project_reviews WHERE project_id = $1", [project.id])).rows.length, 0);
+  assert.equal((await adjustments(MAKER, "challenge")).length, 0);
+});
+
 test("a delivery id that was applied again answers duplicate and applies nothing twice", async () => {
   const project = await makeProject();
   const payload = body("v2-review-approved", project);
