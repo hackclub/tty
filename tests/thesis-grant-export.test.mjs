@@ -97,9 +97,10 @@ test("80 makers export without exhausting the personal data budget", async () =>
   assert.equal(csvRows(first.result.csv).length, 80);
   const second = await run(actor, { mark_fulfilled: false, ids });
   assert.equal(second.result.orders.length, 80);
-  const reads = (await db.query("SELECT details FROM admin_log WHERE action = 'identity.read' AND actor_slack_id = $1", [actor.slackId])).rows;
-  assert.equal(reads.length, 2);
+  const reads = (await db.query("SELECT user_slack_id, details FROM admin_log WHERE action = 'identity.read' AND actor_slack_id = $1", [actor.slackId])).rows;
+  assert.equal(reads.length, 160);
   assert.equal(reads[0].details.orders, 80);
+  assert.deepEqual(new Set(reads.map((read) => read.user_slack_id)), new Set(people));
 });
 
 test("an order fulfilled by someone else meanwhile is skipped with its reason and left out of the csv", async () => {
