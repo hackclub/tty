@@ -5,7 +5,7 @@ import { choice, conflict, flag, integer, invalid, notFound, text } from "../fie
 import { grantCsv, grantIssues, groupGrants } from "../grant-export.mjs";
 import { loadWindow } from "../order-window.mjs";
 import { stringList } from "../spec.mjs";
-import { readPii } from "../pii.mjs";
+import { readPii, readPiiBatch } from "../pii.mjs";
 import { activityEntry, balanceParts, iso, orderExtras, orderSummary, pageBody, person } from "../shape.mjs";
 
 export const meta = { orders: { actionOrder: ["list", "get", "fulfil", "reject", "cancel", "reopen", "fulfilment", "fulfil_bulk", "window", "grants_export"] } };
@@ -136,36 +136,50 @@ async function bulkFulfil(ctx) {
 // pending orders for prizes that are not physical go out as HCB card grants, never the admin's own
 async function exportGrants(ctx) {
   if (ctx.body.ids && !ctx.body.ids.length) throw invalid("Send 1 to 100 order ids.", "ids");
-  const ids = ctx.body.ids ? [...new Set(ctx.body.ids)].filter((id) => /^[1-9]\d{0,17}$/.test(id)) : null;
-  const { rows } = await (await adminStore.db()).query(
+  const asked = ctx.body.ids ? [...new Set(ctx.body.ids)] : null;
+  const ids = asked ? asked.filter((id) => /^[1-9]\d{0,17}$/.test(id)) : null;
+  const db = await adminStore.db();
+  const { rows } = await db.query(
     `SELECT o.id, o.slack_id, o.prize_name, o.quantity, o.value_cents FROM orders o JOIN prizes p ON p.slug = o.prize
       WHERE o.status = 'pending' AND NOT p.physical AND o.slack_id <> $1 AND ($2::text[] IS NULL OR o.id::text = ANY($2::text[]))
       ORDER BY o.created_at, o.id LIMIT ${MAX_BULK}`,
     [ctx.actor.slackId, ids],
   );
-  const emails = new Map();
-  for (const r of rows) {
-    if (!emails.has(r.slack_id)) emails.set(r.slack_id, (await readPii(ctx, r.slack_id, `order:${r.id}`, "grant export")).email);
+  const skipped = [];
+  if (asked) {
+    const picked = new Set(rows.map((r) => String(r.id)));
+    const left = ids.filter((id) => !picked.has(id));
+    const known = left.length
+      ? new Map((await db.query("SELECT o.id, o.status, o.slack_id, coalesce(p.physical, true) AS physical FROM orders o LEFT JOIN prizes p ON p.slug = o.prize WHERE o.id::text = ANY($1::text[])", [left])).rows.map((r) => [String(r.id), r]))
+      : new Map();
+    for (const id of asked) {
+      if (picked.has(id)) continue;
+      const found = known.get(id);
+      let reason = "no such order";
+      if (found) {
+        if (found.slack_id === ctx.actor.slackId) reason = "your own order";
+        else if (found.status !== "pending") reason = `not pending (${found.status})`;
+        else if (found.physical) reason = "not a card-grant prize";
+        else reason = "over the 100 order limit";
+      }
+      skipped.push({ id, reason });
+    }
   }
-  let candidates = rows.map((r) => ({ id: String(r.id), email: emails.get(r.slack_id), prizeName: r.prize_name, quantity: r.quantity, valueCents: r.value_cents }));
+  const early = grantIssues(groupGrants(rows.map((r) => ({ id: String(r.id), email: "check@example.com", prizeName: r.prize_name, quantity: r.quantity, valueCents: r.value_cents }))));
+  if (early.length) throw conflict(`Can't export card grants: ${early.length} row${early.length === 1 ? "" : "s"} need attention. ${early.join(" ")}`);
+  const people = await readPiiBatch(ctx, rows.map((r) => r.slack_id), "grants:export", "grant export", rows.length);
+  let candidates = rows.map((r) => ({ id: String(r.id), email: people.get(r.slack_id)?.email, slackId: r.slack_id, prizeName: r.prize_name, quantity: r.quantity, valueCents: r.value_cents }));
   const issues = grantIssues(groupGrants(candidates));
   if (issues.length) throw conflict(`Can't export card grants: ${issues.length} row${issues.length === 1 ? "" : "s"} need attention. ${issues.join(" ")}`);
-  // an order someone else handled meanwhile is left out, so the csv never pays it twice
   if (ctx.body.mark_fulfilled) {
-    const claimed = [];
-    for (const order of candidates) {
-      try {
-        await adminStore.decideOrder(ctx.actor, order.id, "fulfil", { note: "sent as an HCB card grant", appUrl: process.env.APP_URL || "" });
-        claimed.push(order);
-      } catch (err) {
-        if (!(err instanceof StoreError)) throw err;
-      }
-    }
-    candidates = claimed;
+    const done = await adminStore.fulfilOrders(ctx.actor, candidates.map((c) => c.id), { note: "sent as an HCB card grant", appUrl: process.env.APP_URL || "" });
+    const fulfilled = new Set(done.fulfilled);
+    candidates = candidates.filter((c) => fulfilled.has(c.id));
+    skipped.push(...done.skipped);
   }
   const grants = groupGrants(candidates);
   const orders = grants.flatMap((g) => g.orderIds);
-  ctx.audit = { target: "grants:export", details: { exported: orders.length, marked: ctx.body.mark_fulfilled ? orders.length : 0 } };
+  ctx.audit = { target: "grants:export", details: { exported: orders.length, marked: ctx.body.mark_fulfilled ? orders.length : 0, skipped: skipped.length ? skipped : undefined } };
   return { csv: grantCsv(grants), orders };
 }
 

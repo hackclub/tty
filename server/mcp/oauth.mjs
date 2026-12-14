@@ -5,6 +5,7 @@ import { clientIp, cookieHeader, createRateLimiter, expiredCookie, html, json, r
 import { allows, roleFor } from "../roles.mjs";
 import { getSession, staffSessionProblem } from "../session.mjs";
 import { authorizationServerMetadata, parseScopes, protectedResourceMetadata, resourceUrl } from "./config.mjs";
+import { REQUEST_TTL_MS, codeWasReused, consumeCode, flagCodeReuse, peekRequest, saveCode, saveRequest, takeRequest } from "./oauth-store.mjs";
 import { findClient, issueOauthTokens, registerClient, revokeByValue, revokeFamily, rotateRefresh } from "./tokens.mjs";
 
 const CORS = {
@@ -14,16 +15,10 @@ const CORS = {
   "access-control-max-age": "86400",
 };
 const NO_STORE = { "cache-control": "no-store", pragma: "no-cache" };
-const REQUEST_TTL_MS = 10 * 60_000;
-const CODE_TTL_MS = 5 * 60_000;
 const MAX_BODY = 16 * 1024;
 const registerLimit = createRateLimiter({ limit: 20, windowMs: 60_000 });
 const tokenLimit = createRateLimiter({ limit: 60, windowMs: 60_000 });
 const authorizeLimit = createRateLimiter({ limit: 30, windowMs: 60_000 });
-const requests = new Map();
-const codes = new Map();
-const usedCodes = new Map();
-const USED_CODE_TTL_MS = 60 * 60_000;
 
 class OAuthError extends Error {
   constructor(code, description, status = 400) {
@@ -34,12 +29,6 @@ class OAuthError extends Error {
 }
 
 const escape = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-
-function sweep(map) {
-  const now = Date.now();
-  for (const [key, entry] of map) if (entry.expires < now) map.delete(key);
-  while (map.size > 5000) map.delete(map.keys().next().value);
-}
 
 function readBody(req) {
   return new Promise((resolve, reject) => {
@@ -154,9 +143,7 @@ async function authorize(req, res, url) {
   if (q.get("code_challenge_method") !== "S256" || !/^[A-Za-z0-9_-]{43}$/.test(challenge)) return errorPage(res, "bad request", "PKCE with S256 is required.");
   const resource = q.get("resource");
   if (resource && resource.replace(/\/+$/, "") !== resourceUrl(req)) return errorPage(res, "bad request", "unknown resource.");
-  const id = randomBytes(24).toString("base64url");
-  sweep(requests);
-  requests.set(id, { client, redirectUri, state: q.get("state"), challenge, scopes: parseScopes(q.get("scope")), expires: Date.now() + REQUEST_TTL_MS });
+  const id = await saveRequest({ client, redirectUri, state: q.get("state"), challenge, scopes: parseScopes(q.get("scope")) });
   return send(res, 302, "", {
     location: continueUrl(id),
     "cache-control": "no-store",
@@ -189,15 +176,14 @@ const page = (title, body) => `<!doctype html>
 <title>tty: ${escape(title)}</title><style>${STYLE}</style></head>
 <body><main><div class="card"><h1>${escape(title)}</h1>${body}</div></main></body></html>`;
 
-function pendingRequest(req, url) {
+async function pendingRequest(req, url) {
   const id = url.searchParams.get("request") ?? "";
-  const entry = id && id === readCookie(req, "mcpRequest") ? requests.get(id) : null;
-  if (!entry || entry.expires < Date.now()) return { id, entry: null };
+  const entry = id && id === readCookie(req, "mcpRequest") ? await peekRequest(id) : null;
   return { id, entry };
 }
 
 async function consent(req, res, url) {
-  const { id, entry } = pendingRequest(req, url);
+  const { id, entry } = await pendingRequest(req, url);
   if (!entry) return errorPage(res, "request expired", "start the connection again from your MCP client.");
   const user = getSession(req);
   if (user && staffSessionProblem(user)?.status === 503) return errorPage(res, "try again in a moment", "tty can't check your session right now. reload this page in a few seconds.", 503);
@@ -211,14 +197,13 @@ async function consent(req, res, url) {
     if (!sameOrigin(req)) return errorPage(res, "forbidden", "this request didn't come from tty.", 403);
     const form = await readParams(req).catch(() => null);
     if (!form || form.request !== id) return errorPage(res, "request expired", "start the connection again from your MCP client.");
-    requests.delete(id);
-    if (form.decision !== "approve") return redirectWith(res, entry.redirectUri, { error: "access_denied", error_description: "the user denied access", state: entry.state });
+    const taken = await takeRequest(id);
+    if (!taken) return errorPage(res, "request expired", "start the connection again from your MCP client.");
+    if (form.decision !== "approve") return redirectWith(res, taken.redirectUri, { error: "access_denied", error_description: "the user denied access", state: taken.state });
     const scopes = ["tty:read"];
-    if (form.access === "write" && entry.scopes.includes("tty:write")) scopes.push("tty:write");
-    if (form.sensitive === "yes" && entry.scopes.includes("tty:sensitive") && role === "admin") scopes.push("tty:sensitive");
-    const code = randomBytes(32).toString("base64url");
-    sweep(codes);
-    codes.set(code, { ...entry, slackId: user.slackId, scopes, expires: Date.now() + CODE_TTL_MS });
+    if (form.access === "write" && taken.scopes.includes("tty:write")) scopes.push("tty:write");
+    if (form.sensitive === "yes" && taken.scopes.includes("tty:sensitive") && role === "admin") scopes.push("tty:sensitive");
+    const code = await saveCode({ ...taken, slackId: user.slackId, scopes });
     return redirectWith(res, entry.redirectUri, { code, state: entry.state });
   }
 
@@ -262,33 +247,29 @@ async function token(req, res) {
 
     if (p.grant_type === "authorization_code") {
       const codeValue = String(p.code ?? "");
-      const entry = codes.get(codeValue);
-      codes.delete(codeValue);
-      const earlier = usedCodes.get(codeValue);
-      if (!entry && earlier && earlier.clientId === client.clientId) {
-        await earlier.issued.catch(() => {});
-        await revokeFamily(earlier.family);
-        throw new OAuthError("invalid_grant", "the code was already used, the tokens issued from it were revoked");
+      const family = randomBytes(12).toString("hex");
+      const consumed = await consumeCode(codeValue, family);
+      if (consumed.status === "used") {
+        if (consumed.clientId === client.clientId) {
+          await flagCodeReuse(codeValue);
+          await revokeFamily(consumed.family);
+          throw new OAuthError("invalid_grant", "the code was already used, the tokens issued from it were revoked");
+        }
+        throw new OAuthError("invalid_grant", "the code is invalid or expired");
       }
-      if (!entry || entry.expires < Date.now() || entry.client.clientId !== client.clientId) throw new OAuthError("invalid_grant", "the code is invalid or expired");
+      if (consumed.status !== "fresh") throw new OAuthError("invalid_grant", "the code is invalid or expired");
+      const entry = consumed.payload;
+      if (entry.client.clientId !== client.clientId) throw new OAuthError("invalid_grant", "the code is invalid or expired");
       if (p.redirect_uri !== entry.redirectUri) throw new OAuthError("invalid_grant", "redirect_uri doesn't match");
       if (!verifyPkce(String(p.code_verifier ?? ""), entry.challenge)) throw new OAuthError("invalid_grant", "PKCE verification failed");
-      const family = randomBytes(12).toString("hex");
-      let settle;
-      const issued = new Promise((resolve, reject) => {
-        settle = { resolve, reject };
-      });
-      issued.catch(() => {});
-      sweep(usedCodes);
-      usedCodes.set(codeValue, { clientId: client.clientId, family, issued, expires: Date.now() + USED_CODE_TTL_MS });
-      try {
-        const role = await roleFor(entry.slackId);
-        if (!allows(role, "reviewer")) throw new OAuthError("invalid_grant", "this account no longer has access");
-        settle.resolve(await issueOauthTokens({ slackId: entry.slackId, client, scopes: entry.scopes, family }));
-      } catch (err) {
-        settle.reject(err);
+      const role = await roleFor(entry.slackId);
+      if (!allows(role, "reviewer")) throw new OAuthError("invalid_grant", "this account no longer has access");
+      const tokens = await issueOauthTokens({ slackId: entry.slackId, client, scopes: entry.scopes, family });
+      if (await codeWasReused(codeValue)) {
+        await revokeFamily(family);
+        throw new OAuthError("invalid_grant", "the code was already used, the tokens issued from it were revoked");
       }
-      return corsJson(res, 200, tokenBody(await issued));
+      return corsJson(res, 200, tokenBody(tokens));
     }
 
     if (p.grant_type === "refresh_token") {

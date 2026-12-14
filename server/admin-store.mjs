@@ -978,6 +978,74 @@ class AdminStore {
     return { order: { ...toOrder({ ...result.row, user_name: result.userName }), fulfilmentNote: openFulfilment(result.row) }, balance: result.balance, dm, makerFlags: await this.makerFlags(await this.db(), result.row.slack_id) };
   }
 
+  async fulfilOrders(actor, ids, { note = "", appUrl = "" } = {}) {
+    const reason = text(note, 1000, "the reason", { required: false });
+    const wanted = [...new Set(ids)];
+    const skipped = [];
+    const valid = [];
+    for (const id of wanted) {
+      if (/^[1-9]\d{0,17}$/.test(id)) valid.push(id);
+      else skipped.push({ id, reason: "no such order" });
+    }
+    const done = await this.transaction(async (client) => {
+      const makers = (await client.query("SELECT DISTINCT slack_id FROM orders WHERE id = ANY($1::bigint[]) AND slack_id <> $2 ORDER BY slack_id", [valid, actor.slackId])).rows;
+      const bannedMakers = new Map();
+      for (const { slack_id: slackId } of makers) {
+        await lockBalance(client, slackId);
+        try {
+          await assertMakerNotBanned(client, slackId);
+          bannedMakers.set(slackId, false);
+        } catch (err) {
+          if (!(err instanceof StoreError)) throw err;
+          bannedMakers.set(slackId, true);
+        }
+      }
+      const found = (await client.query("SELECT * FROM orders WHERE id = ANY($1::bigint[]) ORDER BY id FOR UPDATE", [valid])).rows;
+      const byId = new Map(found.map((r) => [String(r.id), r]));
+      const claimed = [];
+      for (const id of valid) {
+        const row = byId.get(id);
+        if (!row) skipped.push({ id, reason: "no such order" });
+        else if (row.slack_id === actor.slackId) skipped.push({ id, reason: "your own order" });
+        else if (row.status !== "pending") skipped.push({ id, reason: `not pending (${row.status})` });
+        else if (bannedMakers.get(row.slack_id)) skipped.push({ id, reason: "the maker is banned" });
+        else claimed.push(row);
+      }
+      if (!claimed.length) return { rows: [], names: new Map() };
+      const { rows } = await client.query(
+        "UPDATE orders SET status = 'fulfilled', status_note = '', dm_status = NULL, dm_detail = '' WHERE id = ANY($1::bigint[]) AND status = 'pending' AND slack_id <> $2 RETURNING *",
+        [claimed.map((r) => r.id), actor.slackId],
+      );
+      const names = new Map((await client.query("SELECT slack_id, name FROM rsvps WHERE slack_id = ANY($1::text[])", [[...new Set(rows.map((r) => r.slack_id))]])).rows.map((r) => [r.slack_id, r.name]));
+      for (const row of rows) {
+        await writeLog(client, actor, "order.fulfil", `order:${row.id}`, row.slack_id, {
+          prize: row.prize_name,
+          quantity: row.quantity,
+          shells: hours(row.hours),
+          from: "pending",
+          to: "fulfilled",
+          ...(reason && { note: reason }),
+        });
+      }
+      const got = new Set(rows.map((r) => String(r.id)));
+      for (const row of claimed) if (!got.has(String(row.id))) skipped.push({ id: String(row.id), reason: "not pending" });
+      return { rows, names };
+    });
+    const send = async (row) => {
+      let dm;
+      try {
+        const order = toOrder({ ...row, user_name: done.names.get(row.slack_id) });
+        dm = await sendMakerDm(row.slack_id, orderMessage({ action: "fulfil", order, note: reason, hasFulfilmentNote: Boolean(row.fulfilment_sealed), appUrl: appUrl || "https://tty.hackclub.com" }));
+      } catch {
+        dm = { status: "failed", detail: "couldn't send the DM" };
+      }
+      if (dm.status === "failed") console.warn(`order DM for order ${row.id} failed: ${dm.detail}`);
+      await (await this.db()).query("UPDATE orders SET dm_status = $2, dm_detail = $3 WHERE id = $1", [row.id, dm.status, dm.detail]).catch((err) => console.error("couldn't record the order DM result:", err?.message ?? err));
+    };
+    for (let i = 0; i < done.rows.length; i += 5) await Promise.all(done.rows.slice(i, i + 5).map(send));
+    return { fulfilled: done.rows.map((r) => String(r.id)), skipped };
+  }
+
   async setFulfilmentNote(actor, id, note) {
     const clean = text(note, FULFILMENT_NOTE_MAX, "the fulfilment note");
     return this.transaction(async (client) => {
