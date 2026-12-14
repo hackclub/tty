@@ -362,7 +362,7 @@ async function hackatimeEvidence(project) {
     };
   } catch (err) {
     const reason = err instanceof HackatimeError && err.reason === "not_configured" ? "not_configured" : "unavailable";
-    return { status: reason, ...empty, error: HACKATIME_PROBLEMS[reason] ?? (err instanceof HackatimeError ? err.message : "Couldn't reach Hackatime.") };
+    return { status: reason, ...empty, transient: reason === "unavailable", error: HACKATIME_PROBLEMS[reason] ?? (err instanceof HackatimeError ? err.message : "Couldn't reach Hackatime.") };
   }
 }
 

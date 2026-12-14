@@ -931,3 +931,151 @@ test("an approval for a banned maker is held and flagged, never credited, queued
     await db.query("DELETE FROM bans WHERE slack_id = $1", [banned]);
   }
 });
+
+const withTime = (project, time, extra = {}) => {
+  const payload = body("v2-review-approved", project, extra);
+  delete payload.review.approved_seconds;
+  delete payload.review.approved_minutes;
+  delete payload.review.approved_hours;
+  Object.assign(payload.review, time);
+  return payload;
+};
+
+const untouched = async (project) => {
+  const after = await row(project.id);
+  assert.equal(after.status, "submitted");
+  assert.equal(Number(after.approved_shells), 0);
+  assert.equal((await db.query("SELECT count(*)::int AS n FROM shell_adjustments WHERE slack_id = $1", [project.slack_id])).rows[0].n, 0);
+  assert.equal((await db.query("SELECT count(*)::int AS n FROM unified_pushes WHERE project_id = $1", [project.id])).rows[0].n, 0);
+};
+
+test("approved time fields that disagree, or are negative, non-numeric or absurd, are refused with a retriable 422", async () => {
+  const project = await makeProject({ slackId: "UFAKETHS020" });
+  const mixup = await deliver(withTime(project, { approved_seconds: 25200 * 60, approved_minutes: 420, approved_hours: 7 }));
+  assert.equal(mixup.status, 422);
+  const negative = await deliver(withTime(project, { approved_seconds: -3600, approved_hours: 7 }));
+  assert.equal(negative.status, 422);
+  const text = await deliver(withTime(project, { approved_seconds: "25200" }));
+  assert.equal(text.status, 422);
+  const absurd = await deliver(withTime(project, { approved_hours: 1e9 }));
+  assert.equal(absurd.status, 422);
+  await untouched(project);
+  assert.equal((await db.query("SELECT status FROM thesis_deliveries WHERE delivery_id = $1", [mixup.id])).rows[0]?.status ?? "failed", "failed");
+  const fine = await deliver(withTime(project, { approved_seconds: 25200, approved_minutes: 420, approved_hours: 7 }));
+  assert.equal(fine.status, 200);
+  assert.equal(Number((await row(project.id)).approved_hours), 7);
+});
+
+test("an approval above the project's declared time is held and flagged, never credited or queued", async () => {
+  const project = await makeProject({ slackId: "UFAKETHS021", shellRate: 6 });
+  const out = await deliver(withTime(project, { approved_seconds: 120 * 3600, approved_minutes: 7200, approved_hours: 120 }));
+  assert.equal(out.status, 409);
+  assert.equal(out.body.error, "approval_not_applied");
+  await untouched(project);
+  const log = await db.query("SELECT details FROM admin_log WHERE action = 'review.t2.held_hours' AND user_slack_id = $1", [project.slack_id]);
+  assert.equal(log.rows.length, 1);
+  assert.equal(Number(log.rows[0].details.cap), 8.05);
+  assert.equal((await db.query("SELECT count(*)::int AS n FROM user_flags WHERE slack_id = $1", [project.slack_id])).rows[0].n, 1);
+  assert.equal((await db.query("SELECT status FROM thesis_deliveries WHERE delivery_id = $1", [out.id])).rows[0].status, "refused");
+
+  const again = await deliver(withTime(project, { approved_seconds: 7 * 3600 }), { id: out.id });
+  assert.equal(again.status, 409);
+  const resent = await deliver(withTime(project, { approved_seconds: 7 * 3600 }), { id: "thtest-held-hours-resend" });
+  assert.deepEqual(resent.body, { ok: true, ignored: true });
+  await untouched(project);
+});
+
+test("a corrected approval with a higher sequence goes through after a held one", async () => {
+  const project = await makeProject({ slackId: "UFAKETHS022", shellRate: 6 });
+  const held = await deliver(withTime(project, { approved_hours: 70 }, { sequence: 5 }));
+  assert.equal(held.status, 409);
+  const corrected = await deliver(withTime(project, { approved_hours: 7 }, { sequence: 9 }));
+  assert.equal(corrected.status, 200);
+  const after = await row(project.id);
+  assert.equal(after.status, "approved");
+  assert.equal(Number(after.approved_hours), 7);
+});
+
+test("an approval above the declared hours during a Hackatime outage asks for a resend instead of holding", async () => {
+  const { hackatimeStore } = await import("../server/hackatime-store.mjs");
+  const project = await makeProject({ slackId: "UTHSUNI0021" });
+  const real = Object.fromEntries(["get", "connected"].map((name) => [name, hackatimeStore[name]]));
+  const env = { HACKATIME_CLIENT_ID: process.env.HACKATIME_CLIENT_ID, HACKATIME_CLIENT_SECRET: process.env.HACKATIME_CLIENT_SECRET };
+  process.env.HACKATIME_CLIENT_ID = "ufake-client";
+  process.env.HACKATIME_CLIENT_SECRET = "ufake-secret";
+  for (const name of Object.keys(real)) {
+    hackatimeStore[name] = async () => {
+      throw new Error("hackatime is down");
+    };
+  }
+  try {
+    const out = await deliver(withTime(project, { approved_hours: 20 }));
+    assert.equal(out.status, 503);
+    await untouched(project);
+    assert.equal((await db.query("SELECT count(*)::int AS n FROM admin_log WHERE action = 'review.t2.held_hours' AND user_slack_id = $1", [project.slack_id])).rows[0].n, 0);
+    assert.equal((await db.query("SELECT count(*)::int AS n FROM user_flags WHERE slack_id = $1", [project.slack_id])).rows[0].n, 0);
+  } finally {
+    Object.assign(hackatimeStore, real);
+    for (const [name, value] of Object.entries(env)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+});
+
+test("the cap is the declared hours plus 0.05, and an approval right at it passes", async () => {
+  const at = await makeProject({ slackId: "UFAKETHS023" });
+  assert.equal((await deliver(withTime(at, { approved_hours: 8.05 }))).status, 200);
+  const over = await makeProject({ slackId: "UFAKETHS024" });
+  assert.equal((await deliver(withTime(over, { approved_hours: 8.1 }))).status, 409);
+  await untouched(over);
+});
+
+test("an update approval is held above the hours the update declared and passes at or under them", async () => {
+  const update = async (slackId, hoursApproved) => {
+    const project = await makeProject({ slackId, isUpdate: true, baselineHours: 10, baselineShells: 60, approvedHours: 10, approvedShells: 60 });
+    await db.query("UPDATE projects SET claimed_hours = 3 WHERE id = $1", [project.id]);
+    return { project, out: await deliver(withTime(project, { approved_hours: hoursApproved })) };
+  };
+  const over = await update("UFAKETHS025", 13);
+  assert.equal(over.out.status, 409);
+  const heldRow = await row(over.project.id);
+  assert.equal(heldRow.status, "submitted");
+  assert.equal(Number(heldRow.approved_shells), 60);
+  const ok = await update("UFAKETHS026", 3);
+  assert.equal(ok.out.status, 200);
+  assert.equal(Number((await row(ok.project.id)).approved_hours), 13);
+});
+
+test("an approval with no declared time and no Hackatime answer is held, not uncapped", async () => {
+  const project = await makeProject({ slackId: "UFAKETHS027" });
+  await db.query("UPDATE projects SET claimed_hours = NULL WHERE id = $1", [project.id]);
+  const out = await deliver(withTime(project, { approved_hours: 2 }));
+  assert.equal(out.status, 409);
+  await untouched(project);
+});
+
+test("a signed cap override with a reason credits the hours and is audited", async () => {
+  const project = await makeProject({ slackId: "UFAKETHS028", shellRate: 6 });
+  const noReason = await deliver(withTime(project, { approved_hours: 20, override_cap: true }));
+  assert.equal(noReason.status, 409);
+  const other = await makeProject({ slackId: "UFAKETHS029", shellRate: 6 });
+  const out = await deliver(withTime(other, { approved_hours: 20, override_cap: true, override_reason: "ten more hours in the lapse recordings" }));
+  assert.equal(out.status, 200);
+  const after = await row(other.id);
+  assert.equal(after.status, "approved");
+  assert.equal(Number(after.approved_shells), 120);
+  const log = await db.query("SELECT details FROM admin_log WHERE action = 'review.t2.hours_cap_override' AND user_slack_id = $1", [other.slack_id]);
+  assert.equal(log.rows.length, 1);
+  assert.equal(log.rows[0].details.reason, "ten more hours in the lapse recordings");
+});
+
+test("approvalHoursCap uses the larger of the Hackatime total and the declared hours, minus the baseline for updates", async () => {
+  const { approvalHoursCap } = await import("../server/thesis/webhook.mjs");
+  const ok = (seconds) => ({ status: "ok", totalSeconds: seconds });
+  assert.equal(approvalHoursCap({ claimedHours: 8, isUpdate: false, trackedBaseline: 0 }, ok(12 * 3600)), 12.05);
+  assert.equal(approvalHoursCap({ claimedHours: 8, isUpdate: false, trackedBaseline: 0 }, ok(3 * 3600)), 8.05);
+  assert.equal(approvalHoursCap({ claimedHours: 2, isUpdate: true, trackedBaseline: 10 }, ok(15 * 3600)), 5.05);
+  assert.equal(approvalHoursCap({ claimedHours: 4, isUpdate: false, trackedBaseline: 0 }, { status: "failed" }), 4.05);
+  assert.equal(approvalHoursCap({ claimedHours: null, isUpdate: false, trackedBaseline: 0 }, { status: "failed" }), null);
+});

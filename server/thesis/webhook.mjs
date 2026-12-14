@@ -1,5 +1,5 @@
 import { lockBalance } from "../app-store.mjs";
-import { PROJECT_SELECT, adminStore, toProject } from "../admin-store.mjs";
+import { HOURS_SLACK, PROJECT_SELECT, adminStore, toProject, trackedHoursCap } from "../admin-store.mjs";
 import { evidenceFor } from "../review-evidence.mjs";
 import { isSlackId } from "../slack-invite.mjs";
 import { hmacHex, safeEqual } from "../keys.mjs";
@@ -10,6 +10,8 @@ import { thesisMode } from "./mode.mjs";
 const MAX_BODY = 1024 * 1024;
 const addressLimit = createRateLimiter({ limit: 1200, windowMs: 60_000 });
 const WINDOW_S = 300;
+const MAX_APPROVED_HOURS = 100000;
+const TIME_FIELDS = [["approved_seconds", 1], ["approved_minutes", 60], ["approved_hours", 3600]];
 const DELIVERY_ID = /^[A-Za-z0-9._:-]{1,200}$/;
 const PROJECT_ID = /^[1-9]\d{0,17}$/;
 const FINAL_EVENTS = new Set(["review.approved", "review.changes", "review.rejected", "review.reverted", "review.requeued"]);
@@ -60,9 +62,15 @@ export function approvalFields(body, { challengeHours = null, description = "" }
   const t2 = [...stages].reverse().find((stage) => stage?.stage === "t2" && stage.decision === "approved") ?? [...stages].reverse().find((stage) => stage?.stage === "t2") ?? null;
   const handbook = { ...(review.justification ?? {}), ...(t2?.handbook ?? {}) };
   const block = t2?.justification ?? {};
-  const approvedSeconds = seconds(review.approved_seconds) ?? (seconds(review.approved_minutes) === null ? null : review.approved_minutes * 60) ?? (seconds(review.approved_hours) === null ? null : review.approved_hours * 3600);
-  if (approvedSeconds === null) throw new WebhookError(422, "invalid", "the approval carries no approved time");
+  const given = TIME_FIELDS.filter(([key]) => review[key] !== undefined && review[key] !== null);
+  if (!given.length) throw new WebhookError(422, "invalid", "the approval carries no approved time");
+  if (given.some(([key]) => seconds(review[key]) === null)) throw new WebhookError(422, "invalid", "the approved time is not a finite, non-negative number");
+  const candidates = given.map(([key, unit]) => review[key] * unit);
+  const spread = Math.max(...candidates) - Math.min(...candidates);
+  if (spread > Math.max(90, Math.max(...candidates) * 0.05)) throw new WebhookError(422, "invalid", "the approved seconds, minutes and hours disagree");
+  const approvedSeconds = candidates[0];
   const approvedHours = hours(approvedSeconds / 3600);
+  if (!Number.isFinite(approvedHours) || approvedHours > MAX_APPROVED_HOURS) throw new WebhookError(422, "invalid", "the approved time is out of range");
   const tracked = seconds(t2?.hours?.tracked_seconds);
   const trackedHours = Math.max(approvedHours, tracked === null ? approvedHours : hours(tracked / 3600));
   const projects = Array.isArray(block.hackatime?.projects) ? block.hackatime.projects : [];
@@ -90,6 +98,18 @@ export function approvalFields(body, { challengeHours = null, description = "" }
   };
 }
 
+export function capOverride(body) {
+  const review = body.review ?? {};
+  const reason = text(review.override_reason, 500);
+  return review.override_cap === true && reason ? { reason } : null;
+}
+
+export function approvalHoursCap(project, hackatime) {
+  const verified = trackedHoursCap(project, hackatime);
+  const bounds = [verified, project.claimedHours].filter((value) => typeof value === "number");
+  return bounds.length ? hours(Math.max(...bounds) + HOURS_SLACK) : null;
+}
+
 function reviewerOf(body) {
   const stages = Array.isArray(body.stages) ? body.stages : [];
   const finalStage = [...stages].reverse().find((stage) => stage?.reviewer) ?? null;
@@ -105,13 +125,12 @@ async function loadProject(db, id) {
   return rows[0] ? toProject(rows[0]) : null;
 }
 
-async function challengeHoursFor(project, body, approvedHours) {
+async function challengeHoursFor(project, body, approvedHours, evidence) {
   if (!(project.challengeMultiplier > 1)) return { hours: null, total: null };
   const stages = Array.isArray(body.stages) ? body.stages : [];
   const t2 = [...stages].reverse().find((stage) => stage?.stage === "t2");
   const override = seconds(t2?.hours?.challenge_seconds);
   if (override !== null) return { hours: Math.min(hours(override / 3600), approvedHours), total: null };
-  const evidence = await evidenceFor(project, { refresh: true });
   const found = evidence?.hackatime;
   if (found?.status !== "ok" || typeof found.challengeSeconds !== "number") throw new WebhookError(503, "hackatime_unavailable", "Hackatime can't answer the challenge hours right now");
   return { hours: Math.min(hours(found.challengeSeconds / 3600), approvedHours), total: found.totalSeconds };
@@ -183,7 +202,8 @@ async function applyOnce(body, deliveryId, { appUrl = "" } = {}) {
   let challenge = { hours: null, total: null };
   const approving = event === "review.approved" && preloaded?.status === "submitted";
   const approvedHours = approving ? approvalFields(body).approvedHours : 0;
-  if (approving) challenge = await challengeHoursFor(preloaded, body, approvedHours);
+  const evidence = approving ? await evidenceFor(preloaded, { refresh: true }).catch(() => null) : null;
+  if (approving) challenge = await challengeHoursFor(preloaded, body, approvedHours, evidence);
 
   let outcome;
   try {
@@ -215,7 +235,7 @@ async function applyOnce(body, deliveryId, { appUrl = "" } = {}) {
       }
       const approvalHeld = async () => {
         const held = await client.query(
-          "SELECT 1 FROM admin_log WHERE action = 'review.t2.held_banned' AND target = $1 AND details::jsonb->>'shipId' IS NOT DISTINCT FROM $2::text AND ($3::int IS NULL OR (details::jsonb->>'sequence')::int >= $3::int) LIMIT 1",
+          "SELECT 1 FROM admin_log WHERE action = ANY('{review.t2.held_banned,review.t2.held_hours}'::text[]) AND target = $1 AND details::jsonb->>'shipId' IS NOT DISTINCT FROM $2::text AND ($3::int IS NULL OR (details::jsonb->>'sequence')::int >= $3::int) LIMIT 1",
           [`project:${project.id}`, delivery.shipId == null ? null : String(delivery.shipId), delivery.sequence ?? null],
         );
         return held.rows.length > 0;
@@ -257,12 +277,32 @@ async function applyOnce(body, deliveryId, { appUrl = "" } = {}) {
           // storing the sequence turns a resend of this approval into a no-op, so lifting the ban never applies it
           await client.query("UPDATE projects SET thesis_sequence = coalesce($2::int, thesis_sequence), thesis_ship_id = coalesce($3, thesis_ship_id) WHERE id = $1", [project.id, delivery.sequence, delivery.shipId]);
           await settle(client, delivery, "refused", "the maker is banned, approval held");
-          return { held: true };
+          return { held: "ban" };
         }
         // a resend of a held approval stays refused, including v1 copies that carry no sequence; a later decision on the ship (higher sequence) or a new ship goes through
         if (await approvalHeld()) {
           await settle(client, delivery, "refused", "an approval for this project was held while its maker was banned");
-          return { held: true };
+          return { held: "ban" };
+        }
+        const proposedHours = approvalFields(body).approvedHours;
+        const hoursCap = approvalHoursCap(project, evidence?.hackatime);
+        // during a Hackatime outage the cap is unknown, so ask Thesis to resend instead of holding for good
+        if ((hoursCap === null || proposedHours > hoursCap) && (!evidence || evidence.hackatime?.transient) && !capOverride(body)) {
+          throw new WebhookError(503, "hackatime_unavailable", "Hackatime can't answer right now, so the approved hours can't be checked yet");
+        }
+        if (hoursCap === null || proposedHours > hoursCap) {
+          const override = capOverride(body);
+          if (!override) {
+            const reason = hoursCap === null
+              ? `Thesis approved ${proposedHours}h but there is no tracked or declared time to check it against, so nothing was credited or shipped`
+              : `Thesis approved ${proposedHours}h, more than the ${hoursCap}h this project tracked or declared, so nothing was credited or shipped`;
+            await writeLog(client, actor, "review.t2.held_hours", `project:${project.id}`, project.user.slackId, { project: project.name, via: "thesis", deliveryId, approvedHours: proposedHours, cap: hoursCap, ...thesis });
+            await client.query("INSERT INTO user_flags (slack_id, note, created_by) VALUES ($1, $2, $3)", [project.user.slackId, `${reason} ("${project.name}")`, actor.slackId]);
+            await client.query("UPDATE projects SET thesis_sequence = coalesce($2::int, thesis_sequence), thesis_ship_id = coalesce($3, thesis_ship_id) WHERE id = $1", [project.id, delivery.sequence, delivery.shipId]);
+            await settle(client, delivery, "refused", "the approved hours are above the project's tracked or declared time, approval held");
+            return { held: "hours" };
+          }
+          await writeLog(client, actor, "review.t2.hours_cap_override", `project:${project.id}`, project.user.slackId, { project: project.name, via: "thesis", deliveryId, approvedHours: proposedHours, cap: hoursCap, reason: override.reason, ...thesis });
         }
         const fields = { ...approvalFields(body, { challengeHours: challenge.hours, description: project.description }) };
         delete fields.challengeSecondsOverride;
@@ -345,6 +385,7 @@ async function applyOnce(body, deliveryId, { appUrl = "" } = {}) {
     await recordFailure(delivery, err);
     throw err;
   }
+  if (outcome.held === "hours") throw new WebhookError(409, "approval_not_applied", "the approved hours are above the project's tracked or declared time, the approval was held and nothing was applied");
   if (outcome.held) throw new WebhookError(409, "approval_not_applied", "the maker is banned, the approval was held and nothing was applied");
   if (outcome.result && outcome.decision) {
     try {

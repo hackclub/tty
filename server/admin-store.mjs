@@ -93,7 +93,7 @@ const ownerIds = () =>
       .filter(Boolean),
   );
 const toUser = (slackId, name) => ({ slackId, name: name ?? null });
-const HOURS_SLACK = 0.05;
+export const HOURS_SLACK = 0.05;
 export const IDENTITY_BLOCKED = "blocked by the maker's identity checks, an admin can see why";
 const IDENTITY_REASON = /identity|birthday|eligib|under 13|over 18|\bage\b|verif|\[redacted\]/i;
 const IDENTITY_FIELD_NAME = new RegExp(`(?<!\\w)(?:${Object.values(IDENTITY_FIELDS).map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})(?!\\w)`);
