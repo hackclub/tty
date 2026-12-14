@@ -10,6 +10,7 @@
     "build": "node scripts/client-build.mjs",
     "start": "NODE_ENV=production node server.mjs",
     "typecheck": "tsc --noEmit",
+    "test": "node --test --test-concurrency=1 \"tests/*.test.mjs\"",
     "tui:build": "node scripts/tui-build.mjs",
     "doctor": "node --import ./scripts/load-env.mjs scripts/doctor.mjs",
     "seed": "node --import ./scripts/load-env.mjs scripts/seed-dev.mjs",
