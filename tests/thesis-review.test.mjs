@@ -1079,3 +1079,72 @@ test("approvalHoursCap uses the larger of the Hackatime total and the declared h
   assert.equal(approvalHoursCap({ claimedHours: 4, isUpdate: false, trackedBaseline: 0 }, { status: "failed" }), 4.05);
   assert.equal(approvalHoursCap({ claimedHours: null, isUpdate: false, trackedBaseline: 0 }, { status: "failed" }), null);
 });
+
+const { releaseHoursHold, listHoursHolds } = await import("../server/thesis/hours-hold.mjs");
+const RELEASER = { slackId: "UFAKETHSADM", name: "Thesis", role: "admin", via: "thesis" };
+const REASON = "checked the lapse recordings, the hours are real";
+
+test("a released hours hold applies once when Thesis resends the same sequence, and the flag is cleared", async () => {
+  const project = await makeProject({ slackId: "UFAKETHS030", shellRate: 6 });
+  const held = await deliver(withTime(project, { approved_hours: 20 }, { sequence: 7 }));
+  assert.equal(held.status, 409);
+  await untouched(project);
+  assert.equal((await db.query("SELECT count(*)::int AS n FROM user_flags WHERE slack_id = $1 AND cleared_at IS NULL", [project.slack_id])).rows[0].n, 1);
+  assert.equal((await listHoursHolds()).holds.filter((h) => h.projectId === String(project.id)).length, 1);
+
+  const out = await releaseHoursHold(RELEASER, project.id, REASON);
+  assert.equal(out.released, true);
+  assert.equal((await db.query("SELECT count(*)::int AS n FROM user_flags WHERE slack_id = $1 AND cleared_at IS NULL", [project.slack_id])).rows[0].n, 0);
+  assert.equal((await listHoursHolds()).holds.filter((h) => h.projectId === String(project.id)).length, 0);
+  await untouched(project);
+
+  const resent = await deliver(withTime(project, { approved_hours: 20 }, { sequence: 7 }), { id: "thtest-release-resend" });
+  assert.equal(resent.status, 200);
+  const after = await row(project.id);
+  assert.equal(after.status, "approved");
+  assert.equal(Number(after.approved_shells), 120);
+  const override = await db.query("SELECT details FROM admin_log WHERE action = 'review.t2.hours_cap_override' AND user_slack_id = $1", [project.slack_id]);
+  assert.equal(override.rows.length, 1);
+  assert.equal(override.rows[0].details.reason, REASON);
+
+  const again = await deliver(withTime(project, { approved_hours: 20 }, { sequence: 7 }), { id: "thtest-release-resend-2" });
+  assert.deepEqual(again.body, { ok: true, ignored: true });
+  assert.equal(Number((await row(project.id)).approved_shells), 120);
+});
+
+test("releasing twice is a no-op success with one hours_released row", async () => {
+  const project = await makeProject({ slackId: "UFAKETHS031", shellRate: 6 });
+  assert.equal((await deliver(withTime(project, { approved_hours: 20 }, { sequence: 3 }))).status, 409);
+  assert.equal((await releaseHoursHold(RELEASER, project.id, REASON)).released, true);
+  const second = await releaseHoursHold(RELEASER, project.id, REASON);
+  assert.equal(second.released, false);
+  assert.equal((await db.query("SELECT count(*)::int AS n FROM admin_log WHERE action = 'review.t2.hours_released' AND user_slack_id = $1", [project.slack_id])).rows[0].n, 1);
+  assert.equal((await deliver(withTime(project, { approved_hours: 20 }, { sequence: 3 }), { id: "thtest-release-twice" })).status, 200);
+  assert.equal(Number((await row(project.id)).approved_shells), 120);
+});
+
+test("releasing needs a real reason and a project with a hold", async () => {
+  const project = await makeProject({ slackId: "UFAKETHS032" });
+  await assert.rejects(releaseHoursHold(RELEASER, project.id, "short"), { status: 400 });
+  await assert.rejects(releaseHoursHold(RELEASER, project.id, REASON), { status: 404 });
+});
+
+test("a release never unblocks a ban hold", async () => {
+  const slackId = "UFAKETHS033";
+  const project = await makeProject({ slackId, shellRate: 6 });
+  assert.equal((await deliver(withTime(project, { approved_hours: 20 }, { sequence: 4 }))).status, 409);
+  await releaseHoursHold(RELEASER, project.id, REASON);
+  await db.query("INSERT INTO bans (slack_id, reason, banned_by) VALUES ($1, 'testing', $2)", [slackId, OWNER.slackId]);
+  try {
+    const out = await deliver(withTime(project, { approved_hours: 20 }, { sequence: 4 }), { id: "thtest-release-banned" });
+    assert.equal(out.status, 409);
+    assert.equal((await db.query("SELECT count(*)::int AS n FROM admin_log WHERE action = 'review.t2.held_banned' AND user_slack_id = $1", [slackId])).rows[0].n, 1);
+    await untouched(project);
+    await db.query("DELETE FROM bans WHERE slack_id = $1", [slackId]);
+    const resent = await deliver(withTime(project, { approved_hours: 20 }, { sequence: 4 }), { id: "thtest-release-banned-2" });
+    assert.deepEqual(resent.body, { ok: true, ignored: true });
+    await untouched(project);
+  } finally {
+    await db.query("DELETE FROM bans WHERE slack_id = $1", [slackId]);
+  }
+});

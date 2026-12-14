@@ -233,7 +233,9 @@ test("capabilities lists exactly what is implemented and matches the fixture", a
   assert.deepEqual(response.body.pii_fields, target.pii_fields);
   assert.deepEqual(response.body.modules.map((m) => m.key).filter((k) => k !== "reconcile" && k !== "submissions"), target.modules.map((m) => m.key).filter((k) => k !== "reconcile" && k !== "submissions"));
   assert.deepEqual(response.body.modules.find((m) => m.key === "reconcile"), { key: "reconcile", actions: ["list"] });
-  for (const key of ["users", "projects", "orders", "activity"]) assert.deepEqual(response.body.modules.find((m) => m.key === key), target.modules.find((m) => m.key === key));
+  for (const key of ["users", "orders", "activity"]) assert.deepEqual(response.body.modules.find((m) => m.key === key), target.modules.find((m) => m.key === key));
+  const projects = response.body.modules.find((m) => m.key === "projects");
+  assert.deepEqual({ ...projects, actions: projects.actions.filter((a) => !["hours_holds", "release_hours_hold"].includes(a)) }, target.modules.find((m) => m.key === "projects"));
 });
 
 test("unknown modules answer 422, unknown paths 404, unknown keys 400", async () => {

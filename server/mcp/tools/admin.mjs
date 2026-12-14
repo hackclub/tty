@@ -9,6 +9,7 @@ import { report as envReport } from "../../env-check.mjs";
 import { grantRole, removeRole, team } from "../../roles.mjs";
 import { retryUnifiedPush, unifiedOverview } from "../../unified.mjs";
 import { listFailedThesisShips, retryThesisShip, thesisShipFor } from "../../thesis/ship-queue.mjs";
+import { listHoursHolds, releaseHoursHold } from "../../thesis/hours-hold.mjs";
 import { idSchema, offsetSchema, orderDetailOutput, orderOutput, pick, querySchema, readTool, shippingOutput, slackIdSchema, userDetailOutput, writeTool } from "../define.mjs";
 import { listTokens, revokeToken } from "../tokens.mjs";
 
@@ -205,6 +206,26 @@ export const adminTools = [
       const ship = await thesisShipFor(a.id);
       return { requeued, status: ship.status, attempts: ship.attempts };
     },
+  }),
+  readTool({
+    name: "list_hours_holds",
+    title: "Approvals held above tracked hours",
+    description: "Thesis approvals held because the approved hours were above what the project tracked or declared, and not yet released. Read only.",
+    minRole: "admin",
+    input: { offset: offsetSchema },
+    run: async (_actor, a) => {
+      const { holds, total } = await listHoursHolds({ limit: 50, offset: a.offset ?? 0 });
+      return { total, holds };
+    },
+  }),
+  writeTool({
+    name: "release_hours_hold",
+    title: "Release an hours hold",
+    description: "Lets a held Thesis approval apply the next time Thesis resends it, skipping the tracked-hours cap for that one decision. Needs a reason of 10 to 500 characters. Safe to repeat. A ban hold is never released by this.",
+    minRole: "admin",
+    input: { id: idSchema.describe("project id"), reason: z.string().min(10).max(500) },
+    target: (a) => `project:${a.id}`,
+    run: (actor, a) => releaseHoursHold({ ...actor, via: "mcp" }, a.id, a.reason),
   }),
   readTool({
     name: "get_referrals",

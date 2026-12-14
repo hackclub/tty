@@ -1,8 +1,9 @@
 import { PROJECT_STATUSES, adminStore } from "../../admin-store.mjs";
 import { choice, conflict, notFound, text } from "../fields.mjs";
+import { listHoursHolds, releaseHoursHold } from "../hours-hold.mjs";
 import { activityEntry, iso, pageBody, person, projectExtras, projectSummary, revertShortfall } from "../shape.mjs";
 
-export const meta = { projects: { statuses: PROJECT_STATUSES, actionOrder: ["list", "get", "allow_reship"] } };
+export const meta = { projects: { statuses: PROJECT_STATUSES, actionOrder: ["list", "get", "allow_reship", "hours_holds", "release_hours_hold"] } };
 
 const idParam = (ctx) => {
   if (!/^[1-9]\d{0,17}$/.test(ctx.params.id)) throw notFound("No such project.");
@@ -84,6 +85,20 @@ async function detail(id) {
 
 export default [
   { method: "GET", pattern: "/projects", module: "projects", action: "list", list: true, query: { status: choice(PROJECT_STATUSES, { required: false }), q: text({ max: 100, required: false }) }, handler: list },
+  {
+    method: "GET",
+    pattern: "/projects/hours-holds",
+    module: "projects",
+    action: "hours_holds",
+    list: true,
+    async handler(ctx) {
+      const { holds, total } = await listHoursHolds({ limit: ctx.page.limit, offset: ctx.page.offset });
+      return pageBody(
+        holds.map((h) => ({ project_id: h.projectId, project_title: h.projectName, ship_id: h.shipId, sequence: h.sequence, approved_hours: h.approvedHours, cap_hours: h.cap, held_at: iso(h.heldAt) })),
+        { ...ctx.page, total },
+      );
+    },
+  },
   { method: "GET", pattern: "/projects/:id", module: "projects", action: "get", handler: (ctx) => detail(idParam(ctx)) },
   {
     method: "POST",
@@ -100,6 +115,19 @@ export default [
       const owner = await db.query("SELECT slack_id FROM projects WHERE id = $1", [id]);
       ctx.audit = { target: `project:${id}`, user: owner.rows[0]?.slack_id ?? null, details: { reason: ctx.body.reason } };
       return detail(id);
+    },
+  },
+  {
+    method: "POST",
+    pattern: "/projects/:id/release-hours-hold",
+    module: "projects",
+    action: "release_hours_hold",
+    body: { reason: text({ min: 10, max: 500 }) },
+    async handler(ctx) {
+      const id = idParam(ctx);
+      const result = await releaseHoursHold(ctx.actor, id, ctx.body.reason);
+      ctx.audit = { target: `project:${id}`, details: { reason: ctx.body.reason, released: result.released } };
+      return { project_id: result.projectId, released: result.released, holds: result.holds.map((h) => ({ ship_id: h.shipId, sequence: h.sequence })) };
     },
   },
 ];

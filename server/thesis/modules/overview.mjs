@@ -8,6 +8,7 @@ const HREFS = {
   orders: "orders?status=pending",
   unified: "unified?status=failed",
   thesis_ship_failed: "submissions?status=failed",
+  hours_held: "projects/hours-holds",
   dms: "projects",
   referrals: "referrals?flagged=1",
 };

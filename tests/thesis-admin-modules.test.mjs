@@ -149,7 +149,7 @@ test("capabilities match the TTY target, additive actions aside", async () => {
     const added = module.actions.filter((a) => !want.actions.includes(a));
     if (added.length) extras[module.key] = added;
   }
-  assert.deepEqual(extras, { shop: ["prices", "image", "categories"] });
+  assert.deepEqual(extras, { shop: ["prices", "image", "categories"], projects: ["hours_holds", "release_hours_hold"] });
 });
 
 const READS = ["/overview", "/shop/items", "/shop/categories", "/shop/settings", "/referrals", "/challenges", "/analytics", "/unified", "/team", "/settings", "/mcp_tokens"];

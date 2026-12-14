@@ -6,6 +6,7 @@ import { hmacHex, safeEqual } from "../keys.mjs";
 import { clientIp, createRateLimiter, json, origin, rateKey, send } from "../http.mjs";
 import { afterCommit, applyReviewDecision, hours, makerBanned, requeueProject, writeLog } from "./review-effects.mjs";
 import { thesisMode } from "./mode.mjs";
+import { hoursReleaseFor } from "./hours-hold.mjs";
 
 const MAX_BODY = 1024 * 1024;
 const addressLimit = createRateLimiter({ limit: 1200, windowMs: 60_000 });
@@ -235,7 +236,11 @@ async function applyOnce(body, deliveryId, { appUrl = "" } = {}) {
       }
       const approvalHeld = async () => {
         const held = await client.query(
-          "SELECT 1 FROM admin_log WHERE action = ANY('{review.t2.held_banned,review.t2.held_hours}'::text[]) AND target = $1 AND details::jsonb->>'shipId' IS NOT DISTINCT FROM $2::text AND ($3::int IS NULL OR (details::jsonb->>'sequence')::int >= $3::int) LIMIT 1",
+          `SELECT 1 FROM admin_log h WHERE h.action = ANY('{review.t2.held_banned,review.t2.held_hours}'::text[]) AND h.target = $1 AND h.details::jsonb->>'shipId' IS NOT DISTINCT FROM $2::text AND ($3::int IS NULL OR (h.details::jsonb->>'sequence')::int >= $3::int)
+             AND NOT (h.action = 'review.t2.held_hours' AND EXISTS (
+               SELECT 1 FROM admin_log r WHERE r.action = 'review.t2.hours_released' AND r.target = h.target
+                 AND r.details::jsonb->>'shipId' IS NOT DISTINCT FROM h.details::jsonb->>'shipId' AND r.details::jsonb->>'sequence' IS NOT DISTINCT FROM h.details::jsonb->>'sequence'))
+           LIMIT 1`,
           [`project:${project.id}`, delivery.shipId == null ? null : String(delivery.shipId), delivery.sequence ?? null],
         );
         return held.rows.length > 0;
@@ -286,18 +291,21 @@ async function applyOnce(body, deliveryId, { appUrl = "" } = {}) {
         }
         const proposedHours = approvalFields(body).approvedHours;
         const hoursCap = approvalHoursCap(project, evidence?.hackatime);
+        const released = await hoursReleaseFor(client, project.id, delivery.shipId, delivery.sequence);
         // during a Hackatime outage the cap is unknown, so ask Thesis to resend instead of holding for good
-        if ((hoursCap === null || proposedHours > hoursCap) && (!evidence || evidence.hackatime?.transient) && !capOverride(body)) {
+        if (!released && (hoursCap === null || proposedHours > hoursCap) && (!evidence || evidence.hackatime?.transient) && !capOverride(body)) {
           throw new WebhookError(503, "hackatime_unavailable", "Hackatime can't answer right now, so the approved hours can't be checked yet");
         }
-        if (hoursCap === null || proposedHours > hoursCap) {
+        if (released) {
+          await writeLog(client, actor, "review.t2.hours_cap_override", `project:${project.id}`, project.user.slackId, { project: project.name, via: "thesis", deliveryId, approvedHours: proposedHours, cap: hoursCap, reason: released.reason, released: true, ...thesis });
+        } else if (hoursCap === null || proposedHours > hoursCap) {
           const override = capOverride(body);
           if (!override) {
             const reason = hoursCap === null
               ? `Thesis approved ${proposedHours}h but there is no tracked or declared time to check it against, so nothing was credited or shipped`
               : `Thesis approved ${proposedHours}h, more than the ${hoursCap}h this project tracked or declared, so nothing was credited or shipped`;
-            await writeLog(client, actor, "review.t2.held_hours", `project:${project.id}`, project.user.slackId, { project: project.name, via: "thesis", deliveryId, approvedHours: proposedHours, cap: hoursCap, ...thesis });
-            await client.query("INSERT INTO user_flags (slack_id, note, created_by) VALUES ($1, $2, $3)", [project.user.slackId, `${reason} ("${project.name}")`, actor.slackId]);
+            const flag = await client.query("INSERT INTO user_flags (slack_id, note, created_by) VALUES ($1, $2, $3) RETURNING id", [project.user.slackId, `${reason} ("${project.name}")`, actor.slackId]);
+            await writeLog(client, actor, "review.t2.held_hours", `project:${project.id}`, project.user.slackId, { project: project.name, via: "thesis", deliveryId, approvedHours: proposedHours, cap: hoursCap, flagId: flag.rows[0].id, ...thesis });
             await client.query("UPDATE projects SET thesis_sequence = coalesce($2::int, thesis_sequence), thesis_ship_id = coalesce($3, thesis_ship_id) WHERE id = $1", [project.id, delivery.sequence, delivery.shipId]);
             await settle(client, delivery, "refused", "the approved hours are above the project's tracked or declared time, approval held");
             return { held: "hours" };

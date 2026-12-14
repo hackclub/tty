@@ -2,6 +2,7 @@ import { ACTIVE_REFERRAL_HOURS, StoreError } from "./app-store.mjs";
 import { adminStore, PAGE_SIZE } from "./admin-store.mjs";
 import { getRates } from "./rates.mjs";
 import { thesisMode } from "./thesis/mode.mjs";
+import { listHoursHolds } from "./thesis/hours-hold.mjs";
 
 export const RANGES = { "7d": 7, "30d": 30, all: null };
 export const DASHBOARD_RANGES = { "7d": 7, "30d": 30 };
@@ -233,7 +234,7 @@ export function dashboard(range) {
     const window = [`${days} days`, `${days * 2} days`];
     const unified = await tableExists(db, "unified_pushes");
     const shipFailures = thesisMode() && (await tableExists(db, "thesis_ships"));
-    const [metrics, queues, trend, oldest, activity, failedDms, pushes, referrers, shipFailed] = await Promise.all([
+    const [metrics, queues, trend, oldest, activity, failedDms, pushes, referrers, shipFailed, hoursHeld] = await Promise.all([
       db.query(
         `SELECT
            (SELECT count(*) FROM rsvps WHERE at >= now() - $1::interval)::int AS signups,
@@ -286,6 +287,7 @@ export function dashboard(range) {
              WHERE t.status = 'failed' ${process.env.NODE_ENV === "production" ? "AND p.slack_id !~ '^UFAKE'" : ""}`,
           )
         : null,
+      listHoursHolds({ limit: 1 }),
     ]);
     const m = metrics.rows[0];
     const metric = (key, label, value, previous, unit) => ({ key, label, value, previous, unit, change: changeOf(value, previous) });
@@ -321,6 +323,7 @@ export function dashboard(range) {
       },
       pushes?.rows[0].failed && { key: "unified", label: "Failed Unified pushes", count: pushes.rows[0].failed, severity: "urgent", href: "/unified?status=failed" },
       shipFailed?.rows[0].n && { key: "thesis_ship_failed", label: "Ships not sent to Thesis", count: shipFailed.rows[0].n, since: iso(shipFailed.rows[0].oldest), severity: "urgent", href: "/submissions/failed" },
+      hoursHeld.total && { key: "hours_held", label: "Approvals held above tracked hours", count: hoursHeld.total, since: iso(hoursHeld.oldest), severity: "urgent", href: "/projects/hours-holds" },
       failedDms.rows[0].n && { key: "dms", label: "Failed Slack DMs", count: failedDms.rows[0].n, severity: "watch", href: "/review?tab=all&dm=failed" },
       flagged.length && { key: "referrals", label: "Referrers with odd patterns", count: flagged.length, severity: "watch", href: "/referrals?flagged=1" },
     ]
