@@ -221,7 +221,7 @@ export const adminTools = [
   writeTool({
     name: "release_hours_hold",
     title: "Release an hours hold",
-    description: "Lets a held Thesis approval apply the next time Thesis resends it (its reconciler resends within about 30 minutes), skipping the tracked-hours cap for that one decision. Needs a reason of 10 to 500 characters. Safe to repeat. A ban hold is never released by this.",
+    description: "Lets a held Thesis approval apply the next time Thesis resends it (its reconciler resends up to three times over about 10 hours; after that, replay the failed delivery from Thesis), skipping the tracked-hours cap for that one decision. Needs a reason of 10 to 500 characters. Safe to repeat. A ban hold is never released by this.",
     minRole: "admin",
     input: { id: idSchema.describe("project id"), reason: z.string().min(10).max(500) },
     target: (a) => `project:${a.id}`,
