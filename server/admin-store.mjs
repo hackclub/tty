@@ -354,6 +354,8 @@ function checklistInput(value) {
   return out;
 }
 
+const sendState = (status, attempts) => (status === "failed" ? { sendState: "failed" } : status === "pending" && attempts > 0 ? { sendState: "waiting" } : {});
+
 class AdminStore {
   ready = null;
 
@@ -488,9 +490,9 @@ class AdminStore {
     const db = await this.db();
     const [mine, length, gaps] = await Promise.all([
       db.query(
-        `SELECT id, stage, position::int, thesis_stage, thesis_phase FROM (
-           SELECT p.id, p.slack_id, p.thesis_stage, p.thesis_phase, coalesce(p.review_stage, 't1') AS stage, row_number() OVER (PARTITION BY coalesce(p.review_stage, 't1') ORDER BY ${QUEUE_ORDER}) AS position
-           FROM projects p WHERE p.status = 'submitted'
+        `SELECT id, stage, position::int, thesis_stage, thesis_phase, send_status, send_attempts FROM (
+           SELECT p.id, p.slack_id, p.thesis_stage, p.thesis_phase, t.status AS send_status, t.attempts AS send_attempts, coalesce(p.review_stage, 't1') AS stage, row_number() OVER (PARTITION BY coalesce(p.review_stage, 't1') ORDER BY ${QUEUE_ORDER}) AS position
+           FROM projects p LEFT JOIN thesis_ships t ON t.project_id = p.id WHERE p.status = 'submitted'
          ) q WHERE q.slack_id = $1`,
         [slackId],
       ),
@@ -508,7 +510,7 @@ class AdminStore {
       projects: Object.fromEntries(mine.rows.map((r) => {
         const inThesis = reviewProvider() === "thesis";
         const stage = inThesis ? makerQueueStage(r.thesis_stage, r.thesis_phase) : r.stage;
-        return [String(r.id), { stage, position: r.position, waitMinutes: waitMinutes({ stage, position: r.position, perReview }), ...(inThesis && { thesis: makerThesisLabel(r.thesis_stage, r.thesis_phase) }) }];
+        return [String(r.id), { stage, position: r.position, waitMinutes: waitMinutes({ stage, position: r.position, perReview }), ...(inThesis && { thesis: { ...makerThesisLabel(r.thesis_stage, r.thesis_phase), ...sendState(r.send_status, r.send_attempts) } }) }];
       })),
       queue: { length: length.rows[0].n, busy: length.rows[0].n >= BUSY_QUEUE_LENGTH, perReviewMinutes: perReview },
     };

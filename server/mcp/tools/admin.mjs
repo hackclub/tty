@@ -8,6 +8,7 @@ import { shippingDetails } from "../../shipping-details.mjs";
 import { report as envReport } from "../../env-check.mjs";
 import { grantRole, removeRole, team } from "../../roles.mjs";
 import { retryUnifiedPush, unifiedOverview } from "../../unified.mjs";
+import { listFailedThesisShips, retryThesisShip, thesisShipFor } from "../../thesis/ship-queue.mjs";
 import { idSchema, offsetSchema, orderDetailOutput, orderOutput, pick, querySchema, readTool, shippingOutput, slackIdSchema, userDetailOutput, writeTool } from "../define.mjs";
 import { listTokens, revokeToken } from "../tokens.mjs";
 
@@ -177,6 +178,32 @@ export const adminTools = [
       if (!push) throw new StoreError(409, "nothing to retry: that project has no queued push, or a push is running");
       const { payload, ...rest } = push;
       return { push: rest };
+    },
+  }),
+  readTool({
+    name: "list_thesis_failed_ships",
+    makerText: true,
+    title: "List ships that failed to reach Thesis",
+    description: "Projects whose ship to Thesis ended failed (the worker gave up or the payload was refused): project, attempts, last error and when. Makers see these as not sent yet. Read only.",
+    minRole: "admin",
+    input: { offset: offsetSchema },
+    run: async (_actor, a) => {
+      const { rows, total } = await listFailedThesisShips({ limit: 50, offset: a.offset ?? 0 });
+      return { total, ships: rows.map((r) => ({ projectId: String(r.project_id), projectName: r.project_name, attempts: r.attempts, lastError: r.last_error, updatedAt: r.updated_at })) };
+    },
+  }),
+  writeTool({
+    name: "retry_thesis_ship",
+    title: "Retry a ship to Thesis",
+    description: "Requeues a failed ship for one project so the worker sends it to Thesis again. Safe to repeat: a ship that is already pending, sending or sent is left as it is and the current status is returned.",
+    minRole: "admin",
+    input: { id: idSchema.describe("project id") },
+    target: (a) => `project:${a.id}`,
+    run: async (_actor, a) => {
+      if (!(await thesisShipFor(a.id))) throw new StoreError(404, "that project has no queued ship");
+      const requeued = Boolean(await retryThesisShip(a.id));
+      const ship = await thesisShipFor(a.id);
+      return { requeued, status: ship.status, attempts: ship.attempts };
     },
   }),
   readTool({

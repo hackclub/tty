@@ -680,11 +680,11 @@ test("the outbox retries with backoff, then sends, and handles every Thesis answ
     mode = "500";
     const exhausted = await makeProject();
     await enqueueThesisShip(db, exhausted);
-    await db.query("UPDATE thesis_ships SET attempts = 5, next_attempt_at = now() WHERE project_id = $1", [exhausted.id]);
+    await db.query("UPDATE thesis_ships SET attempts = 51, next_attempt_at = now() WHERE project_id = $1", [exhausted.id]);
     await kickThesisShipWorker();
     const gone = (await db.query("SELECT * FROM thesis_ships WHERE project_id = $1", [exhausted.id])).rows[0];
     assert.equal(gone.status, "failed");
-    assert.match(gone.last_error, /gave up after 6 attempts/);
+    assert.match(gone.last_error, /gave up after 52 attempts/);
 
     const noIdentity = await makeProject({ slackId: "UFAKETHS008" });
     const incomplete = await enqueue(noIdentity);

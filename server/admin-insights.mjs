@@ -1,6 +1,7 @@
 import { ACTIVE_REFERRAL_HOURS, StoreError } from "./app-store.mjs";
 import { adminStore, PAGE_SIZE } from "./admin-store.mjs";
 import { getRates } from "./rates.mjs";
+import { thesisMode } from "./thesis/mode.mjs";
 
 export const RANGES = { "7d": 7, "30d": 30, all: null };
 export const DASHBOARD_RANGES = { "7d": 7, "30d": 30 };
@@ -231,7 +232,8 @@ export function dashboard(range) {
     const days = own(DASHBOARD_RANGES, range, DASHBOARD_RANGES["7d"]);
     const window = [`${days} days`, `${days * 2} days`];
     const unified = await tableExists(db, "unified_pushes");
-    const [metrics, queues, trend, oldest, activity, failedDms, pushes, referrers] = await Promise.all([
+    const shipFailures = thesisMode() && (await tableExists(db, "thesis_ships"));
+    const [metrics, queues, trend, oldest, activity, failedDms, pushes, referrers, shipFailed] = await Promise.all([
       db.query(
         `SELECT
            (SELECT count(*) FROM rsvps WHERE at >= now() - $1::interval)::int AS signups,
@@ -278,6 +280,12 @@ export function dashboard(range) {
       db.query("SELECT count(DISTINCT project_id)::int AS n FROM project_reviews WHERE dm_status = 'failed' AND created_at >= now() - interval '30 days'"),
       unified ? db.query("SELECT (count(*) FILTER (WHERE status = 'failed'))::int AS failed, (count(*) FILTER (WHERE status = 'pending'))::int AS pending FROM unified_pushes") : null,
       referralLeaders(db),
+      shipFailures
+        ? db.query(
+            `SELECT count(*)::int AS n, min(t.updated_at) AS oldest FROM thesis_ships t JOIN projects p ON p.id = t.project_id
+             WHERE t.status = 'failed' ${process.env.NODE_ENV === "production" ? "AND p.slack_id !~ '^UFAKE'" : ""}`,
+          )
+        : null,
     ]);
     const m = metrics.rows[0];
     const metric = (key, label, value, previous, unit) => ({ key, label, value, previous, unit, change: changeOf(value, previous) });
@@ -312,6 +320,7 @@ export function dashboard(range) {
         href: "/orders?status=pending",
       },
       pushes?.rows[0].failed && { key: "unified", label: "Failed Unified pushes", count: pushes.rows[0].failed, severity: "urgent", href: "/unified?status=failed" },
+      shipFailed?.rows[0].n && { key: "thesis_ship_failed", label: "Ships not sent to Thesis", count: shipFailed.rows[0].n, since: iso(shipFailed.rows[0].oldest), severity: "urgent", href: "/submissions/failed" },
       failedDms.rows[0].n && { key: "dms", label: "Failed Slack DMs", count: failedDms.rows[0].n, severity: "watch", href: "/review?tab=all&dm=failed" },
       flagged.length && { key: "referrals", label: "Referrers with odd patterns", count: flagged.length, severity: "watch", href: "/referrals?flagged=1" },
     ]
@@ -328,7 +337,7 @@ export function dashboard(range) {
         metric("spent", "Shells spent", hours(m.spent), hours(m.spent_prev), "shells"),
         metric("orders", "Orders placed", m.orders, m.orders_prev, "count"),
       ],
-      queues: { t1: q.t1, t2: q.t2, changes: q.changes, orders: o.pending, unified: pushes ? pushes.rows[0] : null },
+      queues: { t1: q.t1, t2: q.t2, changes: q.changes, orders: o.pending, unified: pushes ? pushes.rows[0] : null, thesisShipFailed: shipFailed ? shipFailed.rows[0].n : null },
       attention,
       trend: trend.rows,
       activity: activity.rows.map((r) => ({

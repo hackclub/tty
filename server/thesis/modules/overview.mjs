@@ -7,6 +7,7 @@ const HREFS = {
   t2: "projects?status=submitted",
   orders: "orders?status=pending",
   unified: "unified?status=failed",
+  thesis_ship_failed: "submissions?status=failed",
   dms: "projects",
   referrals: "referrals?flagged=1",
 };
@@ -27,6 +28,7 @@ export default [
         queues.unified_failed = d.queues.unified.failed;
         queues.unified_pending = d.queues.unified.pending;
       }
+      if (typeof d.queues.thesisShipFailed === "number") queues.thesis_ship_failed = d.queues.thesisShipFailed;
       return {
         range: d.range,
         generated_at: iso(d.generatedAt),

@@ -102,7 +102,9 @@ export function shipPayloadProblem(payload) {
 }
 
 export async function loadShipPayload(project) {
-  const identity = await identityFor(project.slack_id).catch(() => null);
+  const identity = await identityFor(project.slack_id).catch(() => {
+    throw new IngestError("couldn't read the maker's identity", { transient: true });
+  });
   const stored = await hackatimeStore.get(project.slack_id).catch(() => null);
   return buildShipPayload({ project, identity, hackatimeId: stored?.hackatimeUserId ?? null });
 }

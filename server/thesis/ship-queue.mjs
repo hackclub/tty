@@ -5,14 +5,18 @@ import { enqueueThesisShip } from "./ship-enqueue.mjs";
 
 export { enqueueThesisShip };
 
-export const RETRY_DELAYS_MS = [60_000, 5 * 60_000, 15 * 60_000, 60 * 60_000, 3 * 60 * 60_000];
-export const MAX_ATTEMPTS = RETRY_DELAYS_MS.length + 1;
+export const RETRY_DELAYS_MS = [60_000, 5 * 60_000, 15 * 60_000];
+export const HOURLY_DELAY_MS = 60 * 60_000;
+export const HOURLY_RETRIES = 48;
+export const MAX_ATTEMPTS = RETRY_DELAYS_MS.length + HOURLY_RETRIES + 1;
 const TICK_MS = 30_000;
 const BATCH = 10;
 const STALE_CLAIM = "10 minutes";
 const MAX_ERROR = 500;
 
 const OPEN_PHASES = new Set(["processing", "review", "fraud_review", "under_review", "second_pass"]);
+
+const retryDelayMs = (attempt) => RETRY_DELAYS_MS[attempt - 1] ?? HOURLY_DELAY_MS;
 
 const clip = (value) => String(value ?? "").slice(0, MAX_ERROR);
 
@@ -38,6 +42,7 @@ async function finish(claim, { status, error = "", shipId = null, retryInMs = 0 
      WHERE project_id = $1 AND status = 'sending' AND date_trunc('milliseconds', claimed_at) = $2::timestamptz`,
     [claim.projectId, claim.claimedAt, status, clip(error), shipId, retryInMs / 1000],
   );
+  if (rowCount > 0 && status === "failed") console.error(`thesis: ship for project ${claim.projectId} failed after ${claim.attempts + 1} attempts`);
   return rowCount > 0;
 }
 
@@ -100,8 +105,10 @@ export async function processShip(claim, config = ingestConfig()) {
     const message = err instanceof IngestError ? err.message : "unexpected error while sending (see server logs)";
     if (!(err instanceof IngestError)) console.error(`thesis: ship for project ${claim.projectId} failed:`, err?.name ?? err);
     const attempt = claim.attempts + 1;
-    if (transient && attempt < MAX_ATTEMPTS) {
-      await finish(claim, { status: "pending", error: `attempt ${attempt} failed, retrying: ${message}`, retryInMs: RETRY_DELAYS_MS[Math.min(attempt - 1, RETRY_DELAYS_MS.length - 1)] });
+    if (!(err instanceof IngestError)) {
+      await finish(claim, { status: "pending", error: `attempt ${attempt} failed, retrying: ${message}`, retryInMs: HOURLY_DELAY_MS });
+    } else if (transient && attempt < MAX_ATTEMPTS) {
+      await finish(claim, { status: "pending", error: `attempt ${attempt} failed, retrying: ${message}`, retryInMs: retryDelayMs(attempt) });
     } else {
       await finish(claim, { status: "failed", error: transient ? `gave up after ${attempt} attempts: ${message}` : message });
     }
@@ -167,4 +174,17 @@ export async function thesisShipFor(projectId) {
   const db = await appStore.db();
   const { rows } = await db.query("SELECT * FROM thesis_ships WHERE project_id = $1", [String(projectId)]);
   return rows[0] ?? null;
+}
+
+export async function listFailedThesisShips({ limit = 50, offset = 0 } = {}) {
+  const db = await appStore.db();
+  const seeded = process.env.NODE_ENV === "production" ? "AND p.slack_id !~ '^UFAKE'" : "";
+  const { rows } = await db.query(
+    `SELECT t.project_id, p.name AS project_name, t.attempts, t.last_error, t.updated_at, count(*) OVER ()::int AS total
+     FROM thesis_ships t JOIN projects p ON p.id = t.project_id
+     WHERE t.status = 'failed' ${seeded}
+     ORDER BY t.updated_at DESC, t.project_id DESC LIMIT $1 OFFSET $2`,
+    [limit, offset],
+  );
+  return { rows, total: rows[0]?.total ?? 0 };
 }

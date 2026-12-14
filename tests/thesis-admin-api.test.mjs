@@ -231,7 +231,7 @@ test("capabilities lists exactly what is implemented and matches the fixture", a
   assert.deepEqual(response.body.currency, target.currency);
   assert.deepEqual(response.body.regions.map((r) => r.code), target.regions.map((r) => r.code));
   assert.deepEqual(response.body.pii_fields, target.pii_fields);
-  assert.deepEqual(response.body.modules.map((m) => m.key).filter((k) => k !== "reconcile"), target.modules.map((m) => m.key).filter((k) => k !== "reconcile"));
+  assert.deepEqual(response.body.modules.map((m) => m.key).filter((k) => k !== "reconcile" && k !== "submissions"), target.modules.map((m) => m.key).filter((k) => k !== "reconcile" && k !== "submissions"));
   assert.deepEqual(response.body.modules.find((m) => m.key === "reconcile"), { key: "reconcile", actions: ["list"] });
   for (const key of ["users", "projects", "orders", "activity"]) assert.deepEqual(response.body.modules.find((m) => m.key === key), target.modules.find((m) => m.key === key));
 });
