@@ -338,7 +338,7 @@ First-party and cookieless. `POST /api/t` (`server/traffic.mjs`) is called by `t
 ## Queue: fast pass and honest waits
 
 - `server/queue-config.mjs` holds `FAST_PASS_HOURS` (10) and the queue order. Projects whose `claimed_hours` (Hackatime hours at ship, since `tracked_baseline` for an update, null when unknown) reach it sort first in the T1 and T2 queues and show a "fast pass" badge. It is free and not purchasable.
-- `adminStore.queueStatus` computes each in-review project's position and an estimated wait (reviews ahead times the median gap between a reviewer's consecutive decisions over 7 days, 15 minutes with fewer than 5 samples). `/api/projects` returns it with `queue.busy` (25 or more in review), shown on /me/projects and in `hc projects`.
+- `adminStore.queueStatus` computes each in-review project's position and an estimated wait (reviews ahead times the median gap between a reviewer's consecutive decisions over 7 days, 15 minutes with fewer than 5 samples). `/api/projects` returns it with `queue.busy` (25 or more in review), shown on /me/projects and in `hc projects`. With review in Thesis the stage is `t1`, `fraud` or `t2` from `thesis_phase` (`queueStageSql` and `queueStageOf` in `server/thesis/mode.mjs`), never tty's own `review_stage`, which Thesis does not move. A ship at fraud review says so and has no position or wait. The queue tabs, the overview counts and the `stage` sent to Thesis use the same stage.
 
 ## Challenges
 

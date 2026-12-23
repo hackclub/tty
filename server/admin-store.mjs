@@ -1,6 +1,6 @@
 import { MAX_ADJUSTMENT, appStore, balanceWith, insertAdjustment, lockBalance, StoreError } from "./app-store.mjs";
 import { ACTIVE_REFERRAL_REASON, afterCommit, applyReviewDecision, assertMakerNotBanned, challengeOutstanding, grantReferralReward, hours, keepsApprovedVersion, writeLog } from "./thesis/review-effects.mjs";
-import { REVIEW_IN_THESIS, makerQueueStage, makerThesisLabel, reviewProvider } from "./thesis/mode.mjs";
+import { REVIEW_IN_THESIS, makerThesisLabel, queueStageOf, queueStageSql, reviewProvider } from "./thesis/mode.mjs";
 import { setBannedLocally } from "./bans.mjs";
 import { isOwner } from "./owner.mjs";
 import { sealFulfilment, openFulfilment } from "./sealed.mjs";
@@ -62,11 +62,12 @@ const bannedOf = (column) => `EXISTS (SELECT 1 FROM bans b WHERE b.slack_id = ${
 
 const SPENDING = new Set(["pending", "fulfilled"]);
 export const SAME_REVIEWER_BOTH_STAGES = true;
-export const QUEUE_TABS = ["t1", "t2", "changes", "approved", "rejected", "all"];
+export const QUEUE_TABS = ["t1", "fraud", "t2", "changes", "approved", "rejected", "all"];
 
-const QUEUE_FILTERS = {
-  t1: "p.status = 'submitted' AND coalesce(p.review_stage, 't1') = 't1'",
-  t2: "p.status = 'submitted' AND p.review_stage = 't2'",
+const QUEUE_STAGES = new Set(["t1", "fraud", "t2"]);
+const inQueue = (stage) => `p.status = 'submitted' AND ${queueStageSql("p")} = '${QUEUE_STAGES.has(stage) ? stage : "t1"}'`;
+
+const TAB_FILTERS = {
   changes: "p.status = 'changes'",
   approved: "p.status = 'approved'",
   rejected: "p.status = 'rejected'",
@@ -123,6 +124,7 @@ export const toProject = (r) => ({
   hackatimeProjects: r.hackatime_projects,
   status: r.status,
   reviewStage: r.status === "submitted" ? r.review_stage ?? "t1" : null,
+  queueStage: r.status === "submitted" ? queueStageOf(r) : null,
   approvedHours: hours(r.approved_hours),
   approvedShells: hours(r.approved_shells ?? 0),
   baselineShells: hours(r.baseline_shells ?? 0),
@@ -439,7 +441,7 @@ class AdminStore {
   async reviewQueue(viewer, { tab, q, flagged, unclaimed, dm, offset }) {
     const db = await this.db();
     const params = [];
-    const where = [own(QUEUE_FILTERS, tab, QUEUE_FILTERS.t1)];
+    const where = [own(TAB_FILTERS, tab, null) ?? inQueue(tab)];
     if (q) {
       params.push(like(q));
       const n = params.length;
@@ -447,14 +449,14 @@ class AdminStore {
       params.push(q);
     }
     if (dm === "failed") where.push("EXISTS (SELECT 1 FROM project_reviews pr WHERE pr.project_id = p.id AND pr.dm_status = 'failed' AND pr.created_at > now() - interval '30 days')");
-    const order = tab === "t1" || tab === "t2" ? QUEUE_ORDER : "coalesce(p.reviewed_at, p.updated_at) DESC, p.id DESC";
+    const order = QUEUE_STAGES.has(tab) ? QUEUE_ORDER : "coalesce(p.reviewed_at, p.updated_at) DESC, p.id DESC";
     const start = page(offset);
     const needsAll = flagged || unclaimed;
     const [rows, total, counts, all] = await Promise.all([
       db.query(`${PROJECT_SELECT} WHERE ${where.join(" AND ")} ORDER BY ${order} ${needsAll ? `LIMIT ${QUEUE_SCAN}` : `LIMIT ${PAGE_SIZE} OFFSET ${start}`}`, params),
       needsAll ? null : db.query(`SELECT count(*)::int AS n FROM projects p LEFT JOIN rsvps s ON s.slack_id = p.slack_id WHERE ${where.join(" AND ")}`, params),
       db.query(
-        `SELECT CASE WHEN status = 'submitted' THEN coalesce(review_stage, 't1') ELSE status END AS tab, count(*)::int AS n
+        `SELECT CASE WHEN status = 'submitted' THEN ${queueStageSql()} ELSE status END AS tab, count(*)::int AS n
          FROM projects WHERE status <> 'building' GROUP BY 1`,
       ),
       this.allProjects(db),
@@ -491,7 +493,7 @@ class AdminStore {
     const [mine, length, gaps] = await Promise.all([
       db.query(
         `SELECT id, stage, position::int, thesis_stage, thesis_phase, send_status, send_attempts FROM (
-           SELECT p.id, p.slack_id, p.thesis_stage, p.thesis_phase, t.status AS send_status, t.attempts AS send_attempts, coalesce(p.review_stage, 't1') AS stage, row_number() OVER (PARTITION BY coalesce(p.review_stage, 't1') ORDER BY ${QUEUE_ORDER}) AS position
+           SELECT p.id, p.slack_id, p.thesis_stage, p.thesis_phase, t.status AS send_status, t.attempts AS send_attempts, ${queueStageSql("p")} AS stage, row_number() OVER (PARTITION BY ${queueStageSql("p")} ORDER BY ${QUEUE_ORDER}) AS position
            FROM projects p LEFT JOIN thesis_ships t ON t.project_id = p.id WHERE p.status = 'submitted'
          ) q WHERE q.slack_id = $1`,
         [slackId],
@@ -509,8 +511,9 @@ class AdminStore {
     return {
       projects: Object.fromEntries(mine.rows.map((r) => {
         const inThesis = reviewProvider() === "thesis";
-        const stage = inThesis ? makerQueueStage(r.thesis_stage, r.thesis_phase) : r.stage;
-        return [String(r.id), { stage, position: r.position, waitMinutes: waitMinutes({ stage, position: r.position, perReview }), ...(inThesis && { thesis: { ...makerThesisLabel(r.thesis_stage, r.thesis_phase), ...sendState(r.send_status, r.send_attempts) } }) }];
+        // the fraud squad works outside this queue, so a place in line or a wait would be made up
+        const spot = r.stage === "fraud" ? { position: null, waitMinutes: null } : { position: r.position, waitMinutes: waitMinutes({ stage: r.stage, position: r.position, perReview }) };
+        return [String(r.id), { stage: r.stage, ...spot, ...(inThesis && { thesis: { ...makerThesisLabel(r.thesis_stage, r.thesis_phase), ...sendState(r.send_status, r.send_attempts) } }) }];
       })),
       queue: { length: length.rows[0].n, busy: length.rows[0].n >= BUSY_QUEUE_LENGTH, perReviewMinutes: perReview },
     };
@@ -524,7 +527,7 @@ class AdminStore {
       `UPDATE projects SET review_claimed_by = $1, review_claimed_at = now()
        WHERE id = (
          SELECT p.id FROM projects p
-         WHERE ${QUEUE_FILTERS[stage]} AND p.slack_id <> $1
+         WHERE ${inQueue(stage)} AND p.slack_id <> $1
            AND (p.review_claimed_by IS NULL OR p.review_claimed_by = $1 OR p.review_claimed_at < now() - make_interval(mins => $2))
            AND (NOT $3 OR NOT EXISTS (SELECT 1 FROM project_reviews r WHERE r.project_id = p.id AND r.stage = 't1' AND r.decision = 'approved' AND r.reviewer_slack_id = $1))
          ORDER BY ${QUEUE_ORDER}
@@ -552,7 +555,7 @@ class AdminStore {
     if (!found.rows[0] || (found.rows[0].status === "building" && !admin)) throw new StoreError(404, "project not found");
     const project = toProject(found.rows[0]);
     const related = relatedProjects(project, all);
-    const stage = project.status === "submitted" ? project.reviewStage : null;
+    const stage = project.queueStage;
     const [maker, makerProjects, queue, total, unified] = await Promise.all([
       db.query("SELECT at FROM rsvps WHERE slack_id = $1", [project.user.slackId]),
       db.query("SELECT id, name, status, approved_hours, reviewed_at FROM projects WHERE slack_id = $1 AND id <> $2 AND ($3 OR status <> 'building') ORDER BY created_at DESC LIMIT 50", [project.user.slackId, id, admin]),
@@ -560,13 +563,13 @@ class AdminStore {
         ? db.query(
             `SELECT position::int, prev, next FROM (
                SELECT p.id, row_number() OVER w AS position, lag(p.id) OVER w AS prev, lead(p.id) OVER w AS next
-               FROM projects p WHERE ${QUEUE_FILTERS[stage]}
+               FROM projects p WHERE ${inQueue(stage)}
                WINDOW w AS (ORDER BY ${QUEUE_ORDER})
              ) q WHERE q.id = $1`,
             [id],
           )
         : null,
-      db.query(`SELECT count(*)::int AS n FROM projects p WHERE ${QUEUE_FILTERS[stage ?? "t1"]}`),
+      db.query(`SELECT count(*)::int AS n FROM projects p WHERE ${inQueue(stage)}`),
       unifiedPushFor(id).catch(() => null),
     ]);
     const balance = await balanceWith(db, project.user.slackId);
@@ -664,7 +667,7 @@ class AdminStore {
   async nextForReview(db, viewer, skip, stage) {
     const { rows } = await db.query(
       `SELECT p.id FROM projects p
-       WHERE ${QUEUE_FILTERS[stage]} AND p.id <> $2 AND p.slack_id <> $1
+       WHERE ${inQueue(stage)} AND p.id <> $2 AND p.slack_id <> $1
          AND (p.review_claimed_by IS NULL OR p.review_claimed_by = $1 OR p.review_claimed_at < now() - make_interval(mins => $3))
        ORDER BY ${QUEUE_ORDER} LIMIT 1`,
       [viewer, skip, CLAIM_MINUTES],

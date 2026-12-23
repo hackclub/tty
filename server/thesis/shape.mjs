@@ -89,7 +89,7 @@ export function projectSummary(p, extra) {
     title: p.name,
     owner: person(p.user.slackId, p.user.name),
     status: p.status,
-    stage: p.reviewStage ?? null,
+    stage: p.queueStage ?? null,
     approved_hours: p.approvedHours,
     tracked_hours: p.trackedHours ?? null,
     code_url: p.codeUrl,

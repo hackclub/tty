@@ -1,7 +1,7 @@
 import { ACTIVE_REFERRAL_HOURS, StoreError } from "./app-store.mjs";
 import { adminStore, PAGE_SIZE } from "./admin-store.mjs";
 import { getRates } from "./rates.mjs";
-import { thesisMode } from "./thesis/mode.mjs";
+import { queueStageSql, thesisMode } from "./thesis/mode.mjs";
 import { listHoursHolds } from "./thesis/hours-hold.mjs";
 
 export const RANGES = { "7d": 7, "30d": 30, all: null };
@@ -38,18 +38,18 @@ const DAYS = "WITH days AS (SELECT to_char(d, 'YYYY-MM-DD') AS day FROM generate
 
 const ORDER_VALUE = `coalesce(value_cents, round(hours * 100))`;
 
-const FURTHEST = `max(CASE
+const furthest = () => `max(CASE
   WHEN status = 'approved' THEN 6
-  WHEN status = 'submitted' AND review_stage = 't2' THEN 5
+  WHEN status = 'submitted' AND ${queueStageSql()} = 't2' THEN 5
   WHEN status = 'submitted' THEN 4
   WHEN status = 'changes' THEN 3
   WHEN status = 'rejected' THEN 2
   ELSE 1 END)`;
 export const FURTHEST_LABELS = ["none", "building", "rejected", "changes", "t1", "t2", "approved"];
 
-const PROJECT_TOTALS = `SELECT slack_id, count(*)::int AS projects,
+const projectTotals = () => `SELECT slack_id, count(*)::int AS projects,
   coalesce(sum(approved_hours) FILTER (WHERE status = 'approved' OR is_update), 0) AS approved,
-  ${FURTHEST} AS furthest
+  ${furthest()} AS furthest
   FROM projects GROUP BY slack_id`;
 
 const cache = new Map();
@@ -104,11 +104,11 @@ export function analytics(range) {
       ),
       db.query(`SELECT count(*)::int AS n FROM rsvps WHERE at < ${FROM_START}`, [start]),
       db.query(
-        `${DAYS}, p AS (SELECT ${utcDay("created_at")} AS day, status, review_stage FROM projects WHERE created_at >= ${FROM_START})
+        `${DAYS}, p AS (SELECT ${utcDay("created_at")} AS day, status, ${queueStageSql()} AS stage FROM projects WHERE created_at >= ${FROM_START})
          SELECT days.day,
            (count(p.day) FILTER (WHERE p.status = 'building'))::int AS building,
-           (count(p.day) FILTER (WHERE p.status = 'submitted' AND coalesce(p.review_stage, 't1') = 't1'))::int AS t1,
-           (count(p.day) FILTER (WHERE p.status = 'submitted' AND p.review_stage = 't2'))::int AS t2,
+           (count(p.day) FILTER (WHERE p.status = 'submitted' AND p.stage <> 't2'))::int AS t1,
+           (count(p.day) FILTER (WHERE p.status = 'submitted' AND p.stage = 't2'))::int AS t2,
            (count(p.day) FILTER (WHERE p.status = 'changes'))::int AS changes,
            (count(p.day) FILTER (WHERE p.status = 'approved'))::int AS approved,
            (count(p.day) FILTER (WHERE p.status = 'rejected'))::int AS rejected
@@ -253,10 +253,11 @@ export function dashboard(range) {
       ),
       db.query(
         `SELECT
-           (count(*) FILTER (WHERE status = 'submitted' AND coalesce(review_stage, 't1') = 't1'))::int AS t1,
-           min(coalesce(submitted_at, updated_at)) FILTER (WHERE status = 'submitted' AND coalesce(review_stage, 't1') = 't1') AS t1_oldest,
-           (count(*) FILTER (WHERE status = 'submitted' AND review_stage = 't2'))::int AS t2,
-           min(coalesce(submitted_at, updated_at)) FILTER (WHERE status = 'submitted' AND review_stage = 't2') AS t2_oldest,
+           (count(*) FILTER (WHERE status = 'submitted' AND ${queueStageSql()} = 't1'))::int AS t1,
+           min(coalesce(submitted_at, updated_at)) FILTER (WHERE status = 'submitted' AND ${queueStageSql()} = 't1') AS t1_oldest,
+           (count(*) FILTER (WHERE status = 'submitted' AND ${queueStageSql()} = 'fraud'))::int AS fraud,
+           (count(*) FILTER (WHERE status = 'submitted' AND ${queueStageSql()} = 't2'))::int AS t2,
+           min(coalesce(submitted_at, updated_at)) FILTER (WHERE status = 'submitted' AND ${queueStageSql()} = 't2') AS t2_oldest,
            (count(*) FILTER (WHERE status = 'changes'))::int AS changes
          FROM projects WHERE status IN ('submitted', 'changes')`,
       ),
@@ -340,7 +341,7 @@ export function dashboard(range) {
         metric("spent", "Shells spent", hours(m.spent), hours(m.spent_prev), "shells"),
         metric("orders", "Orders placed", m.orders, m.orders_prev, "count"),
       ],
-      queues: { t1: q.t1, t2: q.t2, changes: q.changes, orders: o.pending, unified: pushes ? pushes.rows[0] : null, thesisShipFailed: shipFailed ? shipFailed.rows[0].n : null },
+      queues: { t1: q.t1, fraud: q.fraud, t2: q.t2, changes: q.changes, orders: o.pending, unified: pushes ? pushes.rows[0] : null, thesisShipFailed: shipFailed ? shipFailed.rows[0].n : null },
       attention,
       trend: trend.rows,
       activity: activity.rows.map((r) => ({
@@ -373,7 +374,7 @@ function signupWhere({ q, filters }) {
 const SIGNUP_FROM = `FROM rsvps s
   LEFT JOIN referrals r ON r.referred_slack_id = s.slack_id
   LEFT JOIN rsvps rs ON rs.slack_id = r.referrer_slack_id
-  LEFT JOIN (${PROJECT_TOTALS}) p ON p.slack_id = s.slack_id
+  LEFT JOIN (${projectTotals()}) p ON p.slack_id = s.slack_id
   LEFT JOIN hackatime_tokens t ON t.slack_id = s.slack_id
   LEFT JOIN identities i ON i.slack_id = s.slack_id`;
 
@@ -558,7 +559,7 @@ export async function referrerDetail(slackId) {
     db.query("SELECT s.name, s.at, c.code FROM referral_codes c FULL JOIN rsvps s ON s.slack_id = c.slack_id WHERE coalesce(c.slack_id, s.slack_id) = $1", [slackId]),
     db.query(
       `SELECT r.referred_slack_id, r.at, s.name, s.at AS joined_at, coalesce(p.projects, 0) AS projects, coalesce(p.approved, 0) AS approved, coalesce(p.furthest, 0) AS furthest
-       FROM referrals r LEFT JOIN rsvps s ON s.slack_id = r.referred_slack_id LEFT JOIN (${PROJECT_TOTALS}) p ON p.slack_id = r.referred_slack_id
+       FROM referrals r LEFT JOIN rsvps s ON s.slack_id = r.referred_slack_id LEFT JOIN (${projectTotals()}) p ON p.slack_id = r.referred_slack_id
        WHERE r.referrer_slack_id = $1 ORDER BY coalesce(p.approved, 0) >= $2 DESC, r.at DESC LIMIT 500`,
       [slackId, ACTIVE_REFERRAL_HOURS],
     ),

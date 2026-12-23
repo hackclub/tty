@@ -28,8 +28,22 @@ export function statusAsDelivery(status) {
   };
 }
 
+// a stage event that never arrived leaves the project showing an old stage, so an open ship's stage is
+// copied from its status. the sequence is not stored: a delivery still being retried must apply as usual
+async function repairStage(db, project, status) {
+  if (!status || status.decision || status.id !== project.thesis_ship_id || typeof status.phase !== "string") return false;
+  if (!Number.isInteger(status.sequence) || status.sequence < project.thesis_sequence) return false;
+  const { rowCount } = await db.query(
+    `UPDATE projects SET thesis_phase = $2, thesis_stage = $3
+     WHERE id = $1 AND status = 'submitted' AND thesis_ship_id = $4 AND thesis_sequence <= $5
+       AND (thesis_phase IS DISTINCT FROM $2 OR thesis_stage IS DISTINCT FROM $3)`,
+    [project.id, status.phase, typeof status.stage === "string" ? status.stage : null, status.id, status.sequence],
+  );
+  return rowCount > 0;
+}
+
 export async function syncOnce({ config = ingestConfig(), appUrl = process.env.APP_URL ?? "" } = {}) {
-  const out = { checked: 0, applied: 0, skipped: 0, failed: 0 };
+  const out = { checked: 0, applied: 0, repaired: 0, skipped: 0, failed: 0 };
   if (!thesisMode() || config.missing.length) return out;
   const db = await appStore.db();
   const { rows } = await db.query(
@@ -43,6 +57,10 @@ export async function syncOnce({ config = ingestConfig(), appUrl = process.env.A
     out.checked += 1;
     try {
       const status = await readStatus({ shipId: project.thesis_ship_id }, config);
+      if (await repairStage(db, project, status)) {
+        out.repaired += 1;
+        continue;
+      }
       const body = statusAsDelivery(status);
       if (!body || body.sequence <= project.thesis_sequence) {
         out.skipped += 1;

@@ -23,7 +23,7 @@ type Project = {
   challengeMultiplier?: number | null;
   isUpdate?: boolean;
   updates?: number;
-  queue?: { stage: "t1" | "t2"; position: number; waitMinutes: number; thesis?: { stage: string | null; phase: string | null; sendState?: "failed" | "waiting" } } | null;
+  queue?: { stage: "t1" | "fraud" | "t2"; position: number | null; waitMinutes: number | null; thesis?: { stage: string | null; phase: string | null; sendState?: "failed" | "waiting" } } | null;
   updatedAt: string;
 };
 
@@ -38,8 +38,9 @@ function queueLine(project: Project) {
   if (sendState === "failed") return "not sent to review yet, staff have been notified";
   if (sendState === "waiting") return "sending to review, will retry automatically";
   const stageLabel = project.queue.thesis?.phase ?? project.queue.thesis?.stage;
-  const position = `queue #${project.queue.position} (${project.queue.stage}), ${formatWait(project.queue.waitMinutes)}`;
-  return stageLabel ? `${position}, review status: ${stageLabel}` : position;
+  const { position, waitMinutes, stage } = project.queue;
+  const place = position === null || waitMinutes === null ? "" : `queue #${position} (${stage}), ${formatWait(waitMinutes)}`;
+  return [place, stageLabel && `review status: ${stageLabel}`].filter(Boolean).join(", ");
 }
 
 function challengeLine(project: Project, challenges: Challenge[]) {

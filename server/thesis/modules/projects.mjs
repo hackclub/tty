@@ -1,6 +1,7 @@
 import { PROJECT_STATUSES, adminStore } from "../../admin-store.mjs";
 import { choice, conflict, notFound, text } from "../fields.mjs";
 import { listHoursHolds, releaseHoursHold } from "../hours-hold.mjs";
+import { queueStageOf } from "../mode.mjs";
 import { activityEntry, iso, pageBody, person, projectExtras, projectSummary, revertShortfall } from "../shape.mjs";
 
 export const meta = { projects: { statuses: PROJECT_STATUSES, actionOrder: ["list", "get", "allow_reship", "hours_holds", "release_hours_hold"] } };
@@ -59,7 +60,7 @@ async function detail(id) {
       name: r.name,
       user: { slackId: r.slack_id, name: r.user_name },
       status: r.status,
-      reviewStage: r.status === "submitted" ? r.review_stage ?? "t1" : null,
+      queueStage: r.status === "submitted" ? queueStageOf(r) : null,
       approvedHours: Math.round(Number(r.approved_hours) * 100) / 100,
       trackedHours: r.tracked_hours === null ? null : Number(r.tracked_hours),
       codeUrl: r.code_url,

@@ -40,7 +40,7 @@ export const reviewTools = [
     name: "list_review_queue",
     makerText: true,
     title: "List the review queue",
-    description: "Lists projects waiting in a review stage (t1 or t2) or finished (changes, approved, rejected, all), oldest first for t1 and t2, with flags, claim holder and per-tab counts. Read only.",
+    description: "Lists projects waiting in a review stage (t1, fraud or t2) or finished (changes, approved, rejected, all), oldest first for the stages, with flags, claim holder and per-tab counts. Read only.",
     minRole: "reviewer",
     input: {
       tab: z.enum(QUEUE_TABS).default("t1"),

@@ -823,25 +823,60 @@ test("securityConfigProblems reports missing and equal Thesis secrets", () => {
   assert.deepEqual(securityConfigProblems({ ...base, REVIEW_PROVIDER: "tty" }), []);
 });
 
-test("the maker's queue estimate shows a maker-safe Thesis stage, never the fraud stage", async () => {
+test("the maker's queue estimate names the Thesis stage the ship is at", async () => {
   const project = await makeProject({ slackId: "UFAKETHS012" });
   await db.query("UPDATE projects SET thesis_stage = 'fraud', thesis_phase = 'fraud_review' WHERE id = $1", [project.id]);
   const status = await adminStore.queueStatus("UFAKETHS012");
   const shown = status.projects[String(project.id)];
-  assert.deepEqual(shown.thesis, { stage: "in review", phase: "in review" });
-  assert.equal(JSON.stringify(shown).includes("fraud"), false);
+  assert.deepEqual(shown, { stage: "fraud", position: null, waitMinutes: null, thesis: { stage: "fraud review", phase: "fraud review" } });
   await db.query("UPDATE projects SET thesis_stage = 't2', thesis_phase = 'under_review' WHERE id = $1", [project.id]);
   assert.deepEqual((await adminStore.queueStatus("UFAKETHS012")).projects[String(project.id)].thesis, { stage: "final review", phase: "final review" });
 });
 
-test("a ship at fraud never shows as the second review queue", async () => {
+test("a ship at fraud shows in neither review queue, whatever tty's own stage says", async () => {
   const project = await makeProject({ slackId: "UFAKETHS013" });
   await db.query("UPDATE projects SET review_stage = 't2', thesis_stage = 'fraud', thesis_phase = 'fraud_review' WHERE id = $1", [project.id]);
   const shown = (await adminStore.queueStatus("UFAKETHS013")).projects[String(project.id)];
-  assert.equal(shown.stage, "t1");
-  assert.deepEqual(shown.thesis, { stage: "in review", phase: "in review" });
+  assert.equal(shown.stage, "fraud");
+  const tabs = async () => {
+    const seen = [];
+    for (const tab of ["t1", "fraud", "t2"]) {
+      const found = await adminStore.reviewQueue("UREVIEWER", { tab, q: String(project.id), offset: 0 });
+      if (found.projects.some((p) => p.id === String(project.id))) seen.push(tab);
+    }
+    return seen;
+  };
+  assert.deepEqual(await tabs(), ["fraud"]);
+  assert.equal((await adminStore.reviewDetail("UREVIEWER", String(project.id), { role: "admin" })).queue.stage, "fraud");
   await db.query("UPDATE projects SET thesis_stage = 't2', thesis_phase = 'under_review' WHERE id = $1", [project.id]);
-  assert.equal((await adminStore.queueStatus("UFAKETHS013")).projects[String(project.id)].stage, "t2");
+  const second = (await adminStore.queueStatus("UFAKETHS013")).projects[String(project.id)];
+  assert.equal(second.stage, "t2");
+  assert.equal(typeof second.position, "number");
+  assert.deepEqual(await tabs(), ["t2"]);
+});
+
+test("the status poll repairs an open ship's stage after a lost event, without storing the sequence", async () => {
+  const project = await makeProject({ slackId: "UFAKETHS015", shipId: "TH-51" });
+  await db.query("UPDATE projects SET submitted_at = now() - interval '7 hours', thesis_phase = 'processing', thesis_sequence = 2 WHERE id = $1", [project.id]);
+  let status = { id: "TH-51", external_id: String(project.id), version: 1, phase: "fraud_review", stage: "fraud", decision: null, sequence: 3 };
+  const out = await stub(() => ({ status: 200, json: status }));
+  const config = { url: out.url, secret: INGEST_SECRET, missing: [] };
+  try {
+    assert.equal((await syncOnce({ config })).repaired, 1);
+    let after = await row(project.id);
+    assert.deepEqual([after.thesis_phase, after.thesis_stage, after.thesis_sequence, after.status], ["fraud_review", "fraud", 2, "submitted"]);
+    assert.equal((await syncOnce({ config })).repaired, 0);
+
+    status = { ...status, phase: "under_review", stage: "t2", sequence: 1 };
+    assert.equal((await syncOnce({ config })).repaired, 0);
+    status = { ...status, id: "TH-52", sequence: 9 };
+    assert.equal((await syncOnce({ config })).repaired, 0);
+    after = await row(project.id);
+    assert.equal(after.thesis_phase, "fraud_review");
+  } finally {
+    await out.close();
+    await db.query("UPDATE projects SET submitted_at = now() WHERE id = $1", [project.id]);
+  }
 });
 
 test("the ingest signer matches a hand-computed HMAC and never repeats a signature", () => {
