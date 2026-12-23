@@ -203,6 +203,26 @@ test("a malformed percent escape in the screenshot name doesn't break the Unifie
   assert.equal(build("https://shots.example.org/my%20app.png").fields[UNIFIED_FIELDS.screenshot][0].filename, "my app.png");
 });
 
+test("rounding approved hours down for Unified is not a deflation, a real cut still needs a reason", () => {
+  const birthday = new Date(Date.now() - 15 * 365.25 * 86_400_000).toISOString().slice(0, 10);
+  const build = (approvedHours, trackedHours, deflationReason = "") =>
+    buildUnifiedFields({
+      project: { id: 1, name: "tool", code_url: "https://github.com/alice/tool", demo_url: "https://alice.example.org", screenshot_url: "https://shots.example.org/app.png", description: "a terminal app", hackatime_projects: ["tool"] },
+      review: { approvedHours, trackedHours, deflationReason, technicalNotes: "a custom renderer", hackatimeUserId: "42", previousHours: null, reviewedAt: new Date() },
+      identity: { firstName: "A", lastName: "B", email: "a@example.org", birthday, addressLine1: "1 Main St", city: "X", state: "Y", postalCode: "1", country: "US", updatedAt: new Date().toISOString(), verificationStatus: "verified", yswsEligible: true },
+      hackatimeRanges: "tool 1/1/2026-1/2/2026",
+      recordKey: "a".repeat(32),
+    });
+  for (const hours of [10.15, 10.19]) {
+    const rounded = build(hours, hours);
+    assert.deepEqual(rounded.errors, []);
+    assert.equal(rounded.fields[UNIFIED_FIELDS.hours], 10.1);
+    assert.equal(rounded.fields[UNIFIED_FIELDS.deflation], undefined);
+  }
+  assert.deepEqual(build(3.71, 4.44).errors, ["hours were deflated from 4.44 to 3.7 without a deflation reason"]);
+  assert.equal(build(3.71, 4.44, "cut 43m").fields[UNIFIED_FIELDS.deflation], "Deflated from 4.44 hours to 3.7 hours. cut 43m");
+});
+
 test("schema init rewrites referral reward reasons without names, and only rows that differ", async () => {
   const passive = "referral reward: someone signed up through your link";
   const active = "referral reward: someone you referred got a project approved";

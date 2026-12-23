@@ -332,7 +332,7 @@ export function buildUnifiedFields({ project, review, identity, hackatimeRanges:
   if (!technicalNotes) errors.push("the final review has no technical notes (Specific Technical Features is required)");
   else if (technicalNotes.toLowerCase() === clean(project.description).toLowerCase()) errors.push("the technical notes repeat the description; they must name specific technical features");
   const trackedHours = review.trackedHours;
-  const deflated = trackedHours !== null && approvedHours !== null && trackedHours - approvedHours >= HOURS_EPSILON;
+  const deflated = trackedHours !== null && approvedHours !== null && trackedHours - roundHours(review.approvedHours) >= HOURS_EPSILON;
   const deflationReason = clean(review.deflationReason);
   if (deflated && !deflationReason) errors.push(`hours were deflated from ${formatHours(trackedHours)} to ${formatHours(approvedHours)} without a deflation reason`);
   const hackatimeUserId = clean(review.hackatimeUserId) || clean(fetchedHackatimeId);
