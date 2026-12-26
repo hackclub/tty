@@ -81,7 +81,10 @@ export function approvalFields(body, { challengeHours = null, description = "" }
     .map(([name, from, to]) => (from && to ? `${name} ${from}-${to}` : name))
     .join(", ");
   const additional = list(block.additional).join("\n");
-  const hoursReasoning = text(handbook.hours_reasoning);
+  const hoursReasoning = [
+    text(handbook.hours_justification) || text(block.hours_justification),
+    text(handbook.hours_reasoning) || text(block.ai_justification),
+  ].filter(Boolean).join("\n");
   const technical = text(handbook.technical_features) || list(block.technical_features).join("; ") || text(description);
   return {
     trackedHours,
