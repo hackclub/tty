@@ -1,4 +1,4 @@
-import { MAX_ADJUSTMENT, appStore, balanceWith, insertAdjustment, lockBalance, StoreError } from "./app-store.mjs";
+import { ACTIVE_REFERRAL_HOURS, MAX_ADJUSTMENT, appStore, balanceWith, insertAdjustment, lockBalance, StoreError } from "./app-store.mjs";
 import { ACTIVE_REFERRAL_REASON, afterCommit, applyReviewDecision, assertMakerNotBanned, challengeOutstanding, grantReferralReward, hours, keepsApprovedVersion, writeLog } from "./thesis/review-effects.mjs";
 import { REVIEW_IN_THESIS, makerThesisLabel, queueStageOf, queueStageSql, reviewProvider } from "./thesis/mode.mjs";
 import { setBannedLocally } from "./bans.mjs";
