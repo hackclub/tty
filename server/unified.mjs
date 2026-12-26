@@ -4,7 +4,7 @@ import { appStore } from "./app-store.mjs";
 import { HackatimeError, hackatimeProjectRanges } from "./hackatime.mjs";
 import { identityFor, identityStale } from "./identity-store.mjs";
 import { hostIsPublic, resolvesPublic, safeGet } from "./safe-fetch.mjs";
-import { repoKey } from "./repo-host.mjs";
+import { rawFileUrl, repoKey } from "./repo-host.mjs";
 import { unifiedStore } from "./unified-store.mjs";
 
 export const IDENTITY_FIELDS = {
@@ -143,8 +143,8 @@ export function screenshotUrlProblem(raw) {
 export async function probeScreenshot(raw, { resolve } = {}) {
   const problem = screenshotUrlProblem(raw);
   if (problem) return problem;
-  let url = new URL(clean(raw));
-  if (STILL_IMAGE.has(extensionOf(url))) return null;
+  let url = new URL(rawFileUrl(raw));
+  const named = STILL_IMAGE.has(extensionOf(url));
   for (let hop = 0; hop < 4; hop++) {
     let ok;
     try {
@@ -157,7 +157,8 @@ export async function probeScreenshot(raw, { resolve } = {}) {
     try {
       res = await safeGet(url, { headers: { "user-agent": "tty-unified-check", range: "bytes=0-0" }, timeoutMs: 5000, maxBytes: 1024, resolve });
     } catch (err) {
-      return err?.code === "EPRIVATE" ? `screenshot must be on a public host, ${url.hostname} isn't` : "screenshot URL couldn't be fetched";
+      if (err?.code === "EPRIVATE") return `screenshot must be on a public host, ${url.hostname} isn't`;
+      throw new PushError("screenshot URL couldn't be fetched", { transient: true });
     }
     const location = res.headers.location;
     if (res.status >= 300 && res.status < 400 && location) {
@@ -166,9 +167,11 @@ export async function probeScreenshot(raw, { resolve } = {}) {
       if (!hostIsPublic(url.hostname) || url.username || url.password) return `screenshot must be on a public host, ${url.hostname} isn't`;
       continue;
     }
+    if (res.status === 429 || res.status >= 500) throw new PushError(`screenshot URL answered ${res.status}`, { transient: true });
     if (res.status < 200 || res.status >= 300) return `screenshot URL answered ${res.status}`;
     const type = String(res.headers["content-type"] ?? "").split(";")[0].trim().toLowerCase();
     if (type === "image/gif") return "screenshot can't be a GIF, use a still image";
+    if (named && type === "application/octet-stream") return null;
     if (!type.startsWith("image/") || type === "image/svg+xml") return `screenshot must be an image, the URL serves ${type || "an unknown type"}`;
     return null;
   }
@@ -176,7 +179,7 @@ export async function probeScreenshot(raw, { resolve } = {}) {
 }
 
 function screenshotAttachment(raw) {
-  const url = new URL(clean(raw));
+  const url = new URL(rawFileUrl(raw));
   const name = url.pathname.split("/").filter(Boolean).at(-1) ?? "";
   const ext = extensionOf(url);
   if (!STILL_IMAGE.has(ext)) return [{ url: url.href, filename: "screenshot.png" }];

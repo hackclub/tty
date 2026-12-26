@@ -16,7 +16,7 @@ import { thesisMode } from "./thesis/mode.mjs";
 import { kickThesisShipWorker } from "./thesis/ship-queue.mjs";
 import { activeChallenges, runningChallenge } from "./challenges.mjs";
 import { forgetGalleryProject } from "./gallery.mjs";
-import { BUSY_MESSAGE, cachedInspectRepo, repoRecord, shipMessage, shipProblems } from "./repo-host.mjs";
+import { BUSY_MESSAGE, cachedInspectRepo, rawFileUrl, repoRecord, shipMessage, shipProblems } from "./repo-host.mjs";
 
 function identityReason(status) {
   if (status.complete && !identityStale(status.checkedAt) && status.verificationStatus === "verified") return null;
@@ -128,7 +128,7 @@ function aiFields(body) {
 }
 
 function screenshotLink(value) {
-  const url = link(value, "screenshot");
+  const url = rawFileUrl(link(value, "screenshot"));
   const problem = url && screenshotUrlProblem(url);
   if (problem) throw new BadRequest(problem);
   return url;

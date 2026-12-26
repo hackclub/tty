@@ -69,6 +69,22 @@ export function repoKey(raw) {
   }
 }
 
+export function rawFileUrl(raw) {
+  const value = String(raw ?? "").trim();
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    return value;
+  }
+  const host = DOMAINS[url.hostname.toLowerCase().replace(/^www\./, "")];
+  if (!host || url.protocol !== "https:" || url.username || url.password || url.port) return value;
+  const github = host === "github" && /^\/([^/]+)\/([^/]+)\/(?:blob|raw)\/([^/]+\/.+)$/.exec(url.pathname);
+  if (github) return `https://raw.githubusercontent.com/${github[1]}/${github[2]}/${github[3]}`;
+  const path = host === "gitlab" ? url.pathname.replace("/-/blob/", "/-/raw/") : host === "codeberg" ? url.pathname.replace(/^(\/[^/]+\/[^/]+)\/src\/(branch|tag|commit)\//, "$1/raw/$2/") : url.pathname;
+  return path === url.pathname ? value : `${url.origin}${path}`;
+}
+
 export const hostName = (host) => HOST_NAMES[host] ?? host;
 
 export function commitUrl(ref, sha) {

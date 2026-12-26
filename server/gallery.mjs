@@ -1,5 +1,6 @@
 import { appStore } from "./app-store.mjs";
 import { clientIp, createRateLimiter, json, send } from "./http.mjs";
+import { rawFileUrl } from "./repo-host.mjs";
 import { hostIsPublic, safeGet } from "./safe-fetch.mjs";
 import { screenshotUrlProblem } from "./unified.mjs";
 
@@ -80,7 +81,7 @@ function sniff(body) {
 
 async function fetchImage(raw) {
   if (screenshotUrlProblem(raw)) return null;
-  let url = new URL(raw);
+  let url = new URL(rawFileUrl(raw));
   for (let hop = 0; hop <= MAX_HOPS; hop++) {
     const res = await safeGet(url, { headers: { "user-agent": "tty-gallery", accept: "image/png,image/jpeg,image/webp" }, timeoutMs: 6000, maxBytes: IMAGE_MAX_BYTES });
     const location = res.headers.location;
