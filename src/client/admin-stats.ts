@@ -5,7 +5,7 @@ type Named = { key: string; value: number | null; previous: number | null };
 type Period = { range: string; hourly: boolean; from: string; to: string; prev: { from: string; to: string } | null };
 type Since = { traffic: string | null; sources: string | null; referralVisits: string | null; signups: string | null; signupSources: string | null };
 type Base = { period: Period; since: Since };
-type Progress = { signups: number; withCode: number; hackatime: number; created: number; shipped: number; approved: number };
+type Progress = { signups: number; referred: number; hackatime: number; created: number; shipped: number; approved: number };
 type Overview = Base & { numbers: Named[]; days: Bucket[] };
 type Source = Progress & { key: string; label: string; names: string[]; visitors: number };
 type Link = Progress & { source: string; medium: string; campaign: string; folded: boolean; views: number; visitors: number };
@@ -67,8 +67,9 @@ const params = (extra: Record<string, string> = {}) => {
 };
 const csv = (table: string) => h("a", { class: "link", href: `/api/admin/export?${params({ table })}`, download: "", "aria-label": `Download ${table} as CSV` }, "CSV");
 
-function change({ value, previous }: Named, hasPrevious: boolean) {
+function change({ value, previous }: Named, hasPrevious: boolean, from?: string | null) {
   if (value === null) return "not measured yet";
+  if (from) return `counted from ${longDay(from)}`;
   if (!hasPrevious) return "";
   if (previous === null) return "";
   if (previous < MIN_FOR_PERCENT) return `was ${count(previous)}`;
@@ -76,12 +77,12 @@ function change({ value, previous }: Named, hasPrevious: boolean) {
   return `${percent > 0 ? "+" : ""}${percent}%, was ${count(previous)}`;
 }
 
-function figures(numbers: Named[], labels: Record<string, string>, hasPrevious: boolean) {
+function figures(numbers: Named[], labels: Record<string, string>, hasPrevious: boolean, from: Record<string, string | null> = {}) {
   return h(
     "dl",
     { class: "figures" },
     ...numbers.map((number) =>
-      h("div", {}, h("dt", {}, labels[number.key] ?? number.key), h("dd", {}, number.value === null ? "-" : count(number.value)), h("dd", { class: "was" }, change(number, hasPrevious))),
+      h("div", {}, h("dt", {}, labels[number.key] ?? number.key), h("dd", {}, number.value === null ? "-" : count(number.value)), h("dd", { class: "was" }, change(number, hasPrevious, from[number.key]))),
     ),
   );
 }
@@ -142,6 +143,8 @@ function block({ title, note, columns, rows, empty, table }: Block) {
 const endsNow = (period: Period) => Date.parse(period.to) >= Date.now() - 60_000;
 const startsBefore = (period: Period, since: string | null) => Boolean(since) && period.from.slice(0, 10) < (since as string);
 
+const lateStart = (period: Period, since: string | null) => (startsBefore(period, since) ? since : null);
+
 const OVERVIEW_LABELS = { visitors: "Visitors", signups: "Signups", referred: "Signups by referral", shipped: "Projects shipped", approved: "Projects approved", orders: "Orders" };
 
 function periodText({ period, numbers }: Overview) {
@@ -157,7 +160,7 @@ function overview(data: Overview) {
   document.querySelector("[data-period]")!.textContent = periodText(data);
   const since = data.since.traffic;
   return [
-    figures(data.numbers, OVERVIEW_LABELS, Boolean(data.period.prev)),
+    figures(data.numbers, OVERVIEW_LABELS, Boolean(data.period.prev), { visitors: lateStart(data.period, since) }),
     chart({
       title: "Visitors and signups",
       buckets: data.days,
@@ -177,11 +180,11 @@ function overview(data: Overview) {
 }
 
 const PROGRESS_COLUMNS: Column[] = [{ label: "Signups" }, { label: "By referral" }, { label: "Hackatime" }, { label: "Created" }, { label: "Shipped" }, { label: "Approved" }];
-const progress = (row: Progress): Cell[] => [row.signups, row.withCode, row.hackatime, row.created, row.shipped, row.approved];
+const progress = (row: Progress): Cell[] => [row.signups, row.referred, row.hackatime, row.created, row.shipped, row.approved];
 
 const GROUP_NOTES: Record<string, string> = {
   direct: "typed in, bookmarked, or the app they came from hid it",
-  unrecorded: "signed up before this was kept, or asked not to be tracked",
+  unrecorded: "from before this was kept, asked not to be tracked, or unclear",
   folded: "past the 200 biggest of a day, added together",
 };
 
@@ -283,11 +286,11 @@ function referrals(data: Referrals) {
   const since = data.since.referralVisits;
   const share = data.signups ? `${count(joined)} of ${plural(data.signups, "signup")} (${Math.round((joined / data.signups) * 100)}%) came through ${plural(data.referrers, "person", "people")}. ` : "No signups in this period. ";
   return [
-    figures(data.numbers, REFERRAL_LABELS, Boolean(data.period.prev)),
+    figures(data.numbers, REFERRAL_LABELS, Boolean(data.period.prev), { copied: lateStart(data.period, data.since.traffic), visits: lateStart(data.period, since) }),
     say(
       share,
       `Active means at least ${data.activeHours} approved hours by now. Links copied counts the copy button only. `,
-      since ? (startsBefore(data.period, since) ? `Visits with a code are counted from ${longDay(since)}.` : "") : "No visit with a code has been counted yet.",
+      since ? "" : "No visit with a code has been counted yet.",
     ),
     chart({
       title: "Referral visits and signups",
@@ -619,5 +622,6 @@ export function loadStats(next: Query) {
   query = next;
   loading?.abort();
   loading = new AbortController();
-  for (const section of document.querySelectorAll<HTMLElement>("[data-section]")) void loadSection(section, loading.signal);
+  const { signal } = loading;
+  return Promise.all([...document.querySelectorAll<HTMLElement>("[data-section]")].map((section) => loadSection(section, signal)));
 }

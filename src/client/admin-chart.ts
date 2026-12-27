@@ -60,7 +60,8 @@ function niceTop(max: number) {
 }
 
 export function chart({ title, buckets: raw, panels, hourly, endsNow, extra }: ChartOptions) {
-  const keys = Object.keys(raw[0] ?? {}).filter((key) => key !== "at");
+  if (!raw.length) return h("p", { class: "say" }, "Nothing to draw for this period.");
+  const keys = Object.keys(raw[0]).filter((key) => key !== "at");
   const weekly = raw.length > MAX_BARS;
   const buckets = weekly ? byWeek(raw, keys) : raw;
   const last = buckets.length - 1;

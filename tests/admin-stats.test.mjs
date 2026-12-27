@@ -90,7 +90,7 @@ test("every visitor has one source a day, so sources add up to visitors", async 
 test("signups follow their source and old ones are never guessed", async () => {
   const { groups, links, signups, unrecorded } = await stats("sources", window);
   const by = Object.fromEntries(groups.map((g) => [g.label, g]));
-  const pick = ({ signups, withCode, created, shipped, approved }) => [signups, withCode, created, shipped, approved];
+  const pick = ({ signups, referred, created, shipped, approved }) => [signups, referred, created, shipped, approved];
   assert.deepEqual(pick(by.Slack), [2, 1, 2, 2, 1]);
   assert.deepEqual(pick(by["No source"]), [1, 0, 0, 0, 0]);
   assert.deepEqual(pick(by["Not recorded"]), [1, 0, 0, 0, 0]);
@@ -160,6 +160,34 @@ test("exports guard against formulas", async () => {
   assert.doesNotMatch(csv, /^=/m);
   await assert.rejects(statsCsv("constructor", window), /unknown table/);
   assert.throws(() => stats("__proto__", window), /unknown section/);
+});
+
+test("a reverted approval, an update in review and an old referral are counted for what they are", async () => {
+  const { rows } = await db.query("SELECT id FROM projects WHERE slack_id = $1", [`${PREFIX}A`]);
+  const review = (stage, decision, at) =>
+    db.query("INSERT INTO project_reviews (project_id, stage, reviewer_slack_id, decision, approved_hours, technical_notes, note_to_maker, internal_note, created_at) VALUES ($1, $2, 'UFAKESTATR', $3, 3, 'notes', 'note', 'note', $4)", [rows[0].id, stage, decision, `${at}T15:00:00Z`]);
+  await person("F", END, null);
+  await db.query("INSERT INTO referrals (referred_slack_id, referrer_slack_id, at) VALUES ($1, $2, $3)", [`${PREFIX}F`, `${PREFIX}B`, `${END}T10:00:00Z`]);
+  await db.query("UPDATE projects SET status = 'submitted', is_update = true WHERE id = $1", [rows[0].id]);
+  await review("t2", "approved", START);
+  const approved = async (to) => (await stats("overview", { range: "custom", from: START, to })).numbers.find((n) => n.key === "approved").value;
+  assert.equal(await approved(NEXT), 1);
+  await review("t2", "reverted", NEXT);
+  assert.equal(await approved(START), 0);
+  const narrow = { range: "custom", from: END, to: END };
+  const { groups } = await stats("sources", narrow);
+  assert.deepEqual([groups[0].label, groups[0].signups, groups[0].referred], ["Not recorded", 1, 1]);
+  const funnel = await stats("funnel", { range: "custom", from: START, to: START });
+  assert.equal(funnel.steps.find((s) => s.key === "approved").value, 1);
+  assert.ok(funnel.steps.slice(1).every((s) => s.previous === null));
+  await db.query("DELETE FROM referrals WHERE referred_slack_id = $1", [`${PREFIX}F`]);
+  await db.query("UPDATE projects SET status = 'approved', is_update = false WHERE id = $1", [rows[0].id]);
+});
+
+test("a range older than what is kept still has a day in it", async () => {
+  const { period, days } = await stats("overview", { range: "custom", from: "2020-01-01", to: "2020-02-01" });
+  assert.equal(days.length, 1);
+  assert.ok(period.from < period.to);
 });
 
 test("a referrer opens to people with their real progress", async () => {

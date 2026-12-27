@@ -148,6 +148,7 @@ function wire() {
 }
 
 const RANGES = ["24h", "7d", "30d", "all", "custom"];
+const MAX_DAYS_BACK = 729;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const isDate = (value: string) => DATE.test(value) && !Number.isNaN(Date.parse(`${value}T00:00:00Z`));
 
@@ -170,7 +171,7 @@ function showRange(next: { range: string; from: string; to: string }) {
   url.search = new URLSearchParams(next.range === "custom" ? next : { range: next.range }).toString();
   history.replaceState(null, "", url);
   markRange(next.range);
-  loadStats(next);
+  return loadStats(next);
 }
 
 function wireRange() {
@@ -179,10 +180,11 @@ function wireRange() {
   const today = new Date().toISOString().slice(0, 10);
   field("to").max = today;
   field("from").max = today;
+  field("from").min = field("to").min = new Date(Date.now() - MAX_DAYS_BACK * 86_400_000).toISOString().slice(0, 10);
   for (const button of document.querySelectorAll<HTMLButtonElement>("button[data-range]")) {
     button.addEventListener("click", () => {
       const range = button.dataset.range!;
-      if (range !== "custom") return showRange({ range, from: "", to: "" });
+      if (range !== "custom") return void showRange({ range, from: "", to: "" });
       field("to").value ||= today;
       field("from").value ||= new Date(Date.now() - 13 * 86_400_000).toISOString().slice(0, 10);
       markRange("custom");
@@ -195,7 +197,7 @@ function wireRange() {
     const to = field("to").value;
     const problem = !isDate(from) || !isDate(to) ? "Pick both days." : from > to ? "The first day is after the last." : "";
     setError("[data-custom-error]", problem);
-    if (!problem) showRange({ range: "custom", from, to });
+    if (!problem) void showRange({ range: "custom", from, to });
   });
   const initial = rangeFromAddress();
   if (initial.range === "custom") {
@@ -234,7 +236,12 @@ function showView() {
 
 setUpSite();
 wire();
-showRange(wireRange());
+const firstLoad = showRange(wireRange());
 $('[data-section="referrals"]').append(referrerBlock());
 showView();
+let moved = false;
+for (const type of ["wheel", "touchstart", "keydown", "pointerdown"]) window.addEventListener(type, () => (moved = true), { once: true, passive: true });
+void firstLoad.then(() => {
+  if (!moved && location.hash.length > 1) document.getElementById(location.hash.slice(1))?.scrollIntoView();
+});
 window.addEventListener("hashchange", showView);

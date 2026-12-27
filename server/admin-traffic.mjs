@@ -77,6 +77,7 @@ export async function trafficPeriod(db, { range = "7d", from = "", to = "" } = {
     start = dayString(todayMs - (days - 1) * DAY_MS);
   }
   if (start < earliest) start = earliest;
+  if (end < start) end = start;
   const length = Math.round((Date.parse(`${end}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`)) / DAY_MS) + 1;
   const prevEnd = dayString(Date.parse(`${start}T00:00:00Z`) - DAY_MS);
   const prevStart = dayString(Date.parse(`${start}T00:00:00Z`) - length * DAY_MS);
@@ -103,7 +104,7 @@ export async function breakdown(db, start, end) {
 }
 
 export const PROGRESS_JOINS = `
-  LEFT JOIN (SELECT slack_id, bool_or(status <> 'building' OR submitted_at IS NOT NULL) AS shipped, bool_or(status = 'approved' OR is_update) AS approved FROM projects GROUP BY slack_id) p ON p.slack_id = c.slack_id
+  LEFT JOIN (SELECT slack_id, bool_or(status <> 'building' OR submitted_at IS NOT NULL) AS shipped, bool_or(status = 'approved') AS approved, bool_or(status = 'approved' OR is_update) AS approved_once FROM projects GROUP BY slack_id) p ON p.slack_id = c.slack_id
   LEFT JOIN hackatime_tokens t ON t.slack_id = c.slack_id
   LEFT JOIN (SELECT DISTINCT p.slack_id FROM project_reviews r JOIN projects p ON p.id = r.project_id WHERE r.stage = 't1' AND r.decision = 'approved') t1 ON t1.slack_id = c.slack_id
   LEFT JOIN (SELECT DISTINCT slack_id FROM orders WHERE status IN ('pending', 'fulfilled')) o ON o.slack_id = c.slack_id`;
@@ -114,6 +115,7 @@ export const PROGRESS_COUNTS = `count(*)::int AS signed_up,
   (count(*) FILTER (WHERE p.shipped))::int AS shipped,
   (count(*) FILTER (WHERE t1.slack_id IS NOT NULL OR p.approved))::int AS passed_t1,
   (count(*) FILTER (WHERE p.approved))::int AS approved,
+  (count(*) FILTER (WHERE p.approved_once))::int AS approved_once,
   (count(*) FILTER (WHERE o.slack_id IS NOT NULL))::int AS ordered`;
 
 export async function signupProgress(db, from, to = "infinity") {

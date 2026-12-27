@@ -116,6 +116,7 @@ table.t{width:100%;border-collapse:collapse;font-size:13.5px}
   .t.wide>tbody>tr>td:empty{display:none}
   .t.wide>tbody>tr>td[data-label]:not(:first-child)::before{content:attr(data-label);display:block;font:400 11.5px/1.4 var(--sans);color:var(--mute);white-space:normal}
   .t.wide>tbody>tr.open{padding-top:0;border-top:0}
+  .t.wide>tbody>tr.open>td{padding:0 0 6px 14px;border-left:2px solid #3b3e45}
 }
 @media (prefers-reduced-motion:reduce){.stat-body{transition:none}}`;
 

@@ -2,7 +2,7 @@ import { ACTIVE_REFERRAL_HOURS, StoreError } from "./app-store.mjs";
 import { adminStore } from "./admin-store.mjs";
 import { PROGRESS_COUNTS, PROGRESS_JOINS, breakdown, cached, dayAfter, groupMetrics, liability, signupProgress, toCsv, trafficPeriod } from "./admin-traffic.mjs";
 import { dailySource, signupSource, sourceName } from "./source-names.mjs";
-import { refreshTraffic, windowMetrics } from "./traffic.mjs";
+import { refreshTraffic, returnHosts, windowMetrics } from "./traffic.mjs";
 import { REGIONS } from "../src/lib/regions.mjs";
 
 const MINUTE_MS = 60_000;
@@ -98,7 +98,8 @@ async function countsIn(db, { from, to }) {
        (SELECT count(*) FROM rsvps WHERE ${IN_WINDOW("at")})::int AS signups,
        (SELECT count(*) FROM referrals WHERE ${IN_WINDOW("at")})::int AS referred,
        (SELECT count(*) FROM projects WHERE ${IN_WINDOW("submitted_at")})::int AS shipped,
-       (SELECT count(DISTINCT project_id) FROM project_reviews WHERE stage = 't2' AND decision = 'approved' AND ${IN_WINDOW("created_at")})::int AS approved,
+       (SELECT count(DISTINCT r.project_id) FROM project_reviews r WHERE r.stage = 't2' AND r.decision = 'approved' AND ${IN_WINDOW("r.created_at")}
+          AND NOT EXISTS (SELECT 1 FROM project_reviews later WHERE later.project_id = r.project_id AND later.cycle = r.cycle AND later.decision = 'reverted' AND later.id > r.id))::int AS approved,
        (SELECT count(*) FROM orders WHERE ${PLACED} AND ${IN_WINDOW("created_at")})::int AS orders`,
     [from, to],
   );
@@ -143,7 +144,7 @@ async function overview(query) {
   };
 }
 
-const PROGRESS = ["signups", "withCode", "hackatime", "created", "shipped", "approved"];
+const PROGRESS = ["signups", "referred", "hackatime", "created", "shipped", "approved"];
 const blankProgress = () => Object.fromEntries(PROGRESS.map((key) => [key, 0]));
 const addProgress = (target, row) => {
   for (const key of PROGRESS) target[key] += row[key];
@@ -151,11 +152,11 @@ const addProgress = (target, row) => {
 
 async function signupsBySource(db, period) {
   const { rows } = await db.query(
-    `SELECT c.signup_utm_source, c.signup_utm_medium, c.signup_utm_campaign, c.signup_referrer, c.signup_with_ref, ${PROGRESS_COUNTS}
-     FROM rsvps c ${PROGRESS_JOINS} WHERE ${IN_WINDOW("c.at")} GROUP BY 1, 2, 3, 4, 5`,
+    `SELECT c.signup_utm_source, c.signup_utm_medium, c.signup_utm_campaign, c.signup_referrer, c.signup_with_ref, count(f.referred_slack_id)::int AS referred, ${PROGRESS_COUNTS}
+     FROM rsvps c ${PROGRESS_JOINS} LEFT JOIN referrals f ON f.referred_slack_id = c.slack_id WHERE ${IN_WINDOW("c.at")} GROUP BY 1, 2, 3, 4, 5`,
     [period.from, period.to],
   );
-  return rows.map((r) => ({ ...r, signups: r.signed_up, withCode: r.signup_with_ref ? r.signed_up : 0 }));
+  return rows.map((r) => ({ ...r, signups: r.signed_up, approved: r.approved_once }));
 }
 
 const utmKey = (source, medium, campaign) => [source ?? "", medium ?? "", campaign ?? ""].join("|");
@@ -202,6 +203,7 @@ function referrerSites(daily, signups) {
     return sites.get(host);
   };
   for (const row of daily) {
+    if (returnHosts().includes(row.key)) continue;
     const site = siteFor(row.key);
     site.views += row.views;
     site.visitors += row.visitors;
@@ -272,7 +274,7 @@ async function referrals(query) {
       number("copied", event(now, "referral_link_copied"), event(before, "referral_link_copied"), traffic),
       number("visits", since.referralVisits ? event(now, "referral_visit") : null, event(before, "referral_visit"), visited),
       number("joined", counts.joined, countsBefore?.joined, program),
-      number("active", counts.active, countsBefore?.active, program),
+      number("active", counts.active, null, false),
     ],
     days: buckets(period).map((at) => ({
       at,
@@ -286,7 +288,7 @@ async function funnel(query) {
   const { db, period, since } = await context(query);
   const [now, progress, before] = await Promise.all([metricsIn(db, period), signupProgress(db, period.from, period.to), period.prev && signupProgress(db, period.prev.from, period.prev.to)]);
   const known = comparable(period, since.signups);
-  const step = (key) => ({ key, value: progress[key], previous: known ? before[key] : null });
+  const step = (key, column = key) => ({ key, value: progress[column], previous: known && key === "signed_up" ? before.signed_up : null });
   return {
     period: shownPeriod(period),
     since,
@@ -295,7 +297,7 @@ async function funnel(query) {
       landing: now.list("page").find((row) => row.key === "/")?.visitors ?? 0,
       loginStarted: now.events.login_started?.visitors ?? 0,
     },
-    steps: ["signed_up", "hackatime", "created", "shipped", "approved", "ordered"].map(step),
+    steps: [step("signed_up"), step("hackatime"), step("created"), step("shipped"), step("approved", "approved_once"), step("ordered")],
   };
 }
 
@@ -332,7 +334,8 @@ async function visits(query) {
   const [now, before] = await Promise.all([metricsIn(db, period), period.prev && metricsIn(db, period.prev)]);
   const known = comparable(period, since.traffic);
   const top = (metric) => now.list(metric, "visitors").slice(0, MAX_ROWS);
-  const events = now.list("event").map((row) => ({ ...row, previous: known ? (before.events[row.key]?.views ?? 0) : null }));
+  const counted = (key) => (key === "referral_visit" ? comparable(period, since.referralVisits) : known);
+  const events = now.list("event").map((row) => ({ ...row, previous: counted(row.key) ? (before.events[row.key]?.views ?? 0) : null }));
   return {
     period: shownPeriod(period),
     since,
@@ -354,7 +357,7 @@ export function stats(section, query) {
   return cached(`stats:${section}:${query.range}:${query.from ?? ""}:${query.to ?? ""}`, () => SECTIONS[section](query));
 }
 
-const progressColumns = ["signups", "with_referral_code", "connected_hackatime", "created", "shipped", "approved"];
+const progressColumns = ["signups", "by_referral", "connected_hackatime", "created", "shipped", "approved"];
 const progressCells = (row) => PROGRESS.map((key) => row[key]);
 const keyed = (section, list, label) => ({
   section,
