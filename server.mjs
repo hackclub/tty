@@ -31,7 +31,9 @@ import { refreshBans } from "./server/bans.mjs";
 import { startUnifiedWorker } from "./server/unified.mjs";
 import { checkHackatimeStartDate } from "./server/hackatime.mjs";
 import { assertSecureForProduction, report as envReport, summary as envSummary } from "./server/env-check.mjs";
-import { createBeacon, serverEvent, startTrafficJob } from "./server/traffic.mjs";
+import { createBeacon, createReferralVisits, serverEvent, startTrafficJob } from "./server/traffic.mjs";
+import { gatedLogin, sourceFromCookie, sourceFromLogin } from "./server/signup-source.mjs";
+import { utmValue } from "./src/lib/visit-source.mjs";
 
 const dist = fileURLToPath(new URL("./dist/", import.meta.url));
 const port = Number(process.env.PORT ?? 3000);
@@ -238,6 +240,7 @@ function login(req, res, url) {
 
   const state = randomBytes(16).toString("base64url");
   const next = safeNext(url.searchParams.get("next"));
+  const source = sourceFromLogin(req, url.searchParams);
   const target = new URL(`${HCA}/oauth/authorize`);
   target.searchParams.set("client_id", clientId);
   target.searchParams.set("redirect_uri", redirectUri(origin(req)));
@@ -251,6 +254,7 @@ function login(req, res, url) {
     "set-cookie": [
       cookieHeader("oauthState", state, AUTH_COOKIE_MAX_AGE_S),
       next ? cookieHeader("next", next, AUTH_COOKIE_MAX_AGE_S) : expiredCookie("next"),
+      source ? cookieHeader("source", source, AUTH_COOKIE_MAX_AGE_S) : expiredCookie("source"),
     ],
   });
 }
@@ -273,9 +277,18 @@ async function recordSignup(signup, ref) {
   }
 }
 
+const KEEP_REFERRER = { "referrer-policy": "strict-origin-when-cross-origin" };
+const countReferralVisit = createReferralVisits();
+
 function captureReferral(req, res, url) {
   const code = (url.searchParams.get("ref") ?? "").toLowerCase();
-  const headers = { location: "/", "cache-control": "no-store" };
+  const kept = new URLSearchParams();
+  for (const name of ["utm_source", "utm_medium", "utm_campaign"]) {
+    const value = utmValue(url.searchParams.get(name));
+    if (value) kept.set(name, value);
+  }
+  const headers = { location: kept.size ? `/?${kept}` : "/", "cache-control": "no-store", ...KEEP_REFERRER };
+  if (REFERRAL_CODE.test(code)) countReferralVisit(req);
   const existing = readCookie(req, "ref") ?? "";
   if (REFERRAL_CODE.test(code) && !REFERRAL_CODE.test(existing)) {
     headers["set-cookie"] = cookieHeader("ref", code, 30 * 24 * 60 * 60);
@@ -337,13 +350,14 @@ async function callback(req, res, url) {
       ...(Array.isArray(headers["set-cookie"]) ? headers["set-cookie"] : [headers["set-cookie"]]),
       expiredCookie("oauthState"),
       expiredCookie("next"),
+      expiredCookie("source"),
     ];
     const ref = readCookie(req, "ref") ?? "";
     if (ref) headers["set-cookie"].push(expiredCookie("ref"));
     const [slack, bulletin] = await Promise.all([
       inviteToChannel(info.slack_id),
       inviteToBulletin(info.slack_id),
-      recordSignup({ slackId: info.slack_id, name, nameSource, sub: info.sub }, ref),
+      recordSignup({ slackId: info.slack_id, name, nameSource, sub: info.sub, source: sourceFromCookie(req, readCookie(req, "source"), REFERRAL_CODE.test(ref)) }, ref),
       refreshIdentity(info.slack_id, accessToken, info),
     ]);
     await rewardPassiveReferralOnLogin(info.slack_id, process.env.APP_URL || origin(req));
@@ -434,7 +448,7 @@ const server = createServer((req, res) => {
     const url = baseUrl(req);
     if (normalizedPath(url.pathname) === null) return void send(res, 400, "bad request\n", { "content-type": "text/plain" });
     if (url.pathname === LEGACY_SUBMIT || url.pathname.startsWith(`${LEGACY_SUBMIT}/`)) {
-      return void send(res, 302, "", { location: "/me/projects", "cache-control": "no-store" });
+      return void send(res, 302, "", { location: "/me/projects", "cache-control": "no-store", ...KEEP_REFERRER });
     }
     if (isThesisPath(url.pathname)) {
       return void Promise.resolve(thesisAdminHandler(req, res, url)).catch((err) => {
@@ -461,10 +475,10 @@ const server = createServer((req, res) => {
     if (req.method === "GET" && url.pathname === "/" && url.searchParams.has("ref")) return void captureReferral(req, res, url);
     const pagePathname = pagePath(url.pathname);
     const moved = MOVED_PAGES.get(pagePathname);
-    if (moved) return void send(res, 302, "", { location: `${moved}${url.search}`, "cache-control": "no-store" });
+    if (moved) return void send(res, 302, "", { location: `${moved}${url.search}`, "cache-control": "no-store", ...KEEP_REFERRER });
     const accountPage = isAccountPage(pagePathname);
     if (accountPage && !getSession(req)) {
-      return void send(res, 302, "", { location: `/api/auth/login?next=${encodeURIComponent(pagePathname)}`, "cache-control": "no-store" });
+      return void send(res, 302, "", { location: gatedLogin(req, url.searchParams, pagePathname), "cache-control": "no-store" });
     }
     return void Promise.resolve(serveStatic(req, res, url.pathname, accountPage ? "me" : null)).catch((err) => {
       console.error("static failed:", err);

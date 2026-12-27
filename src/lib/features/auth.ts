@@ -1,7 +1,7 @@
 import { bold, cyan, dim, error, link, warning, yellow } from "../ansi";
 import { sanitize } from "../chat-types";
 import type { Command, Ctx } from "../shell";
-import { track } from "../track";
+import { loginHref, track } from "../track";
 
 export type User = { name: string; slackId: string; dev?: boolean };
 export type SlackResult = { ok: true; already?: boolean } | { ok: false; reason?: string };
@@ -58,7 +58,7 @@ async function login({ shell, signal }: Ctx) {
 
   track("login_started");
   shell.println(`logging in with ${bold("Hack Club Auth")}`);
-  const url = new URL("/api/auth/login", location.origin).href;
+  const url = new URL(loginHref(), location.origin).href;
   const popup = window.open(url, "hca-login", "popup,width=520,height=760");
   if (popup) shell.println(`${dim("opening your browser... (did not open? ")}${link(url, "click here")}${dim(")")}`);
   else shell.println(`open this link to log in: ${link(url)}`);

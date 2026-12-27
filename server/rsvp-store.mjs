@@ -41,7 +41,12 @@ class RsvpStore {
         this.pool.query(
           `ALTER TABLE rsvps ADD COLUMN IF NOT EXISTS name_source text;
            ALTER TABLE rsvps ADD COLUMN IF NOT EXISTS name_checked_at timestamptz;
-           ALTER TABLE rsvps ADD COLUMN IF NOT EXISTS name_attempted_at timestamptz`,
+           ALTER TABLE rsvps ADD COLUMN IF NOT EXISTS name_attempted_at timestamptz;
+           ALTER TABLE rsvps ADD COLUMN IF NOT EXISTS signup_utm_source text;
+           ALTER TABLE rsvps ADD COLUMN IF NOT EXISTS signup_utm_medium text;
+           ALTER TABLE rsvps ADD COLUMN IF NOT EXISTS signup_utm_campaign text;
+           ALTER TABLE rsvps ADD COLUMN IF NOT EXISTS signup_referrer text;
+           ALTER TABLE rsvps ADD COLUMN IF NOT EXISTS signup_with_ref boolean`,
         ),
       )
       .then(() => resetOldNames(this.pool))
@@ -62,9 +67,11 @@ class RsvpStore {
 
   async add(rsvp) {
     const db = await this.db();
+    const source = rsvp.source ?? null;
     const inserted = await db.query(
-      "INSERT INTO rsvps (slack_id, name, sub, name_source, name_rule, name_checked_at) VALUES ($1, $2, $3, $4, $5, CASE WHEN $4 = 'slack' THEN now() END) ON CONFLICT (slack_id) DO NOTHING RETURNING *",
-      [rsvp.slackId, rsvp.name, rsvp.sub, rsvp.nameSource ?? null, NAME_RULE],
+      `INSERT INTO rsvps (slack_id, name, sub, name_source, name_rule, name_checked_at, signup_utm_source, signup_utm_medium, signup_utm_campaign, signup_referrer, signup_with_ref)
+       VALUES ($1, $2, $3, $4, $5, CASE WHEN $4 = 'slack' THEN now() END, $6, $7, $8, $9, $10) ON CONFLICT (slack_id) DO NOTHING RETURNING *`,
+      [rsvp.slackId, rsvp.name, rsvp.sub, rsvp.nameSource ?? null, NAME_RULE, source?.utmSource ?? null, source?.utmMedium ?? null, source?.utmCampaign ?? null, source?.referrer ?? null, source ? source.withReferral === true : null],
     );
     if (inserted.rows[0]) return { rsvp: toRsvp(inserted.rows[0]), created: true };
     return { rsvp: await this.get(rsvp.slackId), created: false };

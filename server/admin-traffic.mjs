@@ -37,11 +37,14 @@ const TO_END = "(($2::date + 1)::timestamp AT TIME ZONE 'UTC')";
 const utcDay = (column) => `to_char(${column} AT TIME ZONE 'UTC', 'YYYY-MM-DD')`;
 const hours = (value) => Math.round(Number(value ?? 0) * 100) / 100;
 const dayString = (ms) => new Date(ms).toISOString().slice(0, 10);
+export const dayAfter = (day) => new Date(Date.parse(`${day}T00:00:00Z`) + DAY_MS).toISOString();
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 const cache = new Map();
+const MAX_CACHE = 200;
 
-function cached(key, load) {
+export function cached(key, load) {
+  if (cache.size > MAX_CACHE) cache.clear();
   const hit = cache.get(key);
   if (hit && Date.now() - hit.at < CACHE_MS) return hit.promise;
   const promise = load();
@@ -80,12 +83,7 @@ export async function trafficPeriod(db, { range = "7d", from = "", to = "" } = {
   return { range: range in TRAFFIC_RANGES ? range : "7d", start, end, days: length, prev: { start: prevStart, end: prevEnd } };
 }
 
-async function breakdown(db, start, end) {
-  const { rows } = await db.query(
-    `SELECT metric, key, sum(views)::int AS views, sum(visitors)::int AS visitors FROM traffic_daily
-     WHERE day >= $1::date AND day <= $2::date GROUP BY metric, key`,
-    [start, end],
-  );
+export function groupMetrics(rows) {
   const by = new Map();
   for (const row of rows) {
     if (!by.has(row.metric)) by.set(row.metric, []);
@@ -95,32 +93,47 @@ async function breakdown(db, start, end) {
   return { list, total: list("total")[0] ?? { views: 0, visitors: 0 }, events: Object.fromEntries(list("event").map((r) => [r.key, r])) };
 }
 
-function funnelFor(db, start, end) {
-  return db.query(
-    `WITH cohort AS (SELECT slack_id FROM rsvps WHERE at >= ${FROM_START} AND at < ${TO_END}),
-       p AS (SELECT slack_id, bool_or(status <> 'building' OR submitted_at IS NOT NULL) AS shipped, bool_or(status = 'approved') AS approved FROM projects GROUP BY slack_id),
-       t1 AS (SELECT DISTINCT p.slack_id FROM project_reviews r JOIN projects p ON p.id = r.project_id WHERE r.stage = 't1' AND r.decision = 'approved'),
-       o AS (SELECT DISTINCT slack_id FROM orders WHERE status IN ('pending', 'fulfilled'))
-     SELECT count(*)::int AS signed_up,
-       (count(*) FILTER (WHERE t.slack_id IS NOT NULL))::int AS hackatime,
-       (count(*) FILTER (WHERE p.slack_id IS NOT NULL))::int AS created,
-       (count(*) FILTER (WHERE p.shipped))::int AS shipped,
-       (count(*) FILTER (WHERE t1.slack_id IS NOT NULL OR p.approved))::int AS passed_t1,
-       (count(*) FILTER (WHERE p.approved))::int AS approved,
-       (count(*) FILTER (WHERE o.slack_id IS NOT NULL))::int AS ordered
-     FROM cohort c
-       LEFT JOIN p ON p.slack_id = c.slack_id
-       LEFT JOIN hackatime_tokens t ON t.slack_id = c.slack_id
-       LEFT JOIN t1 ON t1.slack_id = c.slack_id
-       LEFT JOIN o ON o.slack_id = c.slack_id`,
+export async function breakdown(db, start, end) {
+  const { rows } = await db.query(
+    `SELECT metric, key, sum(views)::int AS views, sum(visitors)::int AS visitors FROM traffic_daily
+     WHERE day >= $1::date AND day <= $2::date GROUP BY metric, key`,
     [start, end],
   );
+  return groupMetrics(rows);
 }
+
+export const PROGRESS_JOINS = `
+  LEFT JOIN (SELECT slack_id, bool_or(status <> 'building' OR submitted_at IS NOT NULL) AS shipped, bool_or(status = 'approved' OR is_update) AS approved FROM projects GROUP BY slack_id) p ON p.slack_id = c.slack_id
+  LEFT JOIN hackatime_tokens t ON t.slack_id = c.slack_id
+  LEFT JOIN (SELECT DISTINCT p.slack_id FROM project_reviews r JOIN projects p ON p.id = r.project_id WHERE r.stage = 't1' AND r.decision = 'approved') t1 ON t1.slack_id = c.slack_id
+  LEFT JOIN (SELECT DISTINCT slack_id FROM orders WHERE status IN ('pending', 'fulfilled')) o ON o.slack_id = c.slack_id`;
+
+export const PROGRESS_COUNTS = `count(*)::int AS signed_up,
+  (count(*) FILTER (WHERE t.slack_id IS NOT NULL))::int AS hackatime,
+  (count(*) FILTER (WHERE p.slack_id IS NOT NULL))::int AS created,
+  (count(*) FILTER (WHERE p.shipped))::int AS shipped,
+  (count(*) FILTER (WHERE t1.slack_id IS NOT NULL OR p.approved))::int AS passed_t1,
+  (count(*) FILTER (WHERE p.approved))::int AS approved,
+  (count(*) FILTER (WHERE o.slack_id IS NOT NULL))::int AS ordered`;
+
+export async function signupProgress(db, from, to = "infinity") {
+  const { rows } = await db.query(`SELECT ${PROGRESS_COUNTS} FROM rsvps c ${PROGRESS_JOINS} WHERE c.at >= $1::timestamptz AND c.at < $2::timestamptz`, [from, to]);
+  return rows[0];
+}
+
+export const PROGRESS_STEPS = [
+  { key: "signed_up", label: "Signed up" },
+  { key: "hackatime", label: "Connected Hackatime" },
+  { key: "created", label: "Created a project" },
+  { key: "shipped", label: "Shipped" },
+  { key: "passed_t1", label: "Passed T1" },
+  { key: "approved", label: "Approved at T2" },
+];
 
 function buildFunnel(landing, started, f) {
   const steps = [
-    { key: "landing", label: "Landing page visitors", n: landing },
-    { key: "login_started", label: "Login started", n: started },
+    { key: "landing", label: "Landing page visitors", counts: "visitors per day", n: landing },
+    { key: "login_started", label: "Login started", counts: "visitors per day", n: started },
     { key: "signed_up", label: "Logged in, new accounts", n: f.signed_up },
     { key: "hackatime", label: "Connected Hackatime", n: f.hackatime },
     { key: "created", label: "Created a project", n: f.created },
@@ -134,6 +147,7 @@ function buildFunnel(landing, started, f) {
     const prev = i ? steps[i - 1].n : null;
     return {
       ...step,
+      counts: step.counts ?? "accounts",
       ofFirst: first ? step.n / first : null,
       ofPrevious: prev ? step.n / prev : null,
       dropped: prev === null ? 0 : Math.max(0, prev - step.n),
@@ -194,7 +208,7 @@ function regionSplit(rows) {
 
 async function compute(query) {
   const db = await adminStore.db();
-  await refreshTraffic({ maxAgeMs: 60_000 }).catch((err) => console.error("traffic refresh failed:", err?.message ?? err));
+  await refreshTraffic({ maxAgeMs: 60_000, recentDays: 2 }).catch((err) => console.error("traffic refresh failed:", err?.message ?? err));
   const period = await trafficPeriod(db, query);
   const { start, end, prev } = period;
   const args = [start, end];
@@ -206,8 +220,8 @@ async function compute(query) {
        SELECT days.day, coalesce(t.views, 0)::int AS views, coalesce(t.visitors, 0)::int AS visitors FROM days LEFT JOIN t ON t.day = days.day ORDER BY days.day`,
       args,
     ),
-    funnelFor(db, start, end),
-    funnelFor(db, prev.start, prev.end),
+    signupProgress(db, `${start}T00:00:00Z`, dayAfter(end)),
+    signupProgress(db, `${prev.start}T00:00:00Z`, dayAfter(prev.end)),
     db.query(
       `SELECT prize, prize_name, count(*)::int AS orders, sum(quantity)::int AS quantity, sum(hours) AS shells, sum(${ORDER_VALUE})::int AS cents
        FROM orders WHERE status IN ('pending', 'fulfilled') AND created_at >= ${FROM_START} AND created_at < ${TO_END}
@@ -285,8 +299,6 @@ async function compute(query) {
     getRates(),
   ]);
 
-  const f = funnel.rows[0];
-  const fb = funnelBefore.rows[0];
   const landing = (b) => (b.list("page").find((r) => r.key === "/") ?? { visitors: 0 }).visitors;
   const started = (b) => b.events.login_started?.visitors ?? 0;
   const count = (b, key) => b.events[key]?.views ?? 0;
@@ -320,8 +332,8 @@ async function compute(query) {
     devices: now.list("device"),
     countries: now.list("country").slice(0, TOP),
     visitorRegions: regionSplit(now.list("country")),
-    funnel: buildFunnel(landing(now), started(now), f),
-    funnelPrevious: buildFunnel(landing(before), started(before), fb),
+    funnel: buildFunnel(landing(now), started(now), funnel),
+    funnelPrevious: buildFunnel(landing(before), started(before), funnelBefore),
     events: eventNames.map((name) => ({ name, views: now.events[name].views, visitors: now.events[name].visitors, previous: before.events[name]?.views ?? 0 })),
     commands: now.list("command").slice(0, TOP),
     guides: now.list("guide").slice(0, TOP),
@@ -362,11 +374,13 @@ export function trafficReport(query) {
   return cached(key, () => compute(query));
 }
 
-const csvCell = (value) => {
+export const csvCell = (value) => {
   let text = value === null || value === undefined ? "" : String(value);
   if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
   return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 };
+
+export const toCsv = ({ header, rows }) => `${[header.join(","), ...rows.map((row) => row.map(csvCell).join(","))].join("\r\n")}\r\n`;
 
 const pct = (value) => (value === null ? "" : Math.round(value * 1000) / 10);
 
@@ -420,5 +434,5 @@ export function trafficTable(report, table) {
 export function trafficCsv(report, table) {
   const found = trafficTable(report, table);
   if (!found) return null;
-  return `${[found.header.join(","), ...found.rows.map((row) => row.map(csvCell).join(","))].join("\r\n")}\r\n`;
+  return toCsv(found);
 }

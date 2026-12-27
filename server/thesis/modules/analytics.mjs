@@ -7,6 +7,8 @@ const series = (key, label, unit, days, pick) => ({ key, label, unit, points: da
 
 const table = (key, label, columns, rows) => ({ key, label, columns: columns.map(([k, l, unit]) => ({ key: k, label: l, unit })), rows });
 
+const MAKER_FUNNEL = ["signed_up", "created", "hackatime", "shipped", "passed_t1", "approved"];
+
 function trafficTables(report) {
   const make = (name, label, units) => {
     const t = trafficTable(report, name);
@@ -17,6 +19,8 @@ function trafficTables(report) {
     make("pages", "Top pages", ["text"]),
     make("referrers", "Referrers", ["text"]),
     make("countries", "Countries", ["text"]),
+    make("utm", "UTM links", ["text", "text", "text"]),
+    make("referrals", "Referral links", []),
     make("funnel", "Traffic funnel", ["text", "count", "percent", "percent", "count"]),
   ];
 }
@@ -53,7 +57,7 @@ export default [
           series("views", "Page views", "count", traffic.days, (d) => d.views),
         ],
         tables: [
-          table("funnel", "Maker funnel", [["step", "Step", "text"], ["count", "Makers", "count"]], a.funnel.map((f) => ({ step: f.label, count: f.n }))),
+          table("funnel", "Maker funnel", [["step", "Step", "text"], ["count", "Makers", "count"]], MAKER_FUNNEL.map((key) => a.funnel.find((f) => f.key === key)).map((f) => ({ step: f.label, count: f.n }))),
           table(
             "prizes",
             "Top prizes",

@@ -1,14 +1,18 @@
-import { track } from "../lib/track";
+import { loginHref, track } from "../lib/track";
 
 export type Slack = { ok: boolean; already?: boolean; reason?: string };
 export type User = { name: string; slackId: string; dev?: boolean };
 export type Me = { user: User | null; slack?: Slack; channelUrl?: string | null };
 
 let mePromise: Promise<Me> | null = null;
+let loggedOut = false;
 
 export function loadMe(): Promise<Me> {
   mePromise ??= fetch("/api/auth/me", { cache: "no-store" })
-    .then((res) => res.json().then((me: Me) => (res.ok ? me : { user: null })))
+    .then((res) => {
+      loggedOut = res.status === 401;
+      return res.json().then((me: Me) => (res.ok ? me : { user: null }));
+    })
     .catch(() => ({ user: null }));
   return mePromise;
 }
@@ -51,10 +55,20 @@ async function showChip(chip: HTMLElement) {
   revealCurrentTab();
 }
 
+function startLogin(link: HTMLAnchorElement) {
+  const target = new URL(link.href, location.href);
+  if (target.origin !== location.origin) return;
+  if (target.pathname === "/api/auth/login") link.href = loginHref(target.searchParams.get("next") ?? undefined);
+  else if (loggedOut && /^\/me(\/|$)/.test(target.pathname)) link.href = loginHref(target.pathname);
+  else return;
+  track("login_started");
+}
+
 export function setUpSite() {
   track("view");
   document.addEventListener("click", (event) => {
-    if ((event.target as Element | null)?.closest('a[href^="/api/auth/login"]')) track("login_started");
+    const link = (event.target as Element | null)?.closest("a");
+    if (link) startLogin(link);
   });
   for (const button of document.querySelectorAll<HTMLButtonElement>(".tab .close")) {
     button.addEventListener("click", () => closeTab(button.closest<HTMLElement>(".tab")!));
