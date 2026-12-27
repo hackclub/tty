@@ -36,7 +36,11 @@ export function purposeForGrantItem(name) {
   return purpose.slice(0, PURPOSE_LIMIT);
 }
 
-// orders: [{id, email, prizeName, quantity, valueCents}] oldest first
+export function grantCents({ valueCents, quantity, perKind, perDollars }) {
+  return perKind === "dollar" ? perDollars * 100 * quantity : valueCents;
+}
+
+// orders: [{id, email, prizeName, quantity, valueCents, perKind, perDollars}] oldest first
 export function groupGrants(orders) {
   const grouped = new Map();
   for (const order of orders) {
@@ -45,11 +49,11 @@ export function groupGrants(orders) {
     const key = `${email}\u0000${purpose}`;
     const existing = grouped.get(key);
     if (existing) {
-      existing.amountCents += order.valueCents;
+      existing.amountCents += grantCents(order);
       existing.quantity += order.quantity;
       existing.orderIds.push(order.id);
     } else {
-      grouped.set(key, { email, amountCents: order.valueCents, purpose, quantity: order.quantity, orderIds: [order.id] });
+      grouped.set(key, { email, amountCents: grantCents(order), purpose, quantity: order.quantity, orderIds: [order.id] });
     }
   }
   return [...grouped.values()];

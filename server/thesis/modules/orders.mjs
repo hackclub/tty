@@ -140,7 +140,7 @@ async function exportGrants(ctx) {
   const ids = asked ? asked.filter((id) => /^[1-9]\d{0,17}$/.test(id)) : null;
   const db = await adminStore.db();
   const { rows } = await db.query(
-    `SELECT o.id, o.slack_id, o.prize_name, o.quantity, o.value_cents FROM orders o JOIN prizes p ON p.slug = o.prize
+    `SELECT o.id, o.slack_id, o.prize_name, o.quantity, o.value_cents, p.per_kind, p.per_dollars FROM orders o JOIN prizes p ON p.slug = o.prize
       WHERE o.status = 'pending' AND NOT p.physical AND o.slack_id <> $1 AND ($2::text[] IS NULL OR o.id::text = ANY($2::text[]))
       ORDER BY o.created_at, o.id LIMIT ${MAX_BULK}`,
     [ctx.actor.slackId, ids],
@@ -165,10 +165,10 @@ async function exportGrants(ctx) {
       skipped.push({ id, reason });
     }
   }
-  const early = grantIssues(groupGrants(rows.map((r) => ({ id: String(r.id), email: "check@example.com", prizeName: r.prize_name, quantity: r.quantity, valueCents: r.value_cents }))));
+  const early = grantIssues(groupGrants(rows.map((r) => ({ id: String(r.id), email: "check@example.com", prizeName: r.prize_name, quantity: r.quantity, valueCents: r.value_cents, perKind: r.per_kind, perDollars: r.per_dollars }))));
   if (early.length) throw conflict(`Can't export card grants: ${early.length} row${early.length === 1 ? "" : "s"} need attention. ${early.join(" ")}`);
   const people = await readPiiBatch(ctx, rows.map((r) => r.slack_id), "grants:export", "grant export", rows.length);
-  let candidates = rows.map((r) => ({ id: String(r.id), email: people.get(r.slack_id)?.email, slackId: r.slack_id, prizeName: r.prize_name, quantity: r.quantity, valueCents: r.value_cents }));
+  let candidates = rows.map((r) => ({ id: String(r.id), email: people.get(r.slack_id)?.email, slackId: r.slack_id, prizeName: r.prize_name, quantity: r.quantity, valueCents: r.value_cents, perKind: r.per_kind, perDollars: r.per_dollars }));
   const issues = grantIssues(groupGrants(candidates));
   if (issues.length) throw conflict(`Can't export card grants: ${issues.length} row${issues.length === 1 ? "" : "s"} need attention. ${issues.join(" ")}`);
   if (ctx.body.mark_fulfilled) {

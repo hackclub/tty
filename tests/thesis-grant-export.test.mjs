@@ -161,3 +161,17 @@ test("a rejected export spends no personal data budget", async () => {
   await assert.rejects(run(actor, { mark_fulfilled: false, ids: [id] }));
   assert.equal((await db.query("SELECT count(*)::int AS n FROM admin_log WHERE action = 'identity.read' AND actor_slack_id = $1", [actor.slackId])).rows[0].n, 0);
 });
+
+test("a dollar prize is granted at its real value, not its marked up shell price", async () => {
+  const people = await makers(2, "D");
+  await db.query("UPDATE prizes SET value_cents = 600, per_kind = 'dollar', per_dollars = 5 WHERE slug = $1", [SLUG]);
+  try {
+    const order = async (slackId, quantity) =>
+      String((await db.query("INSERT INTO orders (slack_id, prize, prize_name, quantity, hours, value_cents, status) VALUES ($1, $2, 'Steam gift card', $3, $4, $5, 'pending') RETURNING id", [slackId, SLUG, quantity, quantity * 6, quantity * 600])).rows[0].id);
+    const ids = [await order(people[0], 1), await order(people[0], 2), await order(people[1], 18)];
+    const { result } = await run(actorFor(), { mark_fulfilled: false, ids });
+    assert.deepEqual(csvRows(result.csv).map((row) => Number(row.split(",")[1])), [1500, 9000]);
+  } finally {
+    await db.query("UPDATE prizes SET value_cents = 1000, per_kind = 'none', per_dollars = NULL WHERE slug = $1", [SLUG]);
+  }
+});
