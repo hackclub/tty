@@ -17,6 +17,7 @@ process.env.ADMIN_SLACK_IDS = OWNER;
 const { adminPage, adminRoutes, isAdminPage } = await import("../server/admin-api.mjs");
 const { signSession } = await import("../src/lib/session-token.mjs");
 const { refreshRevokedSessions } = await import("../server/revoked-sessions.mjs");
+const { STATS_EXPORTS, STATS_SECTIONS } = await import("../server/admin-stats.mjs");
 const { adminStore } = await import("../server/admin-store.mjs");
 
 await ensureSchema();
@@ -68,7 +69,14 @@ after(async () => {
   await db.end?.();
 });
 
-const READ_PATHS = ["/api/admin/referrals", "/api/admin/challenges", "/api/admin/analytics"];
+const READ_PATHS = [
+  "/api/admin/referrals",
+  "/api/admin/challenges",
+  ...STATS_SECTIONS.map((section) => `/api/admin/analytics?section=${section}`),
+  "/api/admin/referrers",
+  `/api/admin/referrers?id=${OWNER}`,
+  ...[...STATS_EXPORTS, "referrers"].map((table) => `/api/admin/export?table=${table}`),
+];
 
 test("every admin route refuses a visitor with no session", async () => {
   for (const path of READ_PATHS) {
@@ -95,10 +103,25 @@ test("an admin reads referrals, challenges and analytics", async () => {
   const challenges = await request("/api/admin/challenges", { headers: as(ADMIN) });
   assert.equal(challenges.status, 200);
   assert.ok(Array.isArray((await challenges.json()).challenges));
-  const analytics = await request("/api/admin/analytics?range=7d", { headers: as(ADMIN) });
-  assert.equal(analytics.status, 200);
-  const body = await analytics.json();
-  assert.ok(body.traffic.totals && body.shells && Array.isArray(body.funnel));
+  for (const section of STATS_SECTIONS) {
+    const res = await request(`/api/admin/analytics?section=${section}&range=7d`, { headers: as(ADMIN) });
+    assert.equal(res.status, 200, section);
+    assert.equal((await res.json()).period.range, "7d");
+  }
+  for (const section of ["", "nope", "constructor"]) assert.equal((await request(`/api/admin/analytics?section=${section}`, { headers: as(ADMIN) })).status, 400);
+});
+
+test("an admin lists referrers and downloads tables, and bad input is refused", async () => {
+  const list = await (await request("/api/admin/referrers?flagged=1&q=%25", { headers: as(ADMIN) })).json();
+  assert.ok(Array.isArray(list.leaders));
+  for (const query of ["offset=-1", "offset=1e99", "offset=x", "id=", "id=<b>"]) assert.equal((await request(`/api/admin/referrers?${query}`, { headers: as(ADMIN) })).status, 400, query);
+  const csv = await request("/api/admin/export?table=sources&range=7d", { headers: as(ADMIN) });
+  assert.equal(csv.status, 200);
+  assert.match(csv.headers.get("content-type"), /^text\/csv/);
+  assert.equal(csv.headers.get("content-disposition"), 'attachment; filename="tty-sources.csv"');
+  const bad = await request(`/api/admin/export?table=${encodeURIComponent('x"\r\nset-cookie: a=b')}`, { headers: as(ADMIN) });
+  assert.equal(bad.status, 400);
+  assert.equal((await request("/api/admin/analytics?section=overview", { method: "POST", headers: write(ADMIN), body: "{}" })).status, 405);
 });
 
 test("writes need a same-origin request, and an admin who is not an owner is refused", async () => {

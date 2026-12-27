@@ -3,12 +3,14 @@ import { clientIp, createRateLimiter, json, rateKey, send, sameOrigin } from "./
 import { getSession } from "./session.mjs";
 import { rsvpStore } from "./rsvp-store.mjs";
 import { isRegion } from "../src/lib/regions.mjs";
+import { hostOf, utmValue } from "../src/lib/visit-source.mjs";
+import { HCA } from "./hca.mjs";
 
 export const RETENTION_DAYS = 30;
 export const DAILY_RETENTION_YEARS = 2;
 export const MAX_DAILY_KEYS = 200;
 export const CLIENT_EVENTS = ["view", "login_started", "referral_link_copied", "terminal_command", "guide_viewed", "gallery_viewed", "shop_region_changed"];
-export const SERVER_EVENTS = ["login_completed", "hackatime_connected", "project_created", "project_shipped", "order_placed", "order_limit_hit", "review_approved_t1", "review_approved_t2"];
+export const SERVER_EVENTS = ["login_completed", "hackatime_connected", "project_created", "project_shipped", "order_placed", "order_limit_hit", "review_approved_t1", "review_approved_t2", "referral_visit"];
 
 const MAX_BODY = 1024;
 const MAX_PATH = 60;
@@ -20,8 +22,7 @@ const ARGS = {
   guide_viewed: (value) => /^[a-z0-9-]{1,60}$/.test(value),
   shop_region_changed: (value) => isRegion(value),
 };
-const UTM_VALUE = /^[a-z0-9._-]{1,40}$/;
-const HOSTNAME = /^[a-z0-9.-]{1,60}$/;
+const HACKATIME = "https://hackatime.hackclub.com";
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS traffic_events (
@@ -51,12 +52,17 @@ CREATE TABLE IF NOT EXISTS traffic_daily (
   visitors integer NOT NULL DEFAULT 0,
   PRIMARY KEY (day, metric, key)
 );
+CREATE INDEX IF NOT EXISTS traffic_daily_metric ON traffic_daily (metric, day);
 `;
 
-const AGGREGATE = `
-WITH raw AS (
-  SELECT (at AT TIME ZONE 'UTC')::date AS day, kind, name, path, utm_source, utm_medium, utm_campaign, has_ref, ref_host, device, country, logged_in, visitor, arg
-  FROM traffic_events WHERE (at AT TIME ZONE 'UTC')::date >= $1::date
+const EVENT_COLUMNS = "id, at, kind, name, path, utm_source, utm_medium, utm_campaign, has_ref, ref_host, device, country, logged_in, visitor, arg";
+
+const METRIC_ROWS = `
+visits AS (
+  SELECT day, visitor, count(*) AS views,
+    coalesce((array_agg(CASE WHEN utm_source IS NOT NULL THEN 'utm:' || utm_source ELSE 'ref:' || ref_host END ORDER BY at, id)
+      FILTER (WHERE utm_source IS NOT NULL OR (ref_host IS NOT NULL AND ref_host <> ALL ($2::text[]))))[1], 'direct') AS source
+  FROM raw WHERE kind = 'view' AND visitor IS NOT NULL GROUP BY day, visitor
 ),
 rows AS (
   SELECT day, 'total' AS metric, '' AS key, count(*) AS views, count(DISTINCT visitor) AS visitors FROM raw WHERE kind = 'view' GROUP BY day
@@ -67,13 +73,24 @@ rows AS (
   UNION ALL SELECT day, 'device', device, count(*), count(DISTINCT visitor) FROM raw WHERE kind = 'view' AND device IS NOT NULL GROUP BY day, device
   UNION ALL SELECT day, 'country', country, count(*), count(DISTINCT visitor) FROM raw WHERE kind = 'view' AND country IS NOT NULL GROUP BY day, country
   UNION ALL SELECT day, 'auth', CASE WHEN logged_in THEN 'in' ELSE 'out' END, count(*), count(DISTINCT visitor) FROM raw WHERE kind = 'view' GROUP BY day, 3
-  UNION ALL SELECT day, 'ref', 'present', count(*), count(DISTINCT visitor) FROM raw WHERE kind = 'view' AND has_ref GROUP BY day
+  UNION ALL SELECT day, 'ref', 'present', count(*), count(DISTINCT visitor) FROM raw WHERE has_ref AND (kind = 'view' OR name = 'referral_visit') GROUP BY day
+  UNION ALL SELECT day, 'source', source, sum(views), count(*) FROM visits GROUP BY day, source
   UNION ALL SELECT day, 'event', name, count(*), count(DISTINCT visitor) FROM raw WHERE kind = 'event' GROUP BY day, name
   UNION ALL SELECT day, 'command', arg, count(*), count(DISTINCT visitor) FROM raw WHERE kind = 'event' AND name = 'terminal_command' AND arg IS NOT NULL GROUP BY day, arg
   UNION ALL SELECT day, 'guide', arg, count(*), count(DISTINCT visitor) FROM raw WHERE kind = 'event' AND name = 'guide_viewed' AND arg IS NOT NULL GROUP BY day, arg
   UNION ALL SELECT day, 'region', arg, count(*), count(DISTINCT visitor) FROM raw WHERE kind = 'event' AND name = 'shop_region_changed' AND arg IS NOT NULL GROUP BY day, arg
-)
+)`;
+
+const AGGREGATE = `
+WITH raw AS (SELECT (at AT TIME ZONE 'UTC')::date AS day, ${EVENT_COLUMNS} FROM traffic_events WHERE at >= ($1::date::timestamp AT TIME ZONE 'UTC')),
+${METRIC_ROWS}
 INSERT INTO traffic_daily (day, metric, key, views, visitors) SELECT day, metric, key, views::int, visitors::int FROM rows
+`;
+
+const WINDOW = `
+WITH raw AS (SELECT DATE '2000-01-01' AS day, ${EVENT_COLUMNS} FROM traffic_events WHERE at >= $1::timestamptz AND at < $3::timestamptz),
+${METRIC_ROWS}
+SELECT metric, key, views::int AS views, visitors::int AS visitors FROM rows
 `;
 
 const FOLD_KEYS = `
@@ -137,23 +154,18 @@ export function normalizePath(raw) {
 
 export function utmOf(search) {
   const params = new URLSearchParams(typeof search === "string" ? search.slice(0, 400) : "");
-  const pick = (name) => {
-    const value = (params.get(name) ?? "").toLowerCase();
-    return UTM_VALUE.test(value) ? value : null;
-  };
+  const pick = (name) => utmValue(params.get(name));
   return { source: pick("utm_source"), medium: pick("utm_medium"), campaign: pick("utm_campaign"), hasRef: params.has("ref") };
 }
 
-export function referrerHost(raw, ownHosts) {
-  if (typeof raw !== "string" || !raw) return null;
-  try {
-    const host = new URL(raw).hostname.toLowerCase().replace(/^www\./, "");
-    if (!HOSTNAME.test(host) || ownHosts.includes(host)) return null;
-    return host;
-  } catch {
-    return null;
-  }
+export function referrerHost(raw, ignored) {
+  const host = hostOf(raw);
+  return host && !ignored.includes(host) ? host : null;
 }
+
+export const returnHosts = () => [hostOf(HCA), hostOf(process.env.HACKATIME_URL || HACKATIME)].filter(Boolean);
+
+export const trackingRefused = (req) => req.headers.dnt === "1" || req.headers["sec-gpc"] === "1";
 
 export function countryOf(headers) {
   for (const name of COUNTRY_HEADERS) {
@@ -163,7 +175,7 @@ export function countryOf(headers) {
   return null;
 }
 
-function ownHosts(req) {
+export function ownHosts(req) {
   const hosts = [String(req.headers.host ?? "").split(":")[0].toLowerCase().replace(/^www\./, "")];
   try {
     if (process.env.APP_URL) hosts.push(new URL(process.env.APP_URL).hostname.toLowerCase().replace(/^www\./, ""));
@@ -203,12 +215,19 @@ export function serverEvent(name, arg = null) {
   insertEvent({ kind: "event", name, arg, loggedIn: true, server: true }).catch((err) => console.error("traffic event failed:", err?.message ?? err));
 }
 
-export async function aggregateTraffic({ from } = {}) {
+export async function windowMetrics(from, to) {
+  const db = await trafficDb();
+  return (await db.query(WINDOW, [from, returnHosts(), to])).rows;
+}
+
+export async function aggregateTraffic({ from, recentDays } = {}) {
   const db = await trafficDb();
   const { rows } = await db.query("SELECT to_char(min(at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS first FROM traffic_events");
   const first = rows[0].first;
   if (!first && !from) return { from: null };
-  const start = from && (!first || from < first) ? from : first;
+  const earliest = from && (!first || from < first) ? from : first;
+  const recent = recentDays ? new Date(Date.now() - (recentDays - 1) * 86_400_000).toISOString().slice(0, 10) : "";
+  const start = recent > earliest ? recent : earliest;
   const client = await db.connect();
   try {
     await client.query("BEGIN");
@@ -219,7 +238,7 @@ export async function aggregateTraffic({ from } = {}) {
       return { from: start, skipped: true };
     }
     await client.query("DELETE FROM traffic_daily WHERE day >= $1::date", [start]);
-    await client.query(AGGREGATE, [start]);
+    await client.query(AGGREGATE, [start, returnHosts()]);
     await client.query(FOLD_KEYS, [start, MAX_DAILY_KEYS]);
     await client.query("COMMIT");
   } catch (err) {
@@ -247,19 +266,53 @@ export async function purgeOldDaily() {
 }
 
 let lastRun = 0;
+let running = null;
 
-export async function refreshTraffic({ maxAgeMs = 0 } = {}) {
-  if (Date.now() - lastRun < maxAgeMs) return;
-  lastRun = Date.now();
-  await aggregateTraffic();
+async function runRefresh(recentDays) {
+  await aggregateTraffic({ recentDays });
+  if (recentDays) return;
   await purgeRawTraffic();
   await purgeOldDaily();
+}
+
+export async function refreshTraffic({ maxAgeMs = 0, recentDays } = {}) {
+  if (running && maxAgeMs) return running;
+  if (Date.now() - lastRun < maxAgeMs) return;
+  lastRun = Date.now();
+  const run = runRefresh(recentDays).finally(() => {
+    if (running === run) running = null;
+  });
+  running = run;
+  return run;
 }
 
 export function startTrafficJob() {
   const run = () => refreshTraffic().catch((err) => console.error("traffic aggregation failed:", err?.message ?? err));
   setTimeout(run, 15_000).unref();
   setInterval(run, AGGREGATE_EVERY_MS).unref();
+}
+
+export function createReferralVisits({ sink = insertEvent, limit = 60, now = () => new Date() } = {}) {
+  const allowed = createRateLimiter({ limit, windowMs: 60_000 });
+  return (req) => {
+    const ip = clientIp(req);
+    const userAgent = String(req.headers["user-agent"] ?? "");
+    const prefetch = /prefetch|prerender/i.test(String(req.headers["sec-purpose"] ?? req.headers.purpose ?? ""));
+    if (trackingRefused(req) || prefetch || isBot(userAgent) || !allowed(rateKey(ip))) return false;
+    const row = {
+      kind: "event",
+      name: "referral_visit",
+      path: "/",
+      hasRef: true,
+      device: deviceClass(userAgent),
+      country: countryOf(req.headers),
+      loggedIn: Boolean(getSession(req)),
+      visitor: visitorHash(ip, userAgent, now()),
+      server: true,
+    };
+    Promise.resolve(sink(row)).catch((err) => console.error("traffic record failed:", err?.message ?? err));
+    return true;
+  };
 }
 
 export function createBeacon({ sink = insertEvent, limit = 60, now = () => new Date() } = {}) {
@@ -270,7 +323,7 @@ export function createBeacon({ sink = insertEvent, limit = 60, now = () => new D
     const ip = clientIp(req);
     if (!allowed(rateKey(ip))) return send(res, 429, "", { "retry-after": "60", "cache-control": "no-store" });
     const done = () => send(res, 204, "", { "cache-control": "no-store" });
-    if (req.headers.dnt === "1" || req.headers["sec-gpc"] === "1") return done();
+    if (trackingRefused(req)) return done();
     const userAgent = String(req.headers["user-agent"] ?? "");
     if (isBot(userAgent)) return done();
     let body;
@@ -295,7 +348,7 @@ export function createBeacon({ sink = insertEvent, limit = 60, now = () => new D
       utmMedium: utm.medium,
       utmCampaign: utm.campaign,
       hasRef: utm.hasRef,
-      refHost: referrerHost(body.r, ownHosts(req)),
+      refHost: referrerHost(body.r, [...ownHosts(req), ...returnHosts()]),
       device: deviceClass(userAgent),
       country: countryOf(req.headers),
       loggedIn: Boolean(getSession(req)),

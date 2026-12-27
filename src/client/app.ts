@@ -1,5 +1,5 @@
 import { setUpSite, showAvatar } from "./site";
-import { track } from "../lib/track";
+import { loginHref, track } from "../lib/track";
 import { formatShells, perLabel } from "../lib/shells.mjs";
 import { challengeEarns, challengeLine, loadRate, shellCount, shellsPerHour, type RateInfo } from "../lib/shop-rate";
 import { BUSY_LINE, formatWait } from "../lib/queue-wait.mjs";
@@ -117,7 +117,7 @@ async function api<T>(path: string, method = "GET", body?: unknown): Promise<T> 
   });
   if (res.status === 401) {
     track("login_started");
-    location.href = `/api/auth/login?next=${encodeURIComponent(location.pathname)}`;
+    location.href = loginHref(location.pathname);
     throw new ApiError(401, "log in first");
   }
   const data = await res.json().catch(() => null);
@@ -233,7 +233,7 @@ const IDENTITY_NOTICE = {
 function showIdentityNotice(account: Account) {
   const reason = account.identityReason;
   if (!reason || account.user.dev) return;
-  const login = h("a", { class: "btn primary", href: `/api/auth/login?next=${encodeURIComponent(location.pathname)}` }, "Log in again");
+  const login = h("a", { class: "btn primary", href: loginHref(location.pathname) }, "Log in again");
   const notice = h("p", { class: "notice relogin", role: "status" }, h("span", {}, IDENTITY_NOTICE[reason]), login);
   document.querySelector(".app")?.prepend(notice);
 }

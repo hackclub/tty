@@ -23,6 +23,7 @@ const EXPECTED_TOOLS = [
   "traffic_summary",
   "funnel",
   "traffic_table",
+  "signup_sources",
   "shell_liability",
   "list_signups",
   "export_signups",

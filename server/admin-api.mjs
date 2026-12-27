@@ -1,14 +1,17 @@
 import { StoreError } from "./app-store.mjs";
-import { analytics, referralOverview, RANGES } from "./admin-insights.mjs";
-import { TRAFFIC_RANGES, liability, trafficReport } from "./admin-traffic.mjs";
+import { referralOverview, referralsCsv, referrerDetail } from "./admin-insights.mjs";
+import { stats, statsCsv } from "./admin-stats.mjs";
+import { TRAFFIC_RANGES } from "./admin-traffic.mjs";
 import { adminStore } from "./admin-store.mjs";
 import { createChallenge, listChallenges, updateChallenge } from "./challenges.mjs";
 import { createRateLimiter, json, normalizedPath, send, sameOrigin } from "./http.mjs";
 import { allows, roleFor } from "./roles.mjs";
 import { getSession, staffSessionProblem } from "./session.mjs";
+import { isSlackId } from "./slack-invite.mjs";
 import { MAX_REFERRAL_REWARD, getReferralRewards, setReferralRewards } from "./settings.mjs";
 
 const MAX_BODY = 16 * 1024;
+const MAX_OFFSET = 1_000_000;
 const SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const readLimit = createRateLimiter({ limit: 300, windowMs: 60_000 });
 const writeLimit = createRateLimiter({ limit: 60, windowMs: 60_000 });
@@ -38,6 +41,13 @@ function readJson(req) {
     });
     req.on("error", reject);
   });
+}
+
+class CsvFile {
+  constructor(name, body) {
+    this.name = name;
+    this.body = body;
+  }
 }
 
 function oneOf(value, allowed) {
@@ -74,7 +84,9 @@ function adminEndpoint(methods) {
         if (!sameOrigin(req)) return json(res, 403, { error: "forbidden" });
         if (!writeLimit(admin.slackId)) return json(res, 429, { error: "too many changes, slow down" }, { "retry-after": "60" });
       }
-      return json(res, 200, await handler(admin, req, url));
+      const result = await handler(admin, req, url);
+      if (!(result instanceof CsvFile)) return json(res, 200, result);
+      return send(res, 200, result.body, { "content-type": "text/csv; charset=utf-8", "content-disposition": `attachment; filename="${result.name}"`, "cache-control": "no-store" });
     } catch (err) {
       return failure(res, err);
     }
@@ -110,17 +122,25 @@ export const adminRoutes = {
     PUT: async (admin, req, url) => updateChallenge(admin, slugParam(url), await readJson(req)),
   }),
   "/api/admin/analytics": adminEndpoint({
-    GET: async (_admin, _req, url) => {
-      const [people, traffic, shells] = await Promise.all([
-        analytics(oneOf(url.searchParams.get("range") ?? "", Object.keys(RANGES)) || "30d"),
-        trafficReport(trafficQuery(url)),
-        liability(),
-      ]);
-      return {
-        funnel: people.funnel,
-        traffic: { range: traffic.period.range, totals: traffic.totals.current, previous: traffic.totals.previous, pages: traffic.pages, referrers: traffic.referrers },
-        shells: { issued: shells.issued, spent: shells.spent, outstanding: shells.outstanding, reserved: shells.reserved, baseRate: shells.baseRate },
-      };
+    GET: (_admin, _req, url) => stats(url.searchParams.get("section") ?? "", trafficQuery(url)),
+  }),
+  "/api/admin/referrers": adminEndpoint({
+    GET: (_admin, _req, url) => {
+      const id = url.searchParams.get("id");
+      if (id !== null) {
+        if (id.length > 32 || !isSlackId(id)) throw new StoreError(400, "missing or invalid id");
+        return referrerDetail(id);
+      }
+      const offset = Number(url.searchParams.get("offset") ?? 0);
+      if (!Number.isSafeInteger(offset) || offset < 0 || offset > MAX_OFFSET) throw new StoreError(400, "invalid offset");
+      return referralOverview({ flagged: url.searchParams.get("flagged") === "1", q: (url.searchParams.get("q") ?? "").trim().slice(0, 80).toLowerCase(), offset });
+    },
+  }),
+  "/api/admin/export": adminEndpoint({
+    GET: async (admin, _req, url) => {
+      const table = url.searchParams.get("table") ?? "";
+      const body = table === "referrers" ? await referralsCsv(admin) : await statsCsv(table, trafficQuery(url));
+      return new CsvFile(`tty-${table}.csv`, body);
     },
   }),
 };

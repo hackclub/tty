@@ -41,6 +41,7 @@ const SECURITY_COOKIES = {
   oauthState: "tty_oauth_state",
   next: "tty_next",
   ref: "tty_ref",
+  source: "tty_source",
   hackatimeState: "tty_hackatime_state",
   mcpRequest: "tty_mcp_request",
 };

@@ -63,6 +63,11 @@ const pick = (list) => list[Math.floor(rand() * list.length)];
 const chance = (p) => rand() < p;
 const between = (a, b) => a + rand() * (b - a);
 const quarter = (n) => Math.round(n * 4) / 4;
+const weighted = (list) => {
+  let roll = rand() * list.reduce((sum, [, w]) => sum + w, 0);
+  for (const [value, w] of list) if ((roll -= w) < 0) return value;
+  return list[0][0];
+};
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 const now = Date.now();
@@ -97,6 +102,24 @@ users.push(spammer);
 for (let i = 0; i < 10; i++) users.push({ id: fakeId(), name: i % 3 === 0 ? "Alex Smith" : `${pick(FIRST)} ${pick(LAST)}`, at: now - 11 * DAY + i * 3 * 60_000, referrer: spammer.id, idle: true });
 users.sort((a, b) => a.at - b.at);
 const slackDisplayName = (u) => (u.reviewer ? u.name : u.name.toLowerCase().replace(/^(\S+) (\S).*$/, "$1.$2"));
+const SIGNUP_SOURCES = [
+  [["slack", "social", "launch", "app.slack.com"], 16],
+  [[null, null, null, "app.slack.com"], 14],
+  [[null, null, null, "com.slack"], 6],
+  [["embassy", "banner", "launch", null], 8],
+  [[null, null, null, "embassy.hackclub.com"], 7],
+  [["newsletter", "email", "week-one", null], 9],
+  [["yt", "video", "demo", "youtube.com"], 5],
+  [[null, null, null, "github.com"], 5],
+  [[null, null, null, "news.ycombinator.com"], 4],
+  [[null, null, null, "google.com"], 3],
+  [[null, null, null, null], 22],
+];
+const SOURCES_SINCE = now - 24 * DAY;
+for (const u of users) {
+  const known = !u.reviewer && u.at > SOURCES_SINCE && chance(0.94);
+  u.source = known ? weighted(SIGNUP_SOURCES) : null;
+}
 for (const u of users) {
   await db.query("INSERT INTO rsvps (slack_id, name, sub, at, name_source, name_rule, name_checked_at) VALUES ($1, $2, $3, $4, 'slack', $5, now())", [u.id, slackDisplayName(u), `fake!${u.id}`, at(u.at), NAME_RULE]);
 }
@@ -111,6 +134,11 @@ for (const u of users) {
 const owners = new Set(users.filter((u) => u.referrer).map((u) => u.referrer));
 let codeN = 0;
 for (const owner of owners) await db.query("INSERT INTO referral_codes (code, slack_id) VALUES ($1, $2) ON CONFLICT DO NOTHING", [`fake${String(++codeN).padStart(4, "0")}`, owner]);
+for (const u of users) {
+  if (!u.source) continue;
+  const [source, medium, campaign, host] = u.source;
+  await db.query("UPDATE rsvps SET signup_utm_source = $2, signup_utm_medium = $3, signup_utm_campaign = $4, signup_referrer = $5, signup_with_ref = $6 WHERE slack_id = $1", [u.id, source, medium, campaign, host, Boolean(u.referrer)]);
+}
 for (const u of users) if (u.referrer) await db.query("INSERT INTO referrals (referred_slack_id, referrer_slack_id, at) VALUES ($1, $2, $3)", [u.id, u.referrer, at(u.at + 60_000)]);
 
 async function log(actor, action, target, user, details, when) {
@@ -279,8 +307,8 @@ for (const row of approvedRows) {
     if (shells > (balances.get(row.slack_id) ?? 0) - (spent.get(row.slack_id) ?? 0)) continue;
     const status = now - when < 2 * DAY ? "pending" : chance(0.8) ? "fulfilled" : chance(0.5) ? "cancelled" : "rejected";
     const { rows } = await db.query(
-      "INSERT INTO orders (slack_id, prize, prize_name, quantity, hours, rate, value_cents, status, created_at) VALUES ($1, $2, $3, 1, $4, $5, $6, $7, $8) RETURNING id",
-      [row.slack_id, prize.slug, prize.name, shells, 1, Math.round(shells * 100), status, at(when)],
+      "INSERT INTO orders (slack_id, prize, prize_name, quantity, hours, rate, value_cents, status, created_at, region) VALUES ($1, $2, $3, 1, $4, $5, $6, $7, $8, $9) RETURNING id",
+      [row.slack_id, prize.slug, prize.name, shells, 1, Math.round(shells * 100), status, at(when), weighted([["us", 6], ["in", 2], ["gb", 1], ["ca", 1], ["eu", 1]])],
     );
     orders++;
     if (status === "pending" || status === "fulfilled") spent.set(row.slack_id, (spent.get(row.slack_id) ?? 0) + shells);
@@ -292,15 +320,10 @@ for (const row of approvedRows) {
 
 const TRAFFIC_DAYS = 28;
 const COUNTRIES = [["US", 40], ["GB", 8], ["IN", 12], ["CA", 7], ["DE", 5], ["AU", 4], ["FR", 3], ["BR", 3], ["PL", 2], ["NL", 2], ["SG", 2], ["NG", 2]];
-const REFERRERS = [["hackclub.slack.com", 30], ["github.com", 12], ["news.ycombinator.com", 9], ["x.com", 8], ["youtube.com", 6], ["reddit.com", 5], ["google.com", 8], ["hackclub.com", 14]];
-const CAMPAIGNS = [["slack", "social", "launch"], ["x", "social", "launch"], ["newsletter", "email", "week-one"], ["yt", "video", "demo"]];
+const REFERRERS = [["app.slack.com", 22], ["com.slack", 9], ["embassy.hackclub.com", 10], ["github.com", 12], ["news.ycombinator.com", 9], ["x.com", 8], ["youtube.com", 6], ["reddit.com", 5], ["google.com", 8], ["hackclub.com", 14]];
+const CAMPAIGNS = [["slack", "social", "launch"], ["x", "social", "launch"], ["newsletter", "email", "week-one"], ["yt", "video", "demo"], ["embassy", "banner", "launch"]];
 const COMMANDS = [["help", 30], ["auth", 18], ["prizes", 14], ["projects", 9], ["balance", 8], ["refer", 7], ["guide", 7], ["shop", 6], ["orders", 4], ["chat", 5], ["snake", 4], ["clock", 2]];
 const GUIDES = [["start", 40], ["ideas", 24], ["opentui", 14]];
-const weighted = (list) => {
-  let roll = rand() * list.reduce((sum, [, w]) => sum + w, 0);
-  for (const [value, w] of list) if ((roll -= w) < 0) return value;
-  return list[0][0];
-};
 const trafficRows = [];
 const trafficAt = (day, spread = 1) => new Date(Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate()) + Math.min(spread, 0.999) * DAY);
 const todayStart = new Date(new Date(now).toISOString().slice(0, 10) + "T00:00:00Z").getTime();
@@ -318,7 +341,8 @@ for (let d = TRAFFIC_DAYS - 1; d >= 0; d--) {
     const base = { visitor, device: mobile ? "mobile" : "desktop", country, loggedIn };
     const t = rand();
     const row = (extra) => trafficRows.push({ ...base, at: trafficAt(day, t + (extra.offset ?? 0) / 1000), hasRef: false, ...extra });
-    row({ kind: "view", name: "view", path: "/", refHost: ref, utmSource: tagged[0], utmMedium: tagged[1], utmCampaign: tagged[2], hasRef: chance(0.07) });
+    row({ kind: "view", name: "view", path: "/", refHost: ref, utmSource: tagged[0], utmMedium: tagged[1], utmCampaign: tagged[2], hasRef: false });
+    if (d < 21 && chance(0.09)) row({ kind: "event", name: "referral_visit", path: "/", hasRef: true, offset: 0.5 });
     if (chance(0.3)) row({ kind: "view", name: "view", path: "/terminal", offset: 1 });
     if (chance(0.14)) row({ kind: "view", name: "view", path: "/gallery", offset: 2 }), row({ kind: "event", name: "gallery_viewed", path: "/gallery", offset: 2 });
     if (chance(0.16)) {

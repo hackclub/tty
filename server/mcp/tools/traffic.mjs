@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { TRAFFIC_RANGES, TRAFFIC_TABLES, liability, trafficReport, trafficTable } from "../../admin-traffic.mjs";
 import { SIGNUP_FILTERS, SIGNUP_SORTS, referralsExport, signupsExport } from "../../admin-insights.mjs";
+import { stats } from "../../admin-stats.mjs";
 import { StoreError } from "../../app-store.mjs";
 import { readTool } from "../define.mjs";
 
@@ -49,13 +50,22 @@ export function trafficTools() {
       name: "funnel",
       title: "Conversion funnel",
       description:
-        "The funnel from landing page visitors through login started, signed up, Hackatime connected, project created, shipped, passed T1, approved at T2 and first order, with counts, conversion from the first and previous step, drop-off and the previous period. Read only.",
+        "The funnel from landing page visitors through login started, signed up, Hackatime connected, project created, shipped, passed T1, approved at T2 and first order, with counts. Each step says what it counts: the first two are visitors per day and the rest are accounts, so a ratio across that line means little. Also conversion from the first and previous step, drop-off and the previous period. Read only.",
       minRole: "admin",
       input: rangeInput,
       run: async (_actor, a) => {
         const r = await trafficReport(query(a));
         return { period: r.period, funnel: r.funnel, previous: r.funnelPrevious };
       },
+    }),
+    readTool({
+      name: "signup_sources",
+      title: "Signup sources",
+      description:
+        "Where visitors and signups came from in a period: grouped sources, UTM links and referring sites, each with visitors, signups, signups that used a referral code, and how many of those signups connected Hackatime, created, shipped and got approved so far. Signups from before sources were kept are counted as not recorded. Contains no personal data. Read only.",
+      minRole: "admin",
+      input: rangeInput,
+      run: (_actor, a) => stats("sources", query(a)),
     }),
     readTool({
       name: "traffic_table",

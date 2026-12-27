@@ -1,3 +1,4 @@
+import { api, loadStats, referrerBlock } from "./admin-stats";
 import { setUpSite } from "./site";
 
 type Challenge = {
@@ -13,30 +14,9 @@ type Challenge = {
   shipped?: number;
 };
 type Challenges = { challenges: Challenge[]; baseRate: number };
-type Referrals = {
-  settings: { active: number; passive: number; max: number };
-  overview: { totals: { referrals: number; referrers: number; active: number; passive: number; earnedActive: number; earnedPassive: number } };
-};
-type Totals = { visits: number; views: number; signups: number; orders: number; loginsStarted: number; linksCopied: number };
-type Row = { key: string; views: number; visitors: number };
-type Analytics = {
-  funnel: { label: string; n: number }[];
-  traffic: { totals: Totals; previous: Totals; pages: Row[]; referrers: Row[] };
-  shells: { issued: number; spent: number; outstanding: number; reserved: number; baseRate: number };
-};
+type Referrals = { settings: { active: number; passive: number; max: number } };
 
 const $ = <T extends Element>(selector: string) => document.querySelector<T>(selector)!;
-
-async function api<T>(path: string, method = "GET", body?: unknown): Promise<T> {
-  const res = await fetch(path, {
-    method,
-    headers: body === undefined ? undefined : { "content-type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error((data as { error?: string }).error ?? "something went wrong");
-  return data as T;
-}
 
 function setError(selector: string, message: string) {
   const target = $<HTMLElement>(selector);
@@ -44,68 +24,10 @@ function setError(selector: string, message: string) {
   target.hidden = !message;
 }
 
-function ledger(target: Element, rows: [string, string | number][]) {
-  target.replaceChildren(
-    ...rows.map(([label, value]) => {
-      const row = document.createElement("div");
-      const dt = document.createElement("dt");
-      const dd = document.createElement("dd");
-      dt.textContent = label;
-      dd.textContent = String(value);
-      row.append(dt, dd);
-      return row;
-    }),
-  );
-}
-
-function listRows(target: Element, rows: Row[]) {
-  target.classList.add("rows");
-  target.replaceChildren(
-    ...rows.slice(0, 10).map((row) => {
-      const li = document.createElement("li");
-      const name = document.createElement("span");
-      const count = document.createElement("span");
-      name.textContent = row.key || "direct";
-      count.className = "meta";
-      count.textContent = `${row.views} views, ${row.visitors} visitors`;
-      li.append(name, count);
-      return li;
-    }),
-  );
-}
-
-async function loadAnalytics() {
-  const data = await api<Analytics>(`/api/admin/analytics?range=${encodeURIComponent($<HTMLSelectElement>("[data-range]").value)}`);
-  const t = data.traffic.totals;
-  const p = data.traffic.previous;
-  const delta = (now: number, before: number) => `${now} (was ${before})`;
-  ledger($("[data-traffic]"), [
-    ["Visitors", delta(t.visits, p.visits)],
-    ["Page views", delta(t.views, p.views)],
-    ["Signups", delta(t.signups, p.signups)],
-    ["Logins started", delta(t.loginsStarted, p.loginsStarted)],
-    ["Referral links copied", delta(t.linksCopied, p.linksCopied)],
-    ["Orders", delta(t.orders, p.orders)],
-  ]);
-  ledger($("[data-funnel]"), data.funnel.map((step) => [step.label, step.n]));
-  const s = data.shells;
-  ledger($("[data-shells]"), [
-    ["Issued", s.issued],
-    ["Spent", s.spent],
-    ["Reserved by pending orders", s.reserved],
-    ["Outstanding", s.outstanding],
-    ["Base rate per approved hour", s.baseRate],
-  ]);
-  listRows($("[data-pages]"), data.traffic.pages);
-  listRows($("[data-referrers]"), data.traffic.referrers);
-}
-
 function loadReferrals(data: Referrals) {
   const form = $<HTMLFormElement>("[data-reward-form]");
   (form.elements.namedItem("passive") as HTMLInputElement).value = String(data.settings.passive);
   (form.elements.namedItem("active") as HTMLInputElement).value = String(data.settings.active);
-  const t = data.overview.totals;
-  $("[data-referral-totals]").textContent = `${t.referrals} referred by ${t.referrers} people, ${t.active} active and ${t.passive} passive. Rewards paid: ${t.earnedPassive} shells passive, ${t.earnedActive} shells active.`;
 }
 
 const localInput = (iso: string) => {
@@ -161,7 +83,7 @@ function loadChallenges(data: Challenges) {
       status.textContent = challenge.running ? "running" : challenge.active ? "scheduled or ended" : "closed";
       const meta = document.createElement("span");
       meta.className = "meta";
-      meta.textContent = `${challenge.shellsPerHour} shells per hour, until ${new Date(challenge.endsAt).toLocaleString()}, ${challenge.entries ?? 0} entered, ${challenge.shipped ?? 0} shipped`;
+      meta.textContent = `${challenge.shellsPerHour} shells per hour, until ${new Date(challenge.endsAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}, ${challenge.entries ?? 0} entered, ${challenge.shipped ?? 0} shipped`;
       const edit = document.createElement("button");
       edit.className = "btn quiet";
       edit.type = "button";
@@ -196,6 +118,7 @@ function wire() {
     event.preventDefault();
     const form = event.currentTarget as HTMLFormElement;
     setError("[data-reward-error]", "");
+    $("[data-reward-saved]").textContent = "";
     try {
       const saved = await api<{ settings: Referrals["settings"] }>("/api/admin/referrals", "POST", {
         passive: Number((form.elements.namedItem("passive") as HTMLInputElement).value),
@@ -203,6 +126,7 @@ function wire() {
       });
       (form.elements.namedItem("passive") as HTMLInputElement).value = String(saved.settings.passive);
       (form.elements.namedItem("active") as HTMLInputElement).value = String(saved.settings.active);
+      $("[data-reward-saved]").textContent = "Saved.";
     } catch (err) {
       setError("[data-reward-error]", (err as Error).message);
     }
@@ -221,18 +145,103 @@ function wire() {
     }
   });
   $("[data-challenge-reset]").addEventListener("click", resetChallengeForm);
-  $("[data-range]").addEventListener("change", () => void loadAnalytics());
 }
 
-async function start() {
-  setUpSite();
-  wire();
-  const [referrals, challenges] = await Promise.all([api<Referrals>("/api/admin/referrals"), api<Challenges>("/api/admin/challenges")]);
-  loadReferrals(referrals);
-  loadChallenges(challenges);
-  await loadAnalytics();
+const RANGES = ["24h", "7d", "30d", "all", "custom"];
+const MAX_DAYS_BACK = 729;
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+const isDate = (value: string) => DATE.test(value) && !Number.isNaN(Date.parse(`${value}T00:00:00Z`));
+
+function rangeFromAddress() {
+  const search = new URLSearchParams(location.search);
+  const range = search.get("range") ?? "";
+  const from = search.get("from") ?? "";
+  const to = search.get("to") ?? "";
+  if (range === "custom") return isDate(from) && isDate(to) ? { range, from, to } : { range: "7d", from: "", to: "" };
+  return { range: RANGES.includes(range) ? range : "7d", from: "", to: "" };
 }
 
-start().catch((err: Error) => {
-  $("[data-referral-totals]").textContent = err.message;
+function markRange(range: string) {
+  for (const button of document.querySelectorAll<HTMLButtonElement>("button[data-range]")) button.setAttribute("aria-pressed", String(button.dataset.range === range));
+  $<HTMLElement>("[data-custom]").hidden = range !== "custom";
+}
+
+function showRange(next: { range: string; from: string; to: string }) {
+  const url = new URL(location.href);
+  url.search = new URLSearchParams(next.range === "custom" ? next : { range: next.range }).toString();
+  history.replaceState(null, "", url);
+  markRange(next.range);
+  return loadStats(next);
+}
+
+function wireRange() {
+  const form = $<HTMLFormElement>("[data-custom]");
+  const field = (name: string) => form.elements.namedItem(name) as HTMLInputElement;
+  const today = new Date().toISOString().slice(0, 10);
+  field("to").max = today;
+  field("from").max = today;
+  field("from").min = field("to").min = new Date(Date.now() - MAX_DAYS_BACK * 86_400_000).toISOString().slice(0, 10);
+  for (const button of document.querySelectorAll<HTMLButtonElement>("button[data-range]")) {
+    button.addEventListener("click", () => {
+      const range = button.dataset.range!;
+      if (range !== "custom") return void showRange({ range, from: "", to: "" });
+      field("to").value ||= today;
+      field("from").value ||= new Date(Date.now() - 13 * 86_400_000).toISOString().slice(0, 10);
+      markRange("custom");
+      field("from").focus();
+    });
+  }
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const from = field("from").value;
+    const to = field("to").value;
+    const problem = !isDate(from) || !isDate(to) ? "Pick both days." : from > to ? "The first day is after the last." : "";
+    setError("[data-custom-error]", problem);
+    if (!problem) void showRange({ range: "custom", from, to });
+  });
+  const initial = rangeFromAddress();
+  if (initial.range === "custom") {
+    field("from").value = initial.from;
+    field("to").value = initial.to;
+  }
+  return initial;
+}
+
+let settingsLoaded = false;
+
+async function loadSettings() {
+  if (settingsLoaded) return;
+  settingsLoaded = true;
+  setError("[data-settings-error]", "");
+  const [referrals, challenges] = await Promise.allSettled([api<Referrals>("/api/admin/referrals"), api<Challenges>("/api/admin/challenges")]);
+  if (referrals.status === "fulfilled") loadReferrals(referrals.value);
+  if (challenges.status === "fulfilled") loadChallenges(challenges.value);
+  const failed = [referrals, challenges].find((result) => result.status === "rejected") as PromiseRejectedResult | undefined;
+  if (!failed) return;
+  settingsLoaded = false;
+  setError("[data-settings-error]", `Couldn't load the settings: ${(failed.reason as Error).message}. Reload the page to try again.`);
+}
+
+function showView() {
+  const settings = location.hash === "#settings";
+  $<HTMLElement>('[data-view="stats"]').hidden = settings;
+  $<HTMLElement>('[data-view="settings"]').hidden = !settings;
+  $<HTMLElement>("[data-ranges]").hidden = settings;
+  for (const link of document.querySelectorAll<HTMLElement>("[data-view-link]")) {
+    if ((link.dataset.viewLink === "settings") === settings) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
+  if (settings) void loadSettings();
+}
+
+setUpSite();
+wire();
+const firstLoad = showRange(wireRange());
+$('[data-section="referrals"]').append(referrerBlock());
+showView();
+let moved = false;
+for (const type of ["wheel", "touchstart", "keydown", "pointerdown"]) window.addEventListener(type, () => (moved = true), { once: true, passive: true });
+void firstLoad.then(() => {
+  if (!moved && location.hash.length > 1) document.getElementById(location.hash.slice(1))?.scrollIntoView();
 });
+window.addEventListener("hashchange", showView);

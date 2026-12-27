@@ -1,5 +1,6 @@
 import { ACTIVE_REFERRAL_HOURS, StoreError } from "./app-store.mjs";
 import { adminStore, PAGE_SIZE } from "./admin-store.mjs";
+import { PROGRESS_STEPS, signupProgress, toCsv } from "./admin-traffic.mjs";
 import { getRates } from "./rates.mjs";
 import { queueStageSql, thesisMode } from "./thesis/mode.mjs";
 import { listHoursHolds } from "./thesis/hours-hold.mjs";
@@ -54,7 +55,10 @@ const projectTotals = () => `SELECT slack_id, count(*)::int AS projects,
 
 const cache = new Map();
 
+const MAX_CACHE = 200;
+
 function cached(key, load) {
+  if (cache.size > MAX_CACHE) cache.clear();
   const hit = cache.get(key);
   if (hit && Date.now() - hit.at < CACHE_MS) return hit.promise;
   const promise = load();
@@ -156,22 +160,7 @@ export function analytics(range) {
         `SELECT stage, decision, count(*)::int AS n FROM project_reviews WHERE created_at >= ${FROM_START} GROUP BY stage, decision`,
         [start],
       ),
-      db.query(
-        `WITH cohort AS (SELECT slack_id FROM rsvps WHERE at >= ${FROM_START}),
-           p AS (SELECT slack_id, bool_or(status <> 'building' OR submitted_at IS NOT NULL) AS shipped, bool_or(status = 'approved') AS approved FROM projects GROUP BY slack_id),
-           t1 AS (SELECT DISTINCT p.slack_id FROM project_reviews r JOIN projects p ON p.id = r.project_id WHERE r.stage = 't1' AND r.decision = 'approved')
-         SELECT count(*)::int AS signed_up,
-           (count(*) FILTER (WHERE p.slack_id IS NOT NULL))::int AS created,
-           (count(*) FILTER (WHERE t.slack_id IS NOT NULL))::int AS hackatime,
-           (count(*) FILTER (WHERE p.shipped))::int AS shipped,
-           (count(*) FILTER (WHERE t1.slack_id IS NOT NULL OR p.approved))::int AS passed_t1,
-           (count(*) FILTER (WHERE p.approved))::int AS approved
-         FROM cohort c
-           LEFT JOIN p ON p.slack_id = c.slack_id
-           LEFT JOIN hackatime_tokens t ON t.slack_id = c.slack_id
-           LEFT JOIN t1 ON t1.slack_id = c.slack_id`,
-        [start],
-      ),
+      signupProgress(db, `${start}T00:00:00Z`),
       db.query(
         `SELECT shell_rate AS rate, count(*)::int AS projects, sum(approved_shells) AS shells
          FROM projects WHERE status = 'approved' AND shell_rate IS NOT NULL AND reviewed_at >= ${FROM_START} GROUP BY 1 ORDER BY 1`,
@@ -179,7 +168,6 @@ export function analytics(range) {
       ),
       getRates(),
     ]);
-    const f = funnel.rows[0];
     const median = (stage) => {
       const row = waits.rows.find((r) => r.stage === stage);
       return row ? { seconds: Math.round(Number(row.median)), reviews: row.n } : { seconds: null, reviews: 0 };
@@ -215,14 +203,7 @@ export function analytics(range) {
         medians: { t1: median("t1"), t2: median("t2") },
         decisions: decisions.rows,
       },
-      funnel: [
-        { key: "signed_up", label: "Signed up", n: f.signed_up },
-        { key: "created", label: "Created a project", n: f.created },
-        { key: "hackatime", label: "Connected Hackatime", n: f.hackatime },
-        { key: "shipped", label: "Shipped", n: f.shipped },
-        { key: "passed_t1", label: "Passed T1", n: f.passed_t1 },
-        { key: "approved", label: "Approved at T2", n: f.approved },
-      ],
+      funnel: PROGRESS_STEPS.map((step) => ({ ...step, n: funnel[step.key] })),
     };
   });
 }
@@ -389,7 +370,7 @@ const toSignup = (r) => ({
   referredBy: r.referrer_slack_id ? { slackId: r.referrer_slack_id, name: r.referrer_name ?? null } : null,
   projects: r.projects,
   approvedHours: hours(r.approved),
-  furthest: own(FURTHEST_LABELS, r.furthest, "none"),
+  furthest: FURTHEST_LABELS[r.furthest] ?? "none",
   hackatime: r.hackatime,
   identity: r.identity_complete ? "complete" : r.identity_stored ? "incomplete" : "missing",
 });
@@ -405,14 +386,6 @@ export async function listSignups({ q, sort, dir, filters, offset }) {
   return { signups: rows.rows.map(toSignup), total: total.rows[0].n, pageSize: PAGE_SIZE };
 }
 
-const csvCell = (value) => {
-  let text = value === null || value === undefined ? "" : String(value);
-  if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
-  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
-};
-
-const toCsv = (header, rows) => `${[header.join(","), ...rows.map((row) => row.map(csvCell).join(","))].join("\r\n")}\r\n`;
-
 export async function referralsExport(actor) {
   const db = await adminStore.db();
   const leaders = await referralLeaders(db);
@@ -427,7 +400,7 @@ export async function referralsExport(actor) {
 
 export async function referralsCsv(actor) {
   const { header, rows } = await referralsExport(actor);
-  return toCsv(header, rows);
+  return toCsv({ header, rows });
 }
 
 export async function signupsExport(actor, { q, sort, dir, filters }) {
@@ -450,7 +423,7 @@ export async function signupsExport(actor, { q, sort, dir, filters }) {
 
 export async function signupsCsv(actor, query) {
   const { header, rows } = await signupsExport(actor, query);
-  return toCsv(header, rows);
+  return toCsv({ header, rows });
 }
 
 async function referralLeaders(db) {
@@ -574,7 +547,7 @@ export async function referrerDetail(slackId) {
       joinedAt: iso(r.joined_at),
       projects: r.projects,
       approvedHours: hours(r.approved),
-      furthest: own(FURTHEST_LABELS, r.furthest, "none"),
+      furthest: FURTHEST_LABELS[r.furthest] ?? "none",
       active: hours(r.approved) >= ACTIVE_REFERRAL_HOURS,
     })),
     activeHours: ACTIVE_REFERRAL_HOURS,
