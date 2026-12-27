@@ -48,6 +48,8 @@ async function makers(count, tag) {
   return ids;
 }
 
+const orderRoute = (action) => ordersModule.default.find((route) => route.action === action).handler;
+
 const place = async (slackId) =>
   String((await db.query("INSERT INTO orders (slack_id, prize, prize_name, quantity, hours, value_cents, status) VALUES ($1, $2, '$10 Card', 1, 10, 1000, 'pending') RETURNING id", [slackId, SLUG])).rows[0].id);
 
@@ -171,6 +173,11 @@ test("a dollar prize is granted at its real value, not its marked up shell price
     const ids = [await order(people[0], 1), await order(people[0], 2), await order(people[1], 18)];
     const { result } = await run(actorFor(), { mark_fulfilled: false, ids });
     assert.deepEqual(csvRows(result.csv).map((row) => Number(row.split(",")[1])), [1500, 9000]);
+    const shown = await orderRoute("get")({ actor: actorFor(), params: { id: ids[2] }, query: {}, body: {}, page: { limit: 50, offset: 0 } });
+    assert.equal(shown.order.value_cents, 9000);
+    assert.equal(shown.order.cost.amount, "108.00");
+    const listed = await orderRoute("list")({ actor: actorFor(), params: {}, query: { status: "pending", q: people[0] }, body: {}, page: { limit: 50, offset: 0 } });
+    assert.equal(listed.data.find((o) => o.id === ids[0]).value_cents, 500);
   } finally {
     await db.query("UPDATE prizes SET value_cents = 1000, per_kind = 'none', per_dollars = NULL WHERE slug = $1", [SLUG]);
   }

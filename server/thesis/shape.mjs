@@ -3,6 +3,7 @@ import { PLACEHOLDER_NAME } from "../rsvp-store.mjs";
 import { identityFor } from "../identity-store.mjs";
 import { isSlackId } from "../slack-invite.mjs";
 import { encodeCursor } from "./fields.mjs";
+import { grantCents } from "./grant-export.mjs";
 
 export const iso = (value) => (value ? new Date(value).toISOString().replace(/\.\d{3}Z$/, "Z") : null);
 export const EPOCH = "1970-01-01T00:00:00Z";
@@ -109,7 +110,7 @@ export function orderSummary(o, extra) {
     item: { id: o.prize, name: o.prizeName },
     quantity: o.quantity,
     cost: shells(o.shells),
-    value_cents: o.valueCents ?? null,
+    value_cents: grantCents({ valueCents: o.valueCents ?? null, quantity: o.quantity, perKind: extra?.perKind, perDollars: extra?.perDollars }),
     region: extra?.region ?? null,
     status: o.status,
     status_note: o.statusNote ?? "",
@@ -127,7 +128,7 @@ export async function orderExtras(db, ids) {
   const out = new Map();
   if (!ids.length) return out;
   const { rows } = await db.query(
-    `SELECT o.id, o.region, o.ship_country, p.category, f.at AS fulfilled_at, f.actor_slack_id AS fulfilled_by, a.name AS fulfilled_by_name,
+    `SELECT o.id, o.region, o.ship_country, p.category, p.per_kind, p.per_dollars, f.at AS fulfilled_at, f.actor_slack_id AS fulfilled_by, a.name AS fulfilled_by_name,
        greatest(o.created_at, coalesce((SELECT max(l.at) FROM admin_log l WHERE l.target = 'order:' || o.id), o.created_at)) AS updated_at
      FROM orders o
      LEFT JOIN prizes p ON p.slug = o.prize
@@ -142,6 +143,8 @@ export async function orderExtras(db, ids) {
       shipCountry: r.ship_country ?? null,
       updatedAt: r.updated_at,
       category: r.category ?? null,
+      perKind: r.per_kind ?? null,
+      perDollars: r.per_dollars ?? null,
       fulfilledAt: r.fulfilled_at ?? null,
       fulfilledBy: r.fulfilled_by ?? null,
       fulfilledByName: r.fulfilled_by_name ?? null,
