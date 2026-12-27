@@ -308,6 +308,7 @@ test("approved grants shells at the locked rate, referral rewards, the challenge
   const project = await makeProject({ slackId: BIG, shellRate: 6, challengeSlug: "ufake-th-launch", challengeMultiplier: 1.5 });
   const payload = body("v2-review-approved", project);
   payload.stages.find((stage) => stage.stage === "t2").hours.challenge_seconds = 10_800;
+  payload.stages.find((stage) => stage.stage === "t2").justification.lapse_links = ["https://lapse.hackclub.com/timelapse/a"];
   const out = await deliver(payload);
   assert.deepEqual(out.body, { ok: true });
 
@@ -338,6 +339,7 @@ test("approved grants shells at the locked rate, referral rewards, the challenge
   assert.equal(review.hackatimeUserId, "4242");
   assert.equal(review.hackatimeRanges, "pocket-synth 12/1/2026-12/12/2026");
   assert.equal(review.reviewedIn, "thesis");
+  assert.equal(review.lapseLinks, "https://lapse.hackclub.com/timelapse/a");
   const text = additionalJustification({ projectId: String(project.id), recordKey: "a".repeat(32), approvedHours: 7, trackedHours: 8.5, reviewedAt: review.reviewedAt, reviewedIn: review.reviewedIn, previousHours: null });
   assert.match(text, /Reviewed in Thesis/);
   assert.doesNotMatch(text, /own review panel/);

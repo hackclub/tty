@@ -220,7 +220,7 @@ test("rounding approved hours down for Unified is not a deflation, a real cut st
     assert.equal(rounded.fields[UNIFIED_FIELDS.deflation], undefined);
   }
   assert.deepEqual(build(3.71, 4.44).errors, ["hours were deflated from 4.44 to 3.7 without a deflation reason"]);
-  assert.equal(build(3.71, 4.44, "cut 43m").fields[UNIFIED_FIELDS.deflation], "Deflated from 4.44 hours to 3.7 hours. cut 43m");
+  assert.equal(build(3.71, 4.44, "cut 43m").fields[UNIFIED_FIELDS.deflation], "Deflated from 4.44 hours to 3.7 hours. cut 43m.");
 });
 
 test("schema init rewrites referral reward reasons without names, and only rows that differ", async () => {

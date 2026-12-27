@@ -75,6 +75,7 @@ export function handbookFor(row) {
   set("deflation_reason", row.deflation_reason);
   set("hours_reasoning", row.justification);
   set("additional_justification", row.additional_justification);
+  set("lapse_links", row.lapse_links);
   return handbook;
 }
 
@@ -112,7 +113,7 @@ export function t2Block(row, names) {
     },
     justification: {
       hackatime: { user_id: text(row.hackatime_user_id) || null, projects: parseRanges(row.hackatime_ranges) },
-      lapse_links: [],
+      lapse_links: text(row.lapse_links).split(/\s+/).filter(Boolean),
       alternate_tracking: [],
       technical_features: features ? [features] : [],
       deflation_reason: text(row.deflation_reason),

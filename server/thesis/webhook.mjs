@@ -28,6 +28,7 @@ const BLANK_FIELDS = {
   duplicateJustification: "",
   ageJustification: "",
   additionalJustification: "",
+  lapseLinks: "",
   challengeHours: null,
 };
 
@@ -97,6 +98,7 @@ export function approvalFields(body, { challengeHours = null, description = "" }
     duplicateJustification: text(handbook.duplicate_justification) || text(block.duplicate_justification),
     ageJustification: text(handbook.age_justification) || text(block.age_justification),
     additionalJustification: text(handbook.additional_justification) || (hoursReasoning ? additional : ""),
+    lapseLinks: text(handbook.lapse_links) || text(list(block.lapse_links).join("\n")),
     challengeHours,
     challengeSecondsOverride: seconds(t2?.hours?.challenge_seconds),
   };

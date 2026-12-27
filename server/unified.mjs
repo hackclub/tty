@@ -34,6 +34,7 @@ export const UNIFIED_FIELDS = {
   deflation: "Justification - Deflation Justification",
   additional: "Justification - Additional Justification",
   hours: "Optional - Override Hours Spent",
+  justification: "Optional - Override Hours Spent Justification",
   ageJustification: "Optional - Override Age Justification",
   duplicateJustification: "Optional - Override Duplicate Justification",
 };
@@ -49,6 +50,7 @@ export const REVIEW_COLUMNS = {
   duplicateJustification: ["duplicate_justification"],
   ageJustification: ["age_justification"],
   additionalJustification: ["additional_justification"],
+  lapseLinks: ["lapse_links"],
   previousHours: ["previous_hours"],
   updateNote: ["update_note"],
 };
@@ -72,6 +74,7 @@ class PushError extends Error {
 const flagOn = (value) => (value ?? "").trim().toLowerCase() === "on";
 const blank = (value) => value === null || value === undefined || String(value).trim() === "";
 const clean = (value) => (blank(value) ? "" : String(value).trim());
+const oneLine = (value) => clean(value).replace(/\s+/g, " ");
 const roundHours = (value) => Math.round(Number(value) * 100) / 100;
 const unifiedHours = (value) => Math.floor(roundHours(value) * 10 + 1e-9) / 10;
 const formatHours = (value) => String(roundHours(value));
@@ -235,6 +238,19 @@ export async function hackatimeEvidence(slackId, names, { load = hackatimeProjec
   return { ranges: parts.join(", "), hackatimeUserId: evidence.hackatimeUserId ? String(evidence.hackatimeUserId) : "" };
 }
 
+export async function datedRanges(slackId, ranges, names, options) {
+  if (/\d{1,2}\/\d{1,2}\/\d{4}/.test(ranges)) return ranges;
+  const reviewed = new Set(ranges.split(",").map((name) => name.trim()));
+  const known = names.filter((name) => reviewed.has(name));
+  if (known.length !== reviewed.size) return ranges;
+  try {
+    return (await hackatimeEvidence(slackId, known, options)).ranges || ranges;
+  } catch (err) {
+    if (err instanceof PushError) return ranges;
+    throw err;
+  }
+}
+
 function pick(row, columns) {
   for (const column of columns) if (row && Object.hasOwn(row, column) && !blank(row[column])) return row[column];
   return null;
@@ -286,7 +302,7 @@ export function aiDeclaration(project) {
 export function updateStatement(input) {
   if (input.previousHours === null || input.previousHours === undefined) return "";
   const earlier = input.previousRecordId ? ` (the earlier Unified record is ${input.previousRecordId})` : "";
-  return `This is an update to a project previously submitted to the same program${earlier}. It was previously approved for ${formatHours(input.previousHours)} hours. The submitter has since: ${clean(input.updateNote)} Approving ${formatHours(input.approvedHours)} hours for the update only, tracked after the previous approval.`;
+  return `This is an update to a project previously submitted to the same program${earlier}. It was previously approved for ${formatHours(input.previousHours)} hours. The submitter has since: ${oneLine(input.updateNote)} Approving ${formatHours(input.approvedHours)} hours for the update only, tracked after the previous approval.`;
 }
 
 export function additionalJustification(input) {
@@ -301,6 +317,74 @@ export function additionalJustification(input) {
     `${input.reviewedIn === "thesis" ? "Reviewed in Thesis, Hack Club's review platform" : "Reviewed in two stages (triage, then a final review that set the hours) in tty's own review panel"} (tty project ${input.projectId}) ${marker(input.recordKey)}, approved on ${input.reviewedAt.toISOString().slice(0, 10)}. AI-assisted time counts at one third per the YSWS guidelines.`,
   );
   return body.join("\n\n");
+}
+
+const lines = (value) => clean(value).split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+const STAGE_LABEL = /^(?:T[123]:\s*)+/;
+const FRAUD_LABEL = /^Fraud Squad:\s*/;
+const FRAUD_CUT = /^(?:cut|Fraud Squad (?:deflated|cut)) ((?:\d+h ?)?(?:\d+m)?)(?![\dhm])[,.]?\s*/;
+
+function stageText(value) {
+  const all = lines(value);
+  const firstStage = all.findIndex((line) => STAGE_LABEL.test(line));
+  const fraudFirst = FRAUD_LABEL.test(all[0] ?? "");
+  const fraud = fraudFirst ? all.slice(0, firstStage === -1 ? all.length : firstStage) : [];
+  const reviewers = all.slice(fraud.length);
+  const second = reviewers.findIndex((line) => line.startsWith("T3:"));
+  return {
+    fraud: fraud.join(" ").replace(FRAUD_LABEL, ""),
+    reviewer: reviewers.slice(Math.max(second, 0)).map((line) => line.replace(STAGE_LABEL, "")).filter(Boolean),
+  };
+}
+
+const cutHours = (cut) => Number(/(\d+)h/.exec(cut)?.[1] ?? 0) + Number(/(\d+)m/.exec(cut)?.[1] ?? 0) / 60;
+
+export const reasoningText = (value) => stageText(value).reviewer.join("\n");
+
+export function deflationText(value, deflatedHours = Infinity) {
+  const { fraud, reviewer } = stageText(value);
+  let cut = "";
+  const withoutCut = (line) =>
+    line.replace(FRAUD_CUT, (match, time) => {
+      if (!time.trim()) return match;
+      cut ||= time.trim();
+      return "";
+    });
+  const note = fraud && withoutCut(fraud);
+  const reasons = reviewer.map((line) => (line.startsWith("Fraud Squad ") ? withoutCut(line) : line));
+  const parts = [note, ...reasons].map((part) => part.trim()).filter(Boolean);
+  if (cut && (!parts.length || cutHours(cut) <= deflatedHours + HOURS_EPSILON)) parts.unshift(`${cut} was deflated by the fraud squad`);
+  return parts.map((part) => (/[.!?]$/.test(part) ? part : `${part}.`)).join(" ");
+}
+
+export function featureList(value) {
+  return lines(value)
+    .flatMap((line) => line.split(/(?<=\S);\s+/))
+    .map((feature) => feature.replace(/^[-*]\s+/, "").replace(/[.;]$/, "").trim())
+    .filter(Boolean)
+    .map((feature) => `- ${feature}`)
+    .join("\n");
+}
+
+export const lapseLinks = (value) => [...new Set(clean(value).split(/[\s,]+/).filter((link) => /^https?:\/\//.test(link)))].join("\n");
+
+export function overrideJustification(input) {
+  const approved = `${formatHours(input.approvedHours)} hours approved.`;
+  return [
+    ["HACKATIME PROJECT NAME(S) AND DATE RANGE(S)", oneLine(input.ranges)],
+    ["SUBMITTER HACKATIME ID", input.hackatimeUserId],
+    ["HOURS", input.trackedHours === null ? approved : `Hackatime tracked ${formatHours(input.trackedHours)} hours; ${approved}`],
+    ["SPECIFIC TECHNICAL FEATURES", featureList(input.technicalNotes)],
+    ["HOURS REASONING", reasoningText(input.justification)],
+    ["DEFLATION JUSTIFICATION", input.deflation],
+    ["LAPSE LINKS", lapseLinks(input.lapseLinks)],
+    ["AI USAGE (DECLARED BY THE MAKER)", input.aiDeclaration],
+    ["ADDITIONAL JUSTIFICATION", [updateStatement(input), reasoningText(input.additionalJustification)].filter(Boolean).join("\n")],
+  ]
+    .map(([heading, body]) => [heading, unmark(body)])
+    .filter(([, body]) => body)
+    .map(([heading, body]) => `[${heading}]\n${body}`)
+    .join("\n\n");
 }
 
 export function buildUnifiedFields({ project, review, identity, hackatimeRanges: ranges, hackatimeUserId: fetchedHackatimeId = "", duplicateOf = [], previousRecordId = null, recordKey, now = new Date() }) {
@@ -336,7 +420,7 @@ export function buildUnifiedFields({ project, review, identity, hackatimeRanges:
   else if (technicalNotes.toLowerCase() === clean(project.description).toLowerCase()) errors.push("the technical notes repeat the description; they must name specific technical features");
   const trackedHours = review.trackedHours;
   const deflated = trackedHours !== null && approvedHours !== null && trackedHours - roundHours(review.approvedHours) >= HOURS_EPSILON;
-  const deflationReason = clean(review.deflationReason);
+  const deflationReason = deflated ? deflationText(review.deflationReason, trackedHours - approvedHours) : "";
   if (deflated && !deflationReason) errors.push(`hours were deflated from ${formatHours(trackedHours)} to ${formatHours(approvedHours)} without a deflation reason`);
   const hackatimeUserId = clean(review.hackatimeUserId) || clean(fetchedHackatimeId);
   if (!hackatimeUserId) errors.push("no Hackatime user ID");
@@ -349,6 +433,7 @@ export function buildUnifiedFields({ project, review, identity, hackatimeRanges:
 
   const names = [...new Set((project.hackatime_projects ?? []).map((name) => clean(name)).filter(Boolean))];
   const deflation = deflated ? `Deflated from ${formatHours(trackedHours)} hours to ${formatHours(approvedHours)} hours. ${deflationReason}` : "";
+  const statement = { approvedHours, trackedHours, aiDeclaration: aiDeclaration(project), previousHours: review.previousHours, updateNote: review.updateNote, previousRecordId };
   const fields = {
     [IDENTITY_FIELDS.firstName]: person.firstName,
     [IDENTITY_FIELDS.lastName]: person.lastName,
@@ -375,17 +460,22 @@ export function buildUnifiedFields({ project, review, identity, hackatimeRanges:
     [UNIFIED_FIELDS.additional]: additionalJustification({
       projectId: String(project.id),
       recordKey,
-      approvedHours,
-      trackedHours,
-      aiDeclaration: aiDeclaration(project),
+      ...statement,
       pinnedUrl: clean(project.pinned_url),
       justification: clean(review.justification),
       additionalJustification: clean(review.additionalJustification),
       reviewedAt: review.reviewedAt,
       reviewedIn: review.reviewedIn,
-      previousHours: review.previousHours,
-      updateNote: review.updateNote,
-      previousRecordId,
+    }),
+    [UNIFIED_FIELDS.justification]: overrideJustification({
+      ...statement,
+      ranges,
+      hackatimeUserId,
+      technicalNotes,
+      deflation,
+      justification: review.justification,
+      lapseLinks: review.lapseLinks,
+      additionalJustification: review.additionalJustification,
     }),
     ...(age > 18 && { [UNIFIED_FIELDS.ageJustification]: ageJustification }),
     ...(duplicateJustification && { [UNIFIED_FIELDS.duplicateJustification]: duplicateJustification }),
@@ -451,6 +541,7 @@ export async function preparePush(projectId, { recordKey, now = new Date() } = {
       ranges ||= evidence.ranges;
       hackatimeUserId ||= evidence.hackatimeUserId;
     }
+    ranges = await datedRanges(project.slack_id, ranges, names);
   }
   const duplicateOf = await earlierApprovals(db, project);
   const previousRecordId = review?.previousHours !== null && review?.previousHours !== undefined ? await unifiedStore.previousRecordId(String(projectId)) : null;

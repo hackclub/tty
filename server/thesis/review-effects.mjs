@@ -166,8 +166,8 @@ export async function applyReviewDecision(client, input) {
   const inserted = await client.query(
     `INSERT INTO project_reviews (project_id, stage, reviewer_slack_id, decision, tracked_hours, approved_hours, checklist, hackatime_ranges,
        technical_notes, justification, deflation_reason, duplicate_justification, age_justification, additional_justification,
-       note_to_maker, internal_note, snapshot, hackatime_user_id, queued_since, cycle, previous_hours, update_note)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22) RETURNING id`,
+       note_to_maker, internal_note, snapshot, hackatime_user_id, queued_since, cycle, previous_hours, update_note, lapse_links)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23) RETURNING id`,
     [
       id,
       stage,
@@ -191,6 +191,7 @@ export async function applyReviewDecision(client, input) {
       project.updates + 1,
       project.isUpdate ? project.baselineHours : null,
       project.isUpdate ? project.updateNote : "",
+      fields.lapseLinks ?? "",
     ],
   );
 
