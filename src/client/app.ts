@@ -812,7 +812,7 @@ async function projectsPage() {
     try {
       await action();
     } catch (err) {
-      if (err instanceof ApiError && (err.status === 404 || err.status === 409)) await reload().catch(() => {});
+      if (err instanceof ApiError && [0, 404, 409].includes(err.status)) await reload().catch(() => {});
       throw err;
     }
   };
@@ -1031,14 +1031,15 @@ async function projectsPage() {
     formError.hidden = true;
     void busy(
       save,
-      async () => {
-        const { project } = editing
-          ? await api<{ project: Project }>(`/api/projects?id=${encodeURIComponent(editing.id)}`, "PUT", body)
-          : await api<{ project: Project }>("/api/projects", "POST", body);
-        put(project);
-        close();
-        flash("ok", `Saved ${project.name}.`);
-      },
+      () =>
+        resyncOnConflict(async () => {
+          const { project } = editing
+            ? await api<{ project: Project }>(`/api/projects?id=${encodeURIComponent(editing.id)}`, "PUT", body)
+            : await api<{ project: Project }>("/api/projects", "POST", body);
+          put(project);
+          close();
+          flash("ok", `Saved ${project.name}.`);
+        }),
       (err) => {
         if (err instanceof ApiError && err.status === 401) return;
         formError.textContent = errorText(err);
