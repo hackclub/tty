@@ -314,6 +314,7 @@ const HACKATIME_RESULT: Record<string, ["ok" | "error", string]> = {
   connected: ["ok", "Connected your Hackatime account."],
   denied: ["error", "Hackatime wasn't connected because the request was declined."],
   mismatch: ["error", "That Hackatime account uses a different Slack account. Log in to Hackatime with the Slack account you use for tty, then connect again."],
+  no_slack: ["error", "Your Hackatime account isn't linked to Slack. Log out of Hackatime, log in again with Hack Club, then connect again."],
   expired: ["error", "The Hackatime connection timed out. Try connecting again."],
   failed: ["error", "Couldn't connect Hackatime. Try again in a minute."],
   unavailable: ["error", "Hackatime connections aren't set up on this server."],

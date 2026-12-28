@@ -1,5 +1,6 @@
 import { sanitize } from "../src/lib/chat-shared.mjs";
 import { hackatimeStore } from "./hackatime-store.mjs";
+import { identityFor } from "./identity-store.mjs";
 
 const DEFAULT_URL = "https://hackatime.hackclub.com";
 const SCOPES = "profile read";
@@ -142,6 +143,19 @@ function forget(slackId) {
   for (const key of cache.keys()) if (key.startsWith(`${slackId}|`)) cache.delete(key);
 }
 
+const sameEmail = (value) => (typeof value === "string" ? value.trim().toLowerCase() : "");
+
+async function ownerProblem(me, slackId) {
+  if (typeof me.slack_id === "string" && me.slack_id) return me.slack_id === slackId ? null : "mismatch";
+  const email = sameEmail((await identityFor(slackId))?.email);
+  return email && Array.isArray(me.emails) && me.emails.some((entry) => sameEmail(entry) === email) ? null : "no_slack";
+}
+
+const OWNER_MESSAGES = {
+  mismatch: "that Hackatime account belongs to a different Slack account",
+  no_slack: "that Hackatime account isn't linked to Slack",
+};
+
 export async function connectHackatime(slackId, { code, redirectUri }) {
   if (!hackatimeConfigured()) throw notConfigured();
   const exchanged = await call("/oauth/token", {
@@ -151,9 +165,13 @@ export async function connectHackatime(slackId, { code, redirectUri }) {
   });
   const token = tokenFields(exchanged);
   const me = await call("/api/v1/authenticated/me", { token: token.accessToken });
-  if (typeof me.slack_id !== "string" || me.slack_id !== slackId) {
+  const problem = await ownerProblem(me, slackId).catch(async (err) => {
     await revoke(token.accessToken);
-    throw new HackatimeError(403, "mismatch", "that Hackatime account belongs to a different Slack account");
+    throw err;
+  });
+  if (problem) {
+    await revoke(token.accessToken);
+    throw new HackatimeError(403, problem, OWNER_MESSAGES[problem]);
   }
   const hackatimeUserId = Number.isSafeInteger(me.id) ? me.id : null;
   await hackatimeStore.save(slackId, { ...token, hackatimeUserId });

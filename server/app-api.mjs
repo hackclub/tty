@@ -251,8 +251,8 @@ async function hackatimeCallback(req, res, url) {
     serverEvent("hackatime_connected");
     return backTo(res, target, "connected", clear);
   } catch (err) {
-    if (err instanceof HackatimeError && err.reason === "mismatch") return backTo(res, target, "mismatch", clear);
     console.error("hackatime connect failed:", err instanceof HackatimeError ? `${err.reason}: ${err.message}` : err?.message);
+    if (err instanceof HackatimeError && ["mismatch", "no_slack"].includes(err.reason)) return backTo(res, target, err.reason, clear);
     return backTo(res, target, "failed", clear);
   }
 }
