@@ -147,6 +147,7 @@ const sameEmail = (value) => (typeof value === "string" ? value.trim().toLowerCa
 
 async function ownerProblem(me, slackId) {
   if (typeof me.slack_id === "string" && me.slack_id) return me.slack_id === slackId ? null : "mismatch";
+  if (!Number.isSafeInteger(me.id)) return "no_slack";
   const email = sameEmail((await identityFor(slackId))?.email);
   return email && Array.isArray(me.emails) && me.emails.some((entry) => sameEmail(entry) === email) ? null : "no_slack";
 }
@@ -154,6 +155,7 @@ async function ownerProblem(me, slackId) {
 const OWNER_MESSAGES = {
   mismatch: "that Hackatime account belongs to a different Slack account",
   no_slack: "that Hackatime account isn't linked to Slack",
+  taken: "that Hackatime account is connected to another maker",
 };
 
 export async function connectHackatime(slackId, { code, redirectUri }) {
@@ -165,7 +167,9 @@ export async function connectHackatime(slackId, { code, redirectUri }) {
   });
   const token = tokenFields(exchanged);
   const me = await call("/api/v1/authenticated/me", { token: token.accessToken });
-  const problem = await ownerProblem(me, slackId).catch(async (err) => {
+  const hackatimeUserId = Number.isSafeInteger(me.id) ? me.id : null;
+  const connect = async () => (await ownerProblem(me, slackId)) ?? ((await hackatimeStore.claim(slackId, { ...token, hackatimeUserId })) ? null : "taken");
+  const problem = await connect().catch(async (err) => {
     await revoke(token.accessToken);
     throw err;
   });
@@ -173,8 +177,6 @@ export async function connectHackatime(slackId, { code, redirectUri }) {
     await revoke(token.accessToken);
     throw new HackatimeError(403, problem, OWNER_MESSAGES[problem]);
   }
-  const hackatimeUserId = Number.isSafeInteger(me.id) ? me.id : null;
-  await hackatimeStore.save(slackId, { ...token, hackatimeUserId });
   forget(slackId);
 }
 

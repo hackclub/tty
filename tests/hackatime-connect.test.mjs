@@ -17,6 +17,7 @@ const { rsvpStore } = await import("../server/rsvp-store.mjs");
 
 const MAKER = "UFAKEHCN001";
 const UNKNOWN = "UFAKEHCN002";
+const SECOND = "UFAKEHCN003";
 let upstream;
 let me;
 let revoked;
@@ -25,7 +26,8 @@ const clear = async () => {
   const pool = await rsvpStore.db();
   await hackatimeStore.remove(MAKER);
   await hackatimeStore.remove(UNKNOWN);
-  await pool.query("DELETE FROM identities WHERE slack_id = ANY($1)", [[MAKER, UNKNOWN]]);
+  await hackatimeStore.remove(SECOND);
+  await pool.query("DELETE FROM identities WHERE slack_id = ANY($1)", [[MAKER, UNKNOWN, SECOND]]);
 };
 
 before(async () => {
@@ -88,4 +90,30 @@ test("a maker with no stored email never matches an empty one", async () => {
 test("another Slack ID is refused even with the same email", async () => {
   me = { id: 11, slack_id: "UFAKEOTHER1", emails: ["maker@example.com"] };
   await refused("mismatch");
+});
+
+test("one Hackatime account never connects to two makers", async () => {
+  await identityStore.save(SECOND, { email: "second@example.com" });
+  me = { id: 12, slack_id: null, emails: ["maker@example.com", "second@example.com"] };
+  await connect();
+  await refused("taken", SECOND);
+  me = { id: 12, slack_id: SECOND, emails: [] };
+  revoked = 0;
+  await refused("taken", SECOND);
+  me = { id: 12, slack_id: null, emails: ["maker@example.com"] };
+  await connect();
+  assert.equal(String((await hackatimeStore.get(MAKER)).hackatimeUserId), "12");
+});
+
+test("two makers racing for one Hackatime account get one connection", async () => {
+  await identityStore.save(SECOND, { email: "second@example.com" });
+  me = { id: 13, slack_id: null, emails: ["maker@example.com", "second@example.com"] };
+  const results = await Promise.allSettled([connect(), connect(SECOND)]);
+  assert.deepEqual(results.map((result) => result.reason?.reason ?? "connected").sort(), ["connected", "taken"]);
+  assert.equal(revoked, 1);
+});
+
+test("an account without a Slack ID or an account id is refused", async () => {
+  me = { slack_id: null, emails: ["maker@example.com"] };
+  await refused("no_slack");
 });

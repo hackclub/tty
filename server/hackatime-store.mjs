@@ -93,8 +93,29 @@ class HackatimeStore {
     return Boolean(await this.get(slackId));
   }
 
-  async save(slackId, { accessToken, refreshToken, expiresAt, scope, hackatimeUserId }) {
-    await (await this.db()).query(
+  async claim(slackId, token) {
+    if (token.hackatimeUserId === null) {
+      await this.save(slackId, token);
+      return true;
+    }
+    const client = await (await this.db()).connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`hackatime account:${token.hackatimeUserId}`]);
+      const { rowCount } = await client.query("SELECT 1 FROM hackatime_tokens WHERE hackatime_user_id = $1 AND slack_id <> $2 LIMIT 1", [token.hackatimeUserId, slackId]);
+      if (rowCount === 0) await this.save(slackId, token, client);
+      await client.query("COMMIT");
+      return rowCount === 0;
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async save(slackId, { accessToken, refreshToken, expiresAt, scope, hackatimeUserId }, client = null) {
+    await (client ?? (await this.db())).query(
       `INSERT INTO hackatime_tokens (slack_id, hackatime_user_id, access_token, refresh_token, expires_at, scope)
        VALUES ($1, $2, $3, $4, $5, $6)
        ON CONFLICT (slack_id) DO UPDATE SET hackatime_user_id = EXCLUDED.hackatime_user_id, access_token = EXCLUDED.access_token,
