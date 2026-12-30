@@ -183,6 +183,14 @@ test("a tampered cookie, a refused signal and a bare login store nothing", async
   assert.deepEqual((await signUp(`${PREFIX}C3`, jar(), "/api/auth/login?next=/")).row, NOTHING);
 });
 
+test("the old privacy page and /terms go to Hack Club's own page", async () => {
+  for (const path of ["/privacy", "/privacy.html", "/terms"]) {
+    const res = await jar()(path);
+    assert.equal(res.status, 302, path);
+    assert.equal(res.headers.get("location"), "https://hackclub.com/privacy-and-terms", path);
+  }
+});
+
 test("a gated page passes its source through the login redirect", async () => {
   const res = await jar()("/me/projects?utm_source=flyer", { referer: "https://github.com/x" });
   assert.equal(res.status, 302);

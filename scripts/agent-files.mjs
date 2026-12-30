@@ -1,4 +1,5 @@
 import { BASE_RATE } from "../src/lib/shells.mjs";
+import { PRIVACY_URL, TERMS_URL } from "./site-layout.mjs";
 
 const NAME = "tty prize shop";
 
@@ -70,7 +71,8 @@ ${ORDERING} Orders, projects and referrals live behind the login at ${origin}/me
 - [Terminal](${origin}/terminal): the site as a web terminal running Ghostty's VT engine; type \`help\` for commands
 - [Gallery](${origin}/gallery): approved projects shipped by makers, also as JSON at ${origin}/api/gallery
 - [Rules](${origin}/rules): who can take part, what counts as shipped, AI use, review, shells and referrals
-- [Privacy](${origin}/privacy): what tty collects from Hack Club Auth, why, who can see it and how to ask for deletion
+- [Privacy](${PRIVACY_URL}): the Hack Club privacy notice
+- [Terms](${TERMS_URL}): the Hack Club terms and conditions
 
 ## Guides
 
@@ -97,7 +99,7 @@ Sitemap: ${origin}/sitemap.xml
 }
 
 export function sitemapXml({ origin, guides }) {
-  const paths = ["/", "/terminal", "/gallery", "/rules", "/privacy", "/guides/", ...guides.map((g) => g.url), "/shop/public"];
+  const paths = ["/", "/terminal", "/gallery", "/rules", "/guides/", ...guides.map((g) => g.url), "/shop/public"];
   return `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
 ${paths.map((p) => `<url><loc>${escapeXml(absolute(origin, p))}</loc></url>`).join("\n")}

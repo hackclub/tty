@@ -1,5 +1,5 @@
 import { ADMIN, ADMIN_CSS } from "./admin-page.mjs";
-import { ARROW_ICON, BASE_CSS, CLOSE_ICON, escapeHtml, headTags, siteFooter, tabBar } from "./site-layout.mjs";
+import { ARROW_ICON, BASE_CSS, CLOSE_ICON, PRIVACY_URL, TERMS_URL, escapeHtml, headTags, siteFooter, tabBar } from "./site-layout.mjs";
 import { BASE_RATE } from "../src/lib/shells.mjs";
 
 const APP_CSS = `.app{flex:1;width:100%;max-width:1040px;margin:0 auto;padding:clamp(36px,7vh,72px) clamp(8px,3vw,32px) 56px;min-width:0}
@@ -318,7 +318,7 @@ const PROJECTS = `<header class="head">
 <button class="btn primary" type="submit" data-save>Save project</button>
 <button class="btn quiet" type="button" data-cancel>Cancel</button>
 </div>
-<p class="agree">By shipping you agree to the <a href="/rules" target="_blank" rel="noopener">rules</a> and the <a href="/privacy" target="_blank" rel="noopener">privacy policy</a>.</p>
+<p class="agree">By shipping you agree to the <a href="/rules" target="_blank" rel="noopener">rules</a> and the Hack Club <a href="${TERMS_URL}" target="_blank" rel="noopener">terms</a> and <a href="${PRIVACY_URL}" target="_blank" rel="noopener">privacy notice</a>.</p>
 </form>
 <ul class="list" data-list></ul>
 <p class="empty" data-empty hidden>No projects yet. Add the terminal app you're working on to start tracking it.</p>`;
