@@ -1,4 +1,4 @@
-import { BASE_CSS, escapeHtml, headTags, siteFooter, tabBar } from "./site-layout.mjs";
+import { BASE_CSS, PRIVACY_URL, TERMS_URL, escapeHtml, headTags, siteFooter, tabBar } from "./site-layout.mjs";
 
 const LEGAL_CSS = `.doc{flex:1;width:100%;max-width:760px;margin:0 auto;padding:clamp(36px,7vh,72px) clamp(8px,3vw,32px) 40px;min-width:0}
 .doc h1{font-size:clamp(34px,5.2vw,52px);font-weight:600;line-height:1.02;letter-spacing:-.04em}
@@ -84,52 +84,10 @@ const RULES = `<h1>Rules</h1>
 <h2>Fraud and bans</h2>
 <p>Fake Hackatime data, plagiarism, manufactured commit history, duplicate accounts and anything else meant to fool a review are fraud. Fraudulent projects are rejected, and the account can lose its shells and orders and be banned from tty. Hack Club may also pass it on to its own review team. If you think a decision is wrong, ask in #tty on the Hack Club Slack.</p>
 
-<p class="updated">These rules can change. Read the <a href="https://hackclub.gitbook.io/ysws-project-submission-guidelines/BLBRN8LIfoCZhFV6oMNR">YSWS project submission guidelines</a> too, they apply as well. See also the <a href="/privacy">privacy page</a>.</p>`;
-
-const PRIVACY = `<h1>Privacy</h1>
-<p class="lede">What tty collects about you, why, and who can see it.</p>
-
-<h2>What we collect</h2>
-<p>When you log in, Hack Club Auth sends tty your <strong>name, legal first and last name (if you have set one), email, phone number, home address, birthday, verification status and YSWS eligibility</strong>, along with your Slack ID. tty also stores what you add yourself: your projects (name, description, links, screenshot, AI declaration), your orders, your referrals and the Hackatime projects you pick. Staff actions on your account (a review decision, an order update, a shell adjustment, a ban) are written to an audit log with your Slack ID. The chat is not stored by tty, except that it can be mirrored to #tty on Slack when that is switched on. Approved projects are shown in a public gallery with the project name, description, links, screenshot and your Slack display name. You can hide a project from the gallery, or show it again, at any time from its card on your projects page, and the change shows in the gallery within a few minutes.</p>
-
-<h2>Why</h2>
-<ul>
-<li>To ship prizes to you: name, address and phone.</li>
-<li>To check you are eligible: birthday and verification status.</li>
-<li>To record approved projects in the Unified YSWS database, Hack Club's shared record of YSWS projects. That record includes your name, email, birthday and address, and goes to Hack Club through Airtable.</li>
-<li>To email you about tty: your name, email, Slack ID and signup date go to the tty mailing list, through Airtable and Loops, the service Hack Club sends email with. Every email has an unsubscribe link.</li>
-</ul>
-
-<h2>Where it is stored</h2>
-<p>In tty's Postgres database. Your Hack Club Auth details and your Hackatime token are encrypted before they are stored, with keys that are kept outside the database. The session cookie is signed and httpOnly, and tty sets a few other cookies only for logging in, which includes where you came from (see Analytics), for connecting Hackatime (both last at most 10 minutes) and for following a referral link (30 days). Hack Club Auth details are refreshed when you log in, and tty asks you to log in again if they are more than 30 days old.</p>
-
-<h2>Who can see it</h2>
-<p>Only tty admins and the reviewers who handle your projects, and only what they need for review and shipping. Inside tty, your legal name, phone number and address are shown only to admins, to ship your prizes. Other users never see your personal details. They do see your Slack display name (or "Hack Clubber" if you have none): the chat shows it with a random id, never your Slack ID, and the gallery shows it next to your approved projects. If you signed up through someone's referral link, that person sees your display name, when you joined and whether you became an active referral, and when a referral reward depends on Hack Club verification they can tell that you verified.</p>
-
-<h2>Hackatime</h2>
-<p>When you connect Hackatime, tty stores an encrypted token that lets it read your Hackatime projects and the hours on them for review. Ask for deletion below and the token is removed with the rest of your data.</p>
-
-<h2>Slack</h2>
-<p>tty invites you to #tty when you log in, and a bot sends you a direct message when a reviewer decides on one of your projects, an order changes status or you earn a referral reward. Approved projects can be announced in #tty with a mention of you, the project name, a short description and its links. Slack and Airtable process this data for tty. To show your Slack display name and profile picture, tty looks up your Slack ID on <a href="https://cachet.dunkirk.sh">Cachet</a>, a public Slack profile service, and tty reads the public repo details (licence, README, latest commit) from GitHub, GitLab or Codeberg when you ship.</p>
-
-<h2>Analytics</h2>
-<p>tty counts visits with its own small first-party counter, with no cookies and no third-party trackers. It records the page, the site you came from, whether you are on a phone or a computer, the country when the host provides one, whether you are logged in, and the names of a few actions such as starting a login or running a terminal command (the command name only, never what you typed after it). To count unique visitors it keeps a one-way hash of your IP address and browser that changes every day, so it cannot follow you from one day to the next. Your IP address and browser details are never stored. Opening a referral link is counted too, without the code. Raw rows are deleted after 30 days and only daily totals remain, which are kept for 2 years. If your browser sends Do Not Track or Global Privacy Control, nothing is sent.</p>
-<p>When you sign up, tty keeps where that visit came from with your account: the utm_source, utm_medium and utm_campaign words in the link you followed, the name of the site that linked to tty (never the full address), and whether you used a referral code. Until you log in, the first two stay in your browser tab and are gone when you close it. While you log in they travel in a cookie that lasts at most 10 minutes. This is written once, when your account is created, and is never kept if your browser sends Do Not Track or Global Privacy Control.</p>
-
-<h2>How long we keep it</h2>
-<p>Your projects, orders, reviews and the audit log are kept for as long as the program runs, so we can ship your orders and answer questions about reviews. Your Hack Club Auth details are updated each time you log in. The chat is never stored by tty. Where you came from when you signed up stays with your account. Analytics are kept as described above. Records that went to the Unified YSWS database or to Slack are kept by Hack Club and Slack under their own policies.</p>
-
-<h2>Deleting your data</h2>
-<p>There is no delete button yet. Ask in #tty on the Hack Club Slack or message the person who runs tty, and an admin will remove your account data from tty's database by hand. We cannot remove records that Hack Club already holds in the Unified YSWS database, but you can ask Hack Club about those too.</p>
-
-<h2>Hack Club</h2>
-<p>tty is run on Hack Club's platform and its data practices follow Hack Club's own. Read the <a href="https://hackclub.com/privacy-and-terms#hack-club-privacy-notice">Hack Club privacy notice</a>.</p>
-
-<p class="updated">See also the <a href="/rules">rules</a>.</p>`;
+<p class="updated">These rules can change. Read the <a href="https://hackclub.gitbook.io/ysws-project-submission-guidelines/BLBRN8LIfoCZhFV6oMNR">YSWS project submission guidelines</a> too, they apply as well. See also the Hack Club <a href="${PRIVACY_URL}">privacy notice</a> and <a href="${TERMS_URL}">terms</a>.</p>`;
 
 export function renderLegalPages({ iconVersion, script }) {
   return {
     "rules.html": legalPage({ path: "/rules", title: "Rules", description: "Who can take part in tty, what to build, how review works and how shells are earned.", iconVersion, script, body: RULES }),
-    "privacy.html": legalPage({ path: "/privacy", title: "Privacy", description: "What tty collects from Hack Club Auth, why, who can see it and how to ask for deletion.", iconVersion, script, body: PRIVACY }),
   };
 }

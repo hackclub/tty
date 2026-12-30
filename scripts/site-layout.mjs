@@ -55,8 +55,11 @@ a{color:inherit}
 .legal a:hover{color:var(--text)}
 @media (prefers-reduced-motion:reduce){.tab,.me-chip{transition:none}}`;
 
+export const PRIVACY_URL = "https://hackclub.com/privacy-and-terms#hack-club-privacy-notice";
+export const TERMS_URL = "https://hackclub.com/privacy-and-terms#hack-club-standard-terms-and-conditions";
+
 export const siteFooter = () =>
-  `<footer class="legal"><a href="/rules">Rules</a><a href="/privacy">Privacy</a><a href="/gallery">Gallery</a></footer>`;
+  `<footer class="legal"><a href="/rules">Rules</a><a href="${PRIVACY_URL}">Privacy</a><a href="${TERMS_URL}">Terms</a><a href="/gallery">Gallery</a></footer>`;
 
 export function tabBar(current) {
   const items = TABS.map(([href, label]) => {

@@ -33,6 +33,8 @@ export const MOVED_PAGES = new Map([
   ["/projects", "/me/projects"],
   ["/shop", "/me/shop"],
   ["/refer", "/me/refer"],
+  ["/privacy", "https://hackclub.com/privacy-and-terms"],
+  ["/terms", "https://hackclub.com/privacy-and-terms"],
 ]);
 
 const MAX_BODY = 16 * 1024;
