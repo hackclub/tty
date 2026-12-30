@@ -13,6 +13,7 @@ type Site = Progress & { host: string; label: string; folded: boolean; views: nu
 type Sources = Base & { groups: Source[]; links: Link[]; sites: Site[]; signups: number; unrecorded: number };
 type Referrals = Base & { activeHours: number; signups: number; referrers: number; numbers: Named[]; days: Bucket[] };
 type Funnel = Base & { visits: { visitors: number; landing: number; loginStarted: number }; steps: Named[] };
+type Campaign = { sent: number; failed: number; opened: number; linked: number; started: number; shipped: number; unsubscribed: number; startedAt: string | null };
 type Shop = {
   period: Period;
   shells: { issued: number; clawedBack: number; spent: number; reserved: number; outstanding: number; pendingOrders: number; baseRate: number };
@@ -592,7 +593,28 @@ function visits(data: Visits) {
   ];
 }
 
-const RENDER: Record<string, (data: never) => Node[]> = { overview, sources, referrals, funnel, shop, visits };
+function campaign(data: Campaign) {
+  if (!data.startedAt) return [say("No DMs sent yet.")];
+  const share = (value: number) => `${((value / Math.max(1, data.sent)) * 100).toFixed(1)}% of DMs`;
+  const steps: [string, number][] = [
+    ["Pressed Link Hackatime", data.opened],
+    ["Linked Hackatime", data.linked],
+    ["Made a project", data.started],
+    ["Shipped a project", data.shipped],
+  ];
+  return [
+    h(
+      "div",
+      { class: "block" },
+      h("h3", {}, `Hackatime DM, from ${dayLabel(data.startedAt.slice(0, 10))}`),
+      say("What people did after they got the DM. The period above doesn't change this."),
+      bars([{ label: "Got the DM", value: data.sent, of: data.sent, share: "" }, ...steps.map(([label, value]) => ({ label, value, of: data.sent, share: share(value) }))]),
+      say(`${count(data.unsubscribed)} unsubscribed, ${count(data.failed)} couldn't be reached.`),
+    ),
+  ];
+}
+
+const RENDER: Record<string, (data: never) => Node[]> = { overview, sources, referrals, funnel, campaign, shop, visits };
 
 function failure(message: string, retry: () => void) {
   const button = h("button", { class: "btn", type: "button" }, "Try again");

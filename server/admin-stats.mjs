@@ -1,5 +1,6 @@
 import { ACTIVE_REFERRAL_HOURS, StoreError } from "./app-store.mjs";
 import { adminStore } from "./admin-store.mjs";
+import { nudgeStats } from "./hackatime-nudge.mjs";
 import { PROGRESS_COUNTS, PROGRESS_JOINS, breakdown, cached, dayAfter, groupMetrics, liability, signupProgress, toCsv, trafficPeriod } from "./admin-traffic.mjs";
 import { dailySource, signupSource, sourceName } from "./source-names.mjs";
 import { refreshTraffic, returnHosts, windowMetrics } from "./traffic.mjs";
@@ -349,7 +350,12 @@ async function visits(query) {
   };
 }
 
-const SECTIONS = { overview, sources, referrals, funnel, shop, visits };
+async function campaign(query) {
+  const [{ period }, totals] = await Promise.all([context(query), nudgeStats()]);
+  return { period: shownPeriod(period), ...totals };
+}
+
+const SECTIONS = { overview, sources, referrals, funnel, campaign, shop, visits };
 export const STATS_SECTIONS = Object.keys(SECTIONS);
 
 export function stats(section, query) {

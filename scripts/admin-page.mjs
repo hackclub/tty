@@ -131,6 +131,7 @@ const SECTIONS = [
   ["sources", "Sources"],
   ["referrals", "Referrals"],
   ["funnel", "Funnel"],
+  ["campaign", "Slack DMs"],
   ["shop", "Shop"],
   ["visits", "Pages and events", "Pages"],
 ];
