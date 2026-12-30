@@ -29,6 +29,7 @@ import { refreshIdentity } from "./server/identity-store.mjs";
 import { rewardPassiveReferralOnLogin } from "./server/referral-rewards.mjs";
 import { refreshBans } from "./server/bans.mjs";
 import { startUnifiedWorker } from "./server/unified.mjs";
+import { startMailingListWorker } from "./server/mailing-list.mjs";
 import { checkHackatimeStartDate } from "./server/hackatime.mjs";
 import { assertSecureForProduction, report as envReport, summary as envSummary } from "./server/env-check.mjs";
 import { createBeacon, createReferralVisits, serverEvent, startTrafficJob } from "./server/traffic.mjs";
@@ -563,6 +564,7 @@ function keepRunning() {
 }
 
 startUnifiedWorker();
+startMailingListWorker();
 startThesisShipWorker();
 startThesisStatusSync();
 startTrafficJob();

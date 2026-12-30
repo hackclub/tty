@@ -45,6 +45,7 @@ server/admin-stats.mjs        the sections of the /admin stats page and its CSV 
 server/source-names.mjs       groups utm sources and referrer hosts under one name
 server/signup-source.mjs      carries the source of a visit through login into the signup row, validated at every step
 server/safe-fetch.mjs         outbound fetches of user-supplied URLs: public-address checks inside the connect-time DNS lookup, https only, size and time limits
+server/mailing-list.mjs       adds signups to the TTY mailing list through Airtable (see Mailing list)
 server/unified-store.mjs      the `unified_pushes` queue table
 server/airtable.mjs           small Airtable REST client with Retry-After and backoff
 server/rsvp-store.mjs         Postgres access for signups (the `rsvps` table), `PLACEHOLDER_NAME`, the name rule and the one-time name reset (`resetOldNames`); owns the only pg Pool
@@ -324,6 +325,13 @@ First-party and cookieless. `POST /api/t` (`server/traffic.mjs`) is called by `t
 - `UNIFIED_SYNC=on` turns the worker on; without it, or without the Airtable settings, approvals queue as `pending` with the reason in `last_error`. `UNIFIED_DRY_RUN=on` runs every check and stores the payload as `dry_run` without calling Airtable; once dry run is turned off those rows are sent. The stored `payload` has identity values redacted, and an Airtable error is stored only as a fixed short message (status, Airtable error type, and known field names), never Airtable's own text. Do not turn sync on against the real base without the user's go-ahead.
 - Admin: Thesis reads the queue and retries through its unified module (`GET /unified`, `POST /unified/:project_id/retry`); MCP has `list_unified_pushes` and `retry_unified_push`.
 
+## Mailing list
+
+- `server/mailing-list.mjs` checks every 5 minutes for signups with no `rsvps.mailing_synced_at` and upserts them by Slack ID into the `User` table of the `YSWS - TTY` base: first name, email, `Loops - ttySignUpAt` and `Loops List - TTY` (the Loops list ID).
+- Hack Club's email-tools then copies those two `Loops` fields into Loops, and never re-adds someone who unsubscribed. tty must not call the Loops API itself (https://docs.hackclub.com/handbook/loops/loops-airtable-integration).
+- Off unless both `SIGNUPS_TABLE_ID` and `LOOPS_LIST_ID` are set. Turning it on sends every past signup, so only do that once the list should exist.
+- Banned makers, `UFAKE*` rows and people without a stored email are skipped and picked up later if that changes. Each signup is sent once.
+
 ## Data
 
 - Signups live in Postgres in the `rsvps` table (`slack_id` primary key, `name`, `sub`, `at`, `name_source`, `name_checked_at`, `name_attempted_at`, `name_rule`, see the names bullet in Auth and identity; `signup_utm_source`, `signup_utm_medium`, `signup_utm_campaign`, `signup_referrer`, `signup_with_ref`, see Analytics). The table is created on first use. Its pg Pool is the only one, and it logs idle-client errors instead of crashing the process. Every login (`hc auth login`) records the signup best-effort (a DB error is logged, never fails the login; a repeat is a no-op) and invites the person to #tty on Slack and, when `SLACK_BULLETIN_CHANNEL_ID` is set, to #tty-bulletin (best effort, reported as `bulletin` and `bulletinUrl` next to `slack`). `already_in_channel` counts as ok, so a failed invite retries on the next login. The invite result is held in memory for about 2 minutes and returned once by `/api/auth/me` as `slack` plus `channelUrl`, which the terminal prints.
@@ -404,6 +412,7 @@ First-party and cookieless. `POST /api/t` (`server/traffic.mjs`) is called by `t
 | `UNIFIED_SYNC`, `UNIFIED_DRY_RUN` | Unified push worker, off unless `UNIFIED_SYNC=on` (the worker loop returns before any Airtable call otherwise, in dev and production alike); `UNIFIED_DRY_RUN=on` validates and records payloads without calling Airtable |
 | `UNIFIED_AIRTABLE_API_KEY` | Airtable token with data read/write on the tty ops base (schema read is only needed to check field names) |
 | `UNIFIED_AIRTABLE_BASE_ID`, `UNIFIED_SUBMISSIONS_TABLE_ID` | no defaults, set on purpose: `appCmuKUDaqyAARhi` and `tblZyVX6rKDuQZARA` (`YSWS Project Submission`) |
+| `SIGNUPS_TABLE_ID`, `LOOPS_LIST_ID` | turn on the mailing list sync when both are set: `tblJx19fgCvHByHJ1` (`User`) and `cmy9iqopvm1d40k48gdj9g5za` (the TTY list). Uses the Unified Airtable key and base |
 | `AIRTABLE_API_URL` | optional, defaults to https://api.airtable.com; point it at a local stub to test the push |
 | `HCA_URL`, `CACHET_URL` | optional, default to https://auth.hackclub.com and https://cachet.dunkirk.sh; point them at local stubs for end-to-end tests only. Like `HACKATIME_URL`, `SLACK_API_URL` and `AIRTABLE_API_URL` they are honoured in production too (only `REPO_HOST_TEST_URL` and `HACKCLUB_CDN_URL` are ignored there), and tty sends that service's credentials or user data to whatever host they name, so never set them in production |
 | `REPO_HOST_TEST_URL` | optional, test only, ignored in production; `GITHUB_TOKEN` is only sent to https://api.github.com itself, never to this URL; sends GitHub, GitLab and Codeberg API calls to `<url>/github/...`, `<url>/gitlab/...`, `<url>/codeberg/...` |
