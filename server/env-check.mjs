@@ -118,6 +118,13 @@ export const FEATURES = [
     ],
   },
   {
+    name: "Mailing list",
+    variables: [
+      variable("SIGNUPS_TABLE_ID", "signups aren't added to the TTY mailing list", { optional: true, check: prefixed("tbl") }),
+      variable("LOOPS_LIST_ID", "signups aren't added to the TTY mailing list", { optional: true }),
+    ],
+  },
+  {
     name: "Review through Thesis",
     variables: [
       variable("REVIEW_PROVIDER", "projects are reviewed in tty's own review queue, through MCP", { optional: true, check: (v) => (["tty", "thesis"].includes(v.trim().toLowerCase()) ? "" : "should be tty or thesis") }),

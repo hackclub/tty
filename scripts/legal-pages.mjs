@@ -97,6 +97,7 @@ const PRIVACY = `<h1>Privacy</h1>
 <li>To ship prizes to you: name, address and phone.</li>
 <li>To check you are eligible: birthday and verification status.</li>
 <li>To record approved projects in the Unified YSWS database, Hack Club's shared record of YSWS projects. That record includes your name, email, birthday and address, and goes to Hack Club through Airtable.</li>
+<li>To email you about tty: your name, email, Slack ID and signup date go to the tty mailing list, through Airtable and Loops, the service Hack Club sends email with. Every email has an unsubscribe link.</li>
 </ul>
 
 <h2>Where it is stored</h2>

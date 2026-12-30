@@ -46,7 +46,8 @@ class RsvpStore {
            ALTER TABLE rsvps ADD COLUMN IF NOT EXISTS signup_utm_medium text;
            ALTER TABLE rsvps ADD COLUMN IF NOT EXISTS signup_utm_campaign text;
            ALTER TABLE rsvps ADD COLUMN IF NOT EXISTS signup_referrer text;
-           ALTER TABLE rsvps ADD COLUMN IF NOT EXISTS signup_with_ref boolean`,
+           ALTER TABLE rsvps ADD COLUMN IF NOT EXISTS signup_with_ref boolean;
+           ALTER TABLE rsvps ADD COLUMN IF NOT EXISTS mailing_synced_at timestamptz`,
         ),
       )
       .then(() => resetOldNames(this.pool))
