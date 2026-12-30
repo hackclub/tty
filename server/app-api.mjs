@@ -10,7 +10,7 @@ import { ACTIVE_REFERRAL_HOURS, appStore, StoreError } from "./app-store.mjs";
 import { getReferralRewards } from "./settings.mjs";
 import { HackatimeError, assertOwnHackatimeProjects, connectHackatime, hackatimeAuthorizeUrl, hackatimeConfigured, hackatimeConnected, hackatimeHours, hackatimeProjects } from "./hackatime.mjs";
 import { markNudgeOpened } from "./hackatime-nudge.mjs";
-import { STARTER_SHELLS, rewardStarter, starterPending } from "./starter-shells.mjs";
+import { STARTER_SHELLS, rewardStarter, starterPaid, starterPending } from "./starter-shells.mjs";
 import { clientIp, cookieHeader, createRateLimiter, expiredCookie, json, origin, readCookie, sameOrigin, send } from "./http.mjs";
 import { identityFor, identityProblem, identityStale, identityStatus, regionChangeProblem } from "./identity-store.mjs";
 import { adminStore } from "./admin-store.mjs";
@@ -167,6 +167,12 @@ function projectFields(body) {
     showInGallery: body.showInGallery !== false,
     ...aiFields(body),
   };
+}
+
+async function startState(user, projects) {
+  if (!hackatimeConfigured() || !projects.every((p) => p.status === "building" && !p.isUpdate)) return null;
+  const [linked, paid] = await Promise.all([hackatimeConnected(user.slackId), starterPaid(user.slackId)]);
+  return { linked, paid, shells: STARTER_SHELLS, minHours: MIN_SHIP_HOURS };
 }
 
 function idParam(url) {
@@ -355,7 +361,7 @@ export const appRoutes = {
         adminStore.queueStatus(user.slackId).catch(() => ({ projects: {}, queue: null })),
         activeChallenges().catch(() => []),
       ]);
-      return { projects: projects.map((p) => ({ ...p, queue: status.projects[p.id] ?? null })), queue: status.queue, challenges, hackatimeRequired: hackatimeConfigured() };
+      return { projects: projects.map((p) => ({ ...p, queue: status.projects[p.id] ?? null })), queue: status.queue, challenges, hackatimeRequired: hackatimeConfigured(), start: await startState(user, projects) };
     },
     POST: async (user, req) => {
       const fields = projectFields(await readJson(req));
@@ -375,6 +381,24 @@ export const appRoutes = {
     DELETE: async (user, _req, url) => {
       await appStore.deleteProject(user.slackId, idParam(url));
       return { ok: true };
+    },
+  }),
+  "/api/projects/start": endpoint({
+    POST: async (user, req) => {
+      const { name } = await readJson(req);
+      const project = await appStore.createProject(user.slackId, { name: text(name, 80, "name", { required: true }), description: "", codeUrl: "", demoUrl: "", hackatimeProjects: [], usedAi: null, aiUsage: "" });
+      serverEvent("project_created");
+      return { project, ...((await rewardStarter(user.slackId)) && { starterShells: STARTER_SHELLS }) };
+    },
+  }),
+  "/api/projects/track": endpoint({
+    POST: async (user, req, url) => {
+      const hackatimeProjects = hackatimeNames([(await readJson(req)).name]);
+      if (!hackatimeProjects.length) throw new BadRequest("pick a Hackatime project");
+      const project = (await appStore.listProjects(user.slackId)).find((p) => p.id === idParam(url));
+      if (!project) throw new StoreError(404, "that project doesn't exist");
+      await assertOwnHackatimeProjects(user.slackId, hackatimeProjects);
+      return { project: await appStore.updateProject(user.slackId, project.id, { ...project, hackatimeProjects }) };
     },
   }),
   "/api/projects/update": endpoint({

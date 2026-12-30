@@ -29,10 +29,15 @@ export async function rewardStarter(slackId) {
   }
 }
 
+export async function starterPaid(slackId) {
+  const { rows } = await (await appStore.db()).query("SELECT 1 FROM shell_adjustments WHERE kind = 'manual' AND ref = $1", [`${REF_PREFIX}${slackId}`]);
+  return rows.length > 0;
+}
+
 export async function starterPending(slackId) {
   try {
-    const { rows } = await (await appStore.db()).query("SELECT 1 FROM projects WHERE slack_id = $1 UNION ALL SELECT 1 FROM shell_adjustments WHERE kind = 'manual' AND ref = $2 LIMIT 1", [slackId, `${REF_PREFIX}${slackId}`]);
-    return rows.length === 0;
+    const { rows } = await (await appStore.db()).query("SELECT 1 FROM projects WHERE slack_id = $1 LIMIT 1", [slackId]);
+    return !rows.length && !(await starterPaid(slackId));
   } catch {
     return false;
   }

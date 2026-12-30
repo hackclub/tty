@@ -1,4 +1,6 @@
+import { h, type Child } from "./dom";
 import { setUpSite, showAvatar } from "./site";
+import { startSteps, type StartState } from "./start-steps";
 import { loginHref, track } from "../lib/track";
 import { formatShells, perLabel } from "../lib/shells.mjs";
 import { challengeEarns, challengeLine, loadRate, shellCount, shellsPerHour, type RateInfo } from "../lib/shop-rate";
@@ -78,7 +80,6 @@ type Referrals = {
 };
 type Shop = { prizes: Prize[]; region: string | null; regions: RegionInfo[]; balance: Balance; adjustments?: Adjustment[]; orders: Order[]; rate?: RateInfo };
 type OrderResult = { order: Order; balance: Balance };
-type Child = Node | string | null | undefined | false;
 type HackatimeProject = { name: string; seconds: number };
 type HackatimeList = { projects: HackatimeProject[]; since: string | null };
 type PickerState = "loading" | "ok" | "not_connected" | "not_configured" | "unavailable";
@@ -126,13 +127,6 @@ async function api<T>(path: string, method = "GET", body?: unknown): Promise<T> 
     throw new ApiError(res.status, message, typeof data?.reason === "string" ? data.reason : "");
   }
   return data as T;
-}
-
-function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, string> = {}, ...children: Child[]) {
-  const el = document.createElement(tag);
-  for (const [name, value] of Object.entries(attrs)) el.setAttribute(name, value);
-  el.append(...children.filter((child): child is Node | string => child !== null && child !== undefined && child !== false));
-  return el;
 }
 
 function $<T extends HTMLElement = HTMLElement>(selector: string) {
@@ -313,7 +307,7 @@ const EDITABLE: ProjectStatus[] = ["building", "changes"];
 const HACKATIME_RESULT: Record<string, ["ok" | "error", string]> = {
   connected: ["ok", "Connected your Hackatime account."],
   rewarded: ["ok", "Connected your Hackatime account. You got 2 free shells!"],
-  next: ["ok", "Connected your Hackatime account. Now add a project to get 2 free shells."],
+  next: ["ok", "Hackatime is linked. Pick an idea to get 2 free shells."],
   denied: ["error", "Hackatime wasn't connected because the request was declined."],
   mismatch: ["error", "That Hackatime account uses a different Slack account. Log in to Hackatime with the Slack account you use for tty, then connect again."],
   no_slack: ["error", "Your Hackatime account isn't linked to Slack. Log out of Hackatime, log in again with Hack Club, then connect again."],
@@ -778,10 +772,34 @@ async function projectsPage() {
     location.href = `/api/hackatime/connect?next=${encodeURIComponent(`/me/projects?edit=${editing?.id ?? "new"}`)}`;
   }
 
+  const lede = $("[data-lede]");
+  const usualLede = lede.textContent ?? "";
+  let start: StartState | null = null;
+  const steps = startSteps<Project>($("[data-start]"), {
+    connect: () => (location.href = "/api/hackatime/connect"),
+    start: async (name) => {
+      const { project, starterShells } = await api<{ project: Project; starterShells?: number }>("/api/projects/start", "POST", { name });
+      if (start && starterShells) start = { ...start, paid: true };
+      put(project);
+      flash("ok", starterShells ? `Started ${project.name}. You got ${formatShells(starterShells)}!` : `Started ${project.name}.`);
+    },
+    track: async (project, name) => put((await api<{ project: Project }>(`/api/projects/track?id=${encodeURIComponent(project.id)}`, "POST", { name })).project),
+    edit: (project) => open(project),
+    shipButton: (project) => shipButtonFor(project),
+    loadTracked: async () => (await api<{ projects: { name: string; seconds: number }[] }>("/api/hackatime/projects")).projects,
+    busy: (button, action) => busy(button, action),
+  });
+
   const render = () => {
+    const isStarting = Boolean(start) && projects.every((p) => p.status === "building" && !p.isUpdate);
     list.replaceChildren(...projects.map(row));
     list.hidden = !projects.length;
-    empty.hidden = projects.length > 0;
+    list.toggleAttribute("data-starting", isStarting);
+    empty.hidden = isStarting || projects.length > 0;
+    newButton.classList.toggle("primary", !isStarting);
+    newButton.toggleAttribute("data-later", isStarting && !projects.length);
+    lede.textContent = isStarting ? "Four steps to your first prize." : usualLede;
+    void steps(isStarting ? start : null, projects[0] ?? null);
   };
 
   const showNotices = (queue: { busy: boolean } | null) => {
@@ -804,8 +822,9 @@ async function projectsPage() {
   };
 
   const reload = async () => {
-    const data = await api<{ projects: Project[]; queue?: { busy: boolean } | null; challenges?: Challenge[]; hackatimeRequired?: boolean }>("/api/projects");
+    const data = await api<{ projects: Project[]; queue?: { busy: boolean } | null; challenges?: Challenge[]; hackatimeRequired?: boolean; start?: StartState | null }>("/api/projects");
     projects = data.projects;
+    start = data.start ?? null;
     challenges = data.challenges ?? [];
     hackatimeRequired = data.hackatimeRequired === true;
     render();
@@ -871,6 +890,17 @@ async function projectsPage() {
     return h("button", { class: className, type: "button" }, label);
   }
 
+  function shipButtonFor(project: Project) {
+    const shipButton = button(project.status === "changes" ? "Ship again" : "Ship for review", "btn primary");
+    confirmable(shipButton, "Confirm ship", () =>
+      resyncOnConflict(async () => {
+        const updated = await ship(project);
+        flash("ok", `Shipped ${updated.name}. It's locked until a reviewer responds.`);
+      }),
+    );
+    return shipButton;
+  }
+
   function row(project: Project) {
     const label = project.status === "approved" ? `${PROJECT_STATUS.approved}, ${formatShells(project.approvedShells ?? 0)}` : project.isUpdate && project.status === "submitted" ? "Update in review" : PROJECT_STATUS[project.status] ?? project.status;
     const info = h(
@@ -931,13 +961,7 @@ async function projectsPage() {
 
     const actions = h("div", { class: "actions" });
     if (EDITABLE.includes(project.status)) {
-      const shipButton = button(project.status === "changes" ? "Ship again" : "Ship for review", "btn primary");
-      confirmable(shipButton, "Confirm ship", () =>
-        resyncOnConflict(async () => {
-          const updated = await ship(project);
-          flash("ok", `Shipped ${updated.name}. It's locked until a reviewer responds.`);
-        }),
-      );
+      const shipButton = shipButtonFor(project);
       const edit = button("Edit", "btn quiet");
       edit.addEventListener("click", () => open(project));
       const remove = button("Delete", "btn quiet danger");

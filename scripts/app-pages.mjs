@@ -2,7 +2,8 @@ import { ADMIN, ADMIN_CSS } from "./admin-page.mjs";
 import { ARROW_ICON, BASE_CSS, CLOSE_ICON, PRIVACY_URL, TERMS_URL, escapeHtml, headTags, siteFooter, tabBar } from "./site-layout.mjs";
 import { BASE_RATE } from "../src/lib/shells.mjs";
 
-const APP_CSS = `.app{flex:1;width:100%;max-width:1040px;margin:0 auto;padding:clamp(36px,7vh,72px) clamp(8px,3vw,32px) 56px;min-width:0}
+const APP_CSS = `@font-face{font-family:"Departure Mono";src:url("/fonts/departure-mono.woff2") format("woff2");font-display:swap}
+.app{flex:1;width:100%;max-width:1040px;margin:0 auto;padding:clamp(36px,7vh,72px) clamp(8px,3vw,32px) 56px;min-width:0}
 .head{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:20px 32px;margin-bottom:clamp(32px,5vh,48px)}
 .head h1{font-size:clamp(34px,5.2vw,52px);font-weight:600;line-height:1.02;letter-spacing:-.04em;overflow-wrap:anywhere}
 .head .lede{margin-top:12px;color:var(--soft);max-width:54ch;text-wrap:pretty}
@@ -184,7 +185,51 @@ select{cursor:pointer}
 .people li{display:flex;align-items:center;gap:12px 16px;padding:14px 0;border-bottom:1px solid var(--line)}
 .people .who{flex:1;min-width:0;font-weight:500;overflow-wrap:anywhere}
 .people .when{color:var(--mute);font-size:14px;white-space:nowrap}
+.start{list-style:none;margin-bottom:56px;border-top:1px solid var(--line)}
+.start>li{display:grid;grid-template-columns:28px minmax(0,1fr) auto;align-items:baseline;gap:0 12px;padding:18px 0;border-bottom:1px solid var(--line)}
+.start h2{margin:0;font-size:17px;letter-spacing:-.01em}
+.start .mark{font:22px/1 "Departure Mono",monospace;color:var(--mute)}
+.start .mark svg{width:18px;height:18px;color:var(--ok);transform:translateY(3px)}
+.start [data-step=next] h2,.start [data-step=done] h2{color:var(--mute);font-weight:500}
+.start [data-step=now]{padding:26px 0 30px}
+.start [data-step=now] h2{font-size:24px;letter-spacing:-.025em}
+.start [data-step=now] .mark{color:var(--text)}
+.start .side{font-size:14px;color:var(--mute);white-space:nowrap}
+.start [data-step=now] .side{color:var(--warn)}
+.start .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.step-body{grid-column:2/-1;margin-top:10px;color:var(--soft)}
+.step-body p{max-width:60ch}
+.step-body strong{color:var(--text);font-weight:600}
+.step-body .actions{margin-top:18px}
+.step-body .about{margin-top:12px;font-size:14px;color:var(--mute)}
+.ideas{display:grid;grid-template-columns:1fr 1fr;gap:20px 12px;margin-top:20px}
+.idea{display:grid;gap:10px;align-content:start;padding:0;border:0;background:none;color:var(--soft);font:inherit;font-size:14.5px;font-weight:500;line-height:1.35;text-align:left;cursor:pointer;transition:color .15s}
+.idea:hover{color:var(--text)}
+.screen{display:grid;place-items:center;height:116px;border-radius:12px;background:#0c0c0d;border:1px solid var(--line);overflow:hidden;transition:border-color .15s}
+.idea:hover .screen{border-color:#5f5f69}
+.screen-text{font:11px/1.45 "Departure Mono",monospace;color:var(--text);white-space:pre}
+.screen-text>span{display:block}
+.screen-text.boxed{line-height:1.27}
+.screen .ok{color:var(--ok)}.screen .warn{color:var(--warn)}.screen .bad{color:var(--bad)}.screen .dim{color:#5b5b64}
+.screen .tile-ok,.screen .tile-warn,.screen .tile-dim{display:inline-block;margin:1px;color:#0c0c0d;background:var(--ok)}
+.screen .tile-warn{background:var(--warn)}.screen .tile-dim{background:#3b3e45;color:var(--text)}
+.start-name{display:grid;gap:20px;margin-top:20px}
+.start-name .screen{height:150px}
+.start-name .screen-text{font-size:16.5px}
+.start-name input{max-width:420px}
+.folders{display:flex;flex-wrap:wrap;gap:8px;margin-top:16px}
+.folder{display:inline-flex;gap:10px;align-items:baseline;min-height:40px;padding:8px 14px;border:1px solid var(--line);border-radius:10px;background:#141416;color:var(--text);font:inherit;font-size:14.5px;cursor:pointer;overflow-wrap:anywhere;text-align:left;transition:border-color .15s}
+.folder:hover{border-color:#5f5f69}
+.folder .time{color:var(--mute);font-variant-numeric:tabular-nums}
+.meter{height:10px;margin:14px 0 12px;max-width:560px;background:#26262a;border-radius:3px;overflow:hidden}
+.meter span{display:block;height:100%;background:var(--ok);transition:width .5s}
+[data-new][data-later]{display:none}
+[data-starting] .review-line,[data-starting] .project:first-child .btn.primary{display:none}
 @media (min-width:700px){
+  .ideas{grid-template-columns:repeat(3,1fr);gap:24px 16px}
+  .screen{height:132px}
+  .screen-text{font-size:13.75px}
+  .start-name{grid-template-columns:260px minmax(0,1fr);gap:28px}
   .fields{grid-template-columns:1fr 1fr}
   .fields .wide{grid-column:1/-1}
   .prizes{grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:36px 20px}
@@ -269,13 +314,14 @@ const ME = `<header class="head me-head">
 const PROJECTS = `<header class="head">
 <div>
 <h1>Projects</h1>
-<p class="lede">Keep track of the terminal apps you're building. Shipping one sends it to a reviewer and is final until they respond, and its approved hours go to your balance.</p>
+<p class="lede" data-lede>Keep track of the terminal apps you're building. Shipping one sends it to a reviewer and is final until they respond, and its approved hours go to your balance.</p>
 </div>
 <button class="btn primary" type="button" data-new>New project</button>
 </header>
 <p class="notice" data-queue-busy hidden></p>
 <p class="notice promo" data-challenge-banner hidden></p>
 <p class="notice retry" role="status" data-loading>Loading your projects...</p>
+<ol class="start" data-start hidden></ol>
 <form class="editor" data-editor hidden>
 <h2 data-editor-title>New project</h2>
 <div class="fields">
