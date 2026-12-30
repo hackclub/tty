@@ -16,6 +16,7 @@ import { bulletinChannel, inviteToBulletin, inviteToChannel, isSlackId, slackCon
 import { rsvpStore } from "./server/rsvp-store.mjs";
 import { PLACEHOLDER_NAME, nameForLogin, overrideName, sendAvatar, slackAvatar, startNameRefresh } from "./server/slack-profile.mjs";
 import { appStore, REFERRAL_CODE } from "./server/app-store.mjs";
+import { campaignRoutes } from "./server/campaign-optout.mjs";
 import { MOVED_PAGES, appRoutes, isAccountPage } from "./server/app-api.mjs";
 import { adminPage, adminRoutes, isAdminPage, notAdmin } from "./server/admin-api.mjs";
 import { mcpRoutes } from "./server/mcp/routes.mjs";
@@ -427,6 +428,7 @@ const routes = {
   "/api/auth/logout": (req, res) => (req.method === "POST" ? logout(req, res) : json(res, 405, { error: "method not allowed" })),
   "/api/t": createBeacon(),
   ...appRoutes,
+  ...campaignRoutes,
   ...galleryRoutes,
   ...adminRoutes,
   ...mcpRoutes,

@@ -61,7 +61,7 @@ const RULES = `<h1>Rules</h1>
 <p>Using AI is allowed, but you have to say so when you add the project, and how you used it. Time spent with AI coding counts at one third at most, and one-prompt output is not your work. Time on art and assets counts at 30% of the approved hours at most.</p>
 
 <h2>Review</h2>
-<p>Shipping sends the project to a reviewer, and it is locked while it is in review.</p>
+<p>You need at least 2 hours tracked on Hackatime to ship a project. Shipping sends it to a reviewer, and it is locked while it is in review.</p>
 <ul>
 <li><strong>T1</strong> checks that the project works, that the repo, demo and screenshot are in order, that you are eligible and that it is not a duplicate.</li>
 <li><strong>T2</strong>, a different reviewer, checks your Hackatime time against the work and sets the approved hours. Approved hours can be lower than what you tracked, and you get a reason when they are.</li>

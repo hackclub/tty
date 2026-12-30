@@ -6,6 +6,7 @@ export const KEY_LABELS = {
   chatId: "tty chat id",
   hackatimeToken: "tty hackatime token",
   identity: "tty identity",
+  campaign: "tty campaign opt out",
 };
 
 const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
@@ -23,6 +24,8 @@ function dedicatedKey(name) {
 export const sessionSigningSecret = () => sessionSecret();
 
 export const chatIdKey = () => derive(KEY_LABELS.chatId);
+
+export const campaignKey = () => derive(KEY_LABELS.campaign);
 
 const inProduction = () => process.env.NODE_ENV === "production";
 

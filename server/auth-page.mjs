@@ -23,12 +23,12 @@ main{display:grid;place-items:center;border-radius:18px;background:#161617;paddi
 .status::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--dot)}
 h1{font-size:34px;line-height:1.05;font-weight:600;letter-spacing:-.04em;margin-bottom:12px}
 p{color:#a3a2ab;max-width:40ch;text-wrap:pretty}
-.back{display:inline-flex;align-items:center;height:48px;margin-top:28px;padding:0 22px;border-radius:999px;background:#eeedf2;color:#141416;font-weight:600;text-decoration:none}
+.back{display:inline-flex;align-items:center;height:48px;margin-top:28px;padding:0 22px;border-radius:999px;background:#eeedf2;color:#141416;font-weight:600;text-decoration:none;border:0;font-size:16px;font-family:inherit;cursor:pointer}
 .back:hover{background:#fff}
 :focus-visible{outline:2px solid #eeedf2;outline-offset:3px}`;
 
-export function authPage(title, detail, ok, { next = null } = {}) {
-  const back = next ? `<a class="back" href="${escape(next)}">Back to tty</a>` : "";
+export function authPage(title, detail, ok, { next = null, label = "Hack Club Auth", form = null } = {}) {
+  const back = next ? `<a class="back" href="${escape(next)}">Back to tty</a>` : form ? `<form method="post" action="${escape(form.action)}"><button class="back">${escape(form.button)}</button></form>` : "";
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>tty: ${escape(title)}</title>
@@ -36,11 +36,11 @@ export function authPage(title, detail, ok, { next = null } = {}) {
 </head>
 <body><main><div class="card" style="--dot:${ok ? "#90b99f" : "#f5a191"}">
 <img class="icon" src="/landing/icon.webp" width="64" height="64" alt="">
-<span class="status">Hack Club Auth</span>
+${label ? `<span class="status">${escape(label)}</span>` : ""}
 <h1>${escape(sentenceCase(title))}</h1>
 <p>${escape(sentenceCase(detail))}</p>
 ${back}
 </div></main>
-${ok && !next ? `<script>${CLOSE_SCRIPT}</script>` : ""}
+${ok && !next && !form ? `<script>${CLOSE_SCRIPT}</script>` : ""}
 </body></html>`;
 }

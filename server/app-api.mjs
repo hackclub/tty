@@ -9,6 +9,8 @@ import { sanitize } from "../src/lib/chat-shared.mjs";
 import { ACTIVE_REFERRAL_HOURS, appStore, StoreError } from "./app-store.mjs";
 import { getReferralRewards } from "./settings.mjs";
 import { HackatimeError, assertOwnHackatimeProjects, connectHackatime, hackatimeAuthorizeUrl, hackatimeConfigured, hackatimeConnected, hackatimeHours, hackatimeProjects } from "./hackatime.mjs";
+import { markNudgeOpened } from "./hackatime-nudge.mjs";
+import { STARTER_SHELLS, rewardStarter, starterPending } from "./starter-shells.mjs";
 import { clientIp, cookieHeader, createRateLimiter, expiredCookie, json, origin, readCookie, sameOrigin, send } from "./http.mjs";
 import { identityFor, identityProblem, identityStale, identityStatus, regionChangeProblem } from "./identity-store.mjs";
 import { adminStore } from "./admin-store.mjs";
@@ -42,6 +44,12 @@ const DEMO_REQUIRED = "add a playable link before shipping it: a release page, i
 const HACKATIME_REQUIRED = "pick the Hackatime project you tracked this in before shipping it";
 const UPDATE_HACKATIME_REQUIRED = "this project lists no Hackatime project, so new hours can't be counted. ask in #tty to get one added";
 export const MIN_UPDATE_HOURS = 2;
+export const MIN_SHIP_HOURS = 2;
+
+export function shipHoursProblem(totalSeconds) {
+  const tracked = Math.floor(totalSeconds / 360) / 10;
+  return tracked < MIN_SHIP_HOURS ? `you need at least ${MIN_SHIP_HOURS} hours tracked on Hackatime to ship a project, you have ${tracked} so far` : null;
+}
 const UNSENT_PUSH = new Set(["pending", "sending", "failed"]);
 const writeLimit = createRateLimiter({ limit: 60, windowMs: 60_000 });
 const hackatimeLimit = createRateLimiter({ limit: 20, windowMs: 60_000 });
@@ -215,17 +223,18 @@ function backTo(res, next, result, cookie) {
   });
 }
 
-function guardHackatimeRoute(req, res) {
+function guardHackatimeRoute(req, res, afterLogin = "/me/projects") {
   if (req.method !== "GET") return void json(res, 405, { error: "method not allowed" });
   if (!hackatimeLimit(clientIp(req))) return void send(res, 429, "too many attempts, wait a minute and try again", { "content-type": "text/plain; charset=utf-8", "retry-after": "60" });
   const user = getSession(req);
-  if (!user) return void send(res, 303, "", { location: "/api/auth/login?next=/me/projects", "cache-control": "no-store" });
+  if (!user) return void send(res, 303, "", { location: `/api/auth/login?next=${afterLogin}`, "cache-control": "no-store" });
   return user;
 }
 
 function hackatimeConnect(req, res, url) {
-  const user = guardHackatimeRoute(req, res);
+  const user = guardHackatimeRoute(req, res, "/api/hackatime/connect");
   if (!user) return;
+  void markNudgeOpened(user.slackId);
   const next = accountPath(url.searchParams.get("next"));
   if (!hackatimeConfigured()) return backTo(res, next, "unavailable");
   const state = randomBytes(24).toString("base64url");
@@ -251,7 +260,7 @@ async function hackatimeCallback(req, res, url) {
   try {
     await connectHackatime(user.slackId, { code, redirectUri: hackatimeRedirectUri(req) });
     serverEvent("hackatime_connected");
-    return backTo(res, target, "connected", clear);
+    return backTo(res, target, (await rewardStarter(user.slackId)) ? "rewarded" : (await starterPending(user.slackId)) ? "next" : "connected", clear);
   } catch (err) {
     console.error("hackatime connect failed:", err instanceof HackatimeError ? `${err.reason}: ${err.message}` : err?.message);
     if (err instanceof HackatimeError && ["mismatch", "no_slack", "taken"].includes(err.reason)) return backTo(res, target, err.reason, clear);
@@ -354,7 +363,7 @@ export const appRoutes = {
       await assertOwnHackatimeProjects(user.slackId, fields.hackatimeProjects);
       const project = await appStore.createProject(user.slackId, fields);
       serverEvent("project_created");
-      return { project };
+      return { project, ...((await rewardStarter(user.slackId)) && { starterShells: STARTER_SHELLS }) };
     },
     PUT: async (user, req, url) => {
       const fields = projectFields(await readJson(req));
@@ -417,6 +426,10 @@ export const appRoutes = {
       await assertOwnHackatimeProjects(user.slackId, project.hackatimeProjects, { shipping: true });
       if (!project.screenshotUrl) throw new StoreError(409, "add a screenshot of the app before shipping it");
       if (!project.demoUrl) throw new StoreError(409, DEMO_REQUIRED);
+      if (hackatimeConfigured() && !user.dev && !user.slackId.startsWith("UFAKE") && project.status === "building" && !project.isUpdate) {
+        const problem = shipHoursProblem((await hackatimeHours(user.slackId, project.hackatimeProjects, { fresh: true })).totalSeconds);
+        if (problem) throw new StoreError(409, problem);
+      }
       const identityMissing = user.dev ? null : await identityProblem(user.slackId, { requireVerified: true });
       if (identityMissing) throw new StoreError(409, identityMissing);
       const checks = await shipChecks(project, { enforce: true, slackId: user.slackId });

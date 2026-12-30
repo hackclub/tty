@@ -312,6 +312,8 @@ const DRAFT_KEY = "tty:project-draft";
 const EDITABLE: ProjectStatus[] = ["building", "changes"];
 const HACKATIME_RESULT: Record<string, ["ok" | "error", string]> = {
   connected: ["ok", "Connected your Hackatime account."],
+  rewarded: ["ok", "Connected your Hackatime account. You got 2 free shells!"],
+  next: ["ok", "Connected your Hackatime account. Now add a project to get 2 free shells."],
   denied: ["error", "Hackatime wasn't connected because the request was declined."],
   mismatch: ["error", "That Hackatime account uses a different Slack account. Log in to Hackatime with the Slack account you use for tty, then connect again."],
   no_slack: ["error", "Your Hackatime account isn't linked to Slack. Log out of Hackatime, log in again with Hack Club, then connect again."],
@@ -1035,12 +1037,12 @@ async function projectsPage() {
       save,
       () =>
         resyncOnConflict(async () => {
-          const { project } = editing
-            ? await api<{ project: Project }>(`/api/projects?id=${encodeURIComponent(editing.id)}`, "PUT", body)
-            : await api<{ project: Project }>("/api/projects", "POST", body);
+          const { project, starterShells } = editing
+            ? await api<{ project: Project; starterShells?: number }>(`/api/projects?id=${encodeURIComponent(editing.id)}`, "PUT", body)
+            : await api<{ project: Project; starterShells?: number }>("/api/projects", "POST", body);
           put(project);
           close();
-          flash("ok", `Saved ${project.name}.`);
+          flash("ok", starterShells ? `Saved ${project.name}. You got ${formatShells(starterShells)} for getting started!` : `Saved ${project.name}.`);
         }),
       (err) => {
         if (err instanceof ApiError && err.status === 401) return;

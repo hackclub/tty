@@ -28,22 +28,32 @@ async function call(method, token, body) {
 
 const slackError = (method, data) => clip(`${method}: ${data.error ?? "error"}${data.needed ? ` (needs ${data.needed})` : ""}`);
 
-export async function sendMakerDm(slackId, text) {
+export async function sendMakerDm(slackId, text, { blocks, direct = false } = {}) {
   const token = process.env.SLACK_BOT_TOKEN;
   if (!token) return { status: "skipped", detail: "SLACK_BOT_TOKEN is not set" };
   if (!isSlackId(slackId)) return { status: "skipped", detail: "not a Slack user ID" };
   if (slackId.startsWith("UFAKE")) return { status: "skipped", detail: "seeded test account" };
   if (!slackOutboundAllowed()) return { status: "skipped", detail: SKIPPED_DEV };
   try {
-    const opened = await call("conversations.open", token, { users: slackId });
+    const opened = direct ? { ok: true, channel: { id: slackId } } : await call("conversations.open", token, { users: slackId });
     const channel = opened.ok ? opened.channel?.id : null;
     if (typeof channel !== "string") return { status: "failed", detail: slackError("conversations.open", opened) };
-    const posted = await call("chat.postMessage", token, { channel, text, unfurl_links: false, unfurl_media: false });
+    const posted = await call("chat.postMessage", token, { channel, text, ...(blocks && { blocks }), unfurl_links: false, unfurl_media: false });
     if (!posted.ok) return { status: "failed", detail: slackError("chat.postMessage", posted) };
     return { status: "sent", detail: "" };
   } catch (err) {
     return { status: "failed", detail: err?.name === "TimeoutError" ? "Slack took too long to answer" : "couldn't reach Slack" };
   }
+}
+
+export async function progressMessage(slackId) {
+  const token = process.env.SLACK_BOT_TOKEN;
+  let posted = null;
+  return async (text) => {
+    if (!token || !slackOutboundAllowed()) return;
+    const data = await (posted ? call("chat.update", token, { ...posted, text }) : call("chat.postMessage", token, { channel: slackId, text })).catch(() => null);
+    if (!posted && data?.ok) posted = { channel: data.channel, ts: data.ts };
+  };
 }
 
 export const NOTIFY = new Set(["t1:changes", "t1:rejected", "t2:approved", "t2:changes", "t2:rejected"]);

@@ -155,6 +155,17 @@ test("the source is stored with the signup, once, and the login still goes where
   assert.equal(again.row.source, "slack");
 });
 
+test("connecting Hackatime while logged out carries on after the login", async () => {
+  const browser = jar();
+  const connect = await browser("/api/hackatime/connect?next=/me/projects");
+  assert.equal(connect.headers.get("location"), "/api/auth/login?next=/api/hackatime/connect");
+  const { done } = await signUp(`${PREFIX}D1`, browser, connect.headers.get("location"));
+  assert.equal(done.headers.get("location"), "/api/hackatime/connect");
+  const resumed = await browser(done.headers.get("location"));
+  assert.equal(resumed.status, 303);
+  assert.doesNotMatch(resumed.headers.get("location"), /auth\/login/);
+});
+
 test("a referral link keeps its utm words, counts a visit and marks the signup", async () => {
   const seen = async () => (await db.query("SELECT count(*)::int AS n FROM traffic_events WHERE name = 'referral_visit'")).rows[0].n;
   const before = await seen();
