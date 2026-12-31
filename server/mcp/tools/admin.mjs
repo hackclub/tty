@@ -124,7 +124,7 @@ export const adminTools = [
     target: (a) => `order:${a.id}`,
     run: async (_actor, a) => {
       const detail = await adminStore.orderDetail(a.id);
-      return { order: detail.order, fulfilment: await shippingDetails(detail.user.slackId) };
+      return { order: detail.order, fulfilment: await shippingDetails(detail.user.slackId, a.id) };
     },
     output: shippingOutput,
   }),

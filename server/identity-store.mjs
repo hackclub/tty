@@ -54,12 +54,34 @@ export const identityStale = (checkedAt, now = Date.now()) => !checkedAt || now 
 
 const text = (value) => (typeof value === "string" ? value.trim().slice(0, 300) : "");
 
+export function addressesFromHca(addresses) {
+  if (!Array.isArray(addresses)) return [];
+
+  return addresses
+    .filter((address) => address && typeof address === "object")
+    .map((address) => ({
+      id: text(address.id),
+      firstName: text(address.first_name),
+      lastName: text(address.last_name),
+      addressLine1: text(address.line_1),
+      addressLine2: text(address.line_2),
+      city: text(address.city),
+      state: text(address.state),
+      postalCode: text(address.postal_code),
+      country: text(address.country),
+      phone: text(address.phone_number),
+      primary: address.primary === true,
+    }))
+    .filter((address) => address.id);
+}
+
 export function identityFromHca(identity = {}, claims = {}) {
   const addresses = Array.isArray(identity.addresses) ? identity.addresses.filter((a) => a && typeof a === "object") : [];
   const address = addresses.find((a) => a.primary === true) ?? addresses[0] ?? {};
   const oidcAddress = claims.address && typeof claims.address === "object" ? claims.address : {};
   const birthday = text(identity.birthday) || text(claims.birthdate);
   return {
+    addresses: addressesFromHca(identity.addresses),
     firstName: text(identity.first_name) || text(claims.given_name),
     lastName: text(identity.last_name) || text(claims.family_name),
     legalFirstName: text(identity.legal_first_name),
@@ -142,6 +164,8 @@ class IdentityStore {
     const row = await this.row(slackId);
     const previous = (row && (await this.open(slackId, row))) ?? {};
     const merged = { ...previous };
+    if (Array.isArray(fresh.addresses)) merged.addresses = fresh.addresses;
+
     for (const key of IDENTITY_KEYS) if (fresh[key]) merged[key] = fresh[key];
     if (fresh.addressLine1) for (const key of ADDRESS_KEYS) merged[key] = fresh[key];
     merged.verificationStatus = fresh.verificationStatus || "";

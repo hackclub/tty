@@ -1,6 +1,7 @@
 import { adminStore } from "../../admin-store.mjs";
 import { StoreError } from "../../app-store.mjs";
 import { openFulfilment } from "../../sealed.mjs";
+import { openShippingAddress } from "../../shipping-details.mjs";
 import { choice, conflict, flag, integer, invalid, notFound, text } from "../fields.mjs";
 import { grantCsv, grantIssues, groupGrants } from "../grant-export.mjs";
 import { loadWindow } from "../order-window.mjs";
@@ -71,6 +72,26 @@ const countryMismatch = (shipCountry, pii) => {
   const current = pii.address?.country;
   return Boolean(shipCountry) && Boolean(current) && current.trim().toLowerCase() !== shipCountry.trim().toLowerCase();
 };
+
+function orderRecipient(row, recipient) {
+  const address = openShippingAddress(row);
+  if (!address) return recipient;
+
+  return {
+    ...recipient,
+    name: `${address.firstName} ${address.lastName}`,
+    preferred_name: address.firstName,
+    phone: address.phone || null,
+    address: {
+      line1: address.addressLine1,
+      line2: address.addressLine2 || null,
+      city: address.city,
+      state: address.state,
+      postal_code: address.postalCode,
+      country: address.country,
+    },
+  };
+}
 
 async function detail(ctx, id) {
   const db = await adminStore.db();
@@ -238,7 +259,7 @@ export default [
     async handler(ctx) {
       const id = idParam(ctx);
       const row = await orderRow(id);
-      const recipient = await readPii(ctx, row.slack_id, `order:${id}`, "fulfilment");
+      const recipient = orderRecipient(row, await readPii(ctx, row.slack_id, `order:${id}`, "fulfilment"));
       return { order_id: id, fulfilment_note: openFulfilment(row) ?? "", recipient };
     },
   },

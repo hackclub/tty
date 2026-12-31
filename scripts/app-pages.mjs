@@ -21,6 +21,18 @@ h2 .count{display:inline-block;color:var(--mute);font-weight:500;margin-left:6px
 .btn:disabled{opacity:.45;cursor:not-allowed}
 .btn:disabled:hover{background:#2c2c31}
 .btn.primary:disabled:hover{background:var(--text)}
+.shipping-dialog{box-sizing:border-box;width:calc(100% - 32px);max-width:440px;max-height:calc(100vh - 32px);margin:auto;padding:24px;overflow:auto;color:var(--text);background:#1b1b1e;border:1px solid var(--line);border-radius:16px}
+.shipping-dialog::backdrop{background:rgba(0,0,0,.65)}
+.shipping-form{display:grid;grid-template-columns:minmax(0,1fr);gap:16px}
+.shipping-form h2{margin:0}
+.shipping-summary{color:var(--soft);font-size:14px}
+.shipping-form select{min-width:0}
+.shipping-preview{color:var(--soft);font-size:14px;line-height:1.6;overflow-wrap:anywhere}
+.shipping-preview strong{color:var(--text);font-weight:500}
+.shipping-preview:empty{display:none}
+.shipping-form a{width:fit-content;color:var(--soft);font-size:13px;text-underline-offset:3px}
+.shipping-total{display:flex;justify-content:space-between;padding-top:16px;border-top:1px solid var(--line)}
+.shipping-form .actions{justify-content:flex-end}
 .notice{margin-bottom:36px;padding:13px 16px;border-radius:12px;background:#1d1d20;border:1px solid var(--line);color:var(--soft);font-size:14.5px;max-width:720px}
 .notice a{color:var(--text);text-underline-offset:3px}
 .notice.relogin,.notice.retry{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 16px;margin-bottom:28px}
