@@ -6,6 +6,7 @@ import { rsvpStore } from "./rsvp-store.mjs";
 import { THESIS_SCHEMA } from "./thesis/schema.mjs";
 import { enqueueThesisShip } from "./thesis/ship-enqueue.mjs";
 import { thesisMode } from "./thesis/mode.mjs";
+import { sealShippingAddress } from "./shipping-details.mjs";
 
 const PASSIVE_REFERRAL_REASON = "referral reward: someone signed up through your link";
 const ACTIVE_REFERRAL_REASON = "referral reward: someone you referred got a project approved";
@@ -45,6 +46,7 @@ ALTER TABLE orders ADD COLUMN IF NOT EXISTS rate numeric(8, 2);
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS value_cents integer;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS region text;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS ship_country text;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS shipping_address_sealed text;
 UPDATE orders SET hours = round(value_cents / 100.0, 2), rate = 1 WHERE rate > 1 AND value_cents > 0;
 CREATE TABLE IF NOT EXISTS referral_codes (
   code text PRIMARY KEY,
@@ -442,6 +444,13 @@ class AppStore {
         "INSERT INTO orders (slack_id, prize, prize_name, quantity, hours, rate, value_cents, region, ship_country) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *",
         [slackId, order.prize, order.prizeName, order.quantity, order.shells, order.rate, order.valueCents, order.region ?? null, order.shipCountry ?? null],
       );
+      if (order.shippingAddress) {
+        const sealed = sealShippingAddress(rows[0].id, slackId, order.shippingAddress);
+        await client.query(
+          "UPDATE orders SET shipping_address_sealed = $2 WHERE id = $1",
+          [rows[0].id, sealed],
+        );
+      }
       await client.query("COMMIT");
       return { order: toOrder(rows[0]), balance: { ...balance, spent: hours(balance.spent + order.shells), available: hours(balance.available - order.shells) } };
     } catch (err) {

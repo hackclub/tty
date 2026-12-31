@@ -37,6 +37,19 @@ type Challenge = { slug: string; title: string; description: string; multiplier:
 type OrderStatus = "pending" | "fulfilled" | "cancelled" | "rejected";
 type Order = { id: string; prize: string; prizeName: string; quantity: number; hours: number; shells?: number; status: OrderStatus; statusNote?: string; fulfilmentNote?: string; createdAt: string };
 type Adjustment = { id: string; amount: number; reason: string; kind: string; createdAt: string };
+type ShippingAddress = {
+  id: string;
+  version: string;
+  firstName: string;
+  lastName: string;
+  addressLine1: string;
+  addressLine2: string;
+  city: string;
+  state: string;
+  postalCode: string;
+  country: string;
+  primary: boolean;
+};
 type Prize = {
   slug: string;
   name: string;
@@ -1166,6 +1179,7 @@ async function shopPage() {
   let prizes = new Map<string, Prize>();
   let orders: Order[] = [];
   let available = 0;
+  let orderingPhysical = false;
   let region: string | null = null;
   let rate: RateInfo = { rate: 5, baseRate: 5 };
 
@@ -1340,32 +1354,147 @@ async function shopPage() {
     zeroNotice.hidden = shop.balance.approved > 0 || shop.balance.available > 0;
   }
 
+  async function chooseShippingAddress(prize: Prize, qty: number, quoted: number): Promise<ShippingAddress | null> {
+    const { addresses } = await api<{ addresses: ShippingAddress[] }>("/api/shop/addresses");
+    const select = h("select", { "aria-label": "Shipping address", required: "" });
+    const preview = h("div", { class: "shipping-preview", "aria-live": "polite" });
+    for (const address of addresses) {
+      const name = `${address.firstName} ${address.lastName}`;
+      const primary = address.primary ? " (primary)" : "";
+      select.append(h("option", { value: address.id }, `${name} - ${address.addressLine1}, ${address.city}${primary}`));
+    }
+    const primary = addresses.find((address) => address.primary);
+    if (primary) select.value = primary.id;
+    const selected = () => addresses.find((address) => address.id === select.value);
+    function showAddress() {
+      const address = selected();
+      preview.replaceChildren();
+      if (!address) return;
+      preview.append(
+        h("strong", {}, `${address.firstName} ${address.lastName}`),
+        h("p", {}, address.addressLine1),
+      );
+      if (address.addressLine2) preview.append(h("p", {}, address.addressLine2));
+      preview.append(
+        h("p", {}, `${address.city}, ${address.state} ${address.postalCode}`),
+        h("p", {}, address.country),
+      );
+    }
+    select.addEventListener("change", showAddress);
+    showAddress();
+    const cancel = h("button", { class: "btn quiet", type: "button" }, "Cancel");
+    const confirm = h("button", { class: "btn primary", type: "submit" }, "Confirm order");
+    confirm.disabled = addresses.length === 0;
+    const form = h(
+      "form",
+      { class: "shipping-form" },
+      h("h2", { id: "shipping-title" }, "Confirm order"),
+      h("p", { class: "shipping-summary" }, `${prize.name} x${qty}`),
+      addresses.length
+        ? h("label", { class: "field" }, "Shipping address", select)
+        : h("p", { class: "shipping-summary" }, "No eligible shipping address found. Check your Hack Club Auth addresses and log in again."),
+      preview,
+      safeLink("https://auth.hackclub.com/", "Manage addresses in Hack Club Auth"),
+      h("a", { href: loginHref(location.pathname) }, "Log in again to refresh addresses"),
+      h(
+        "div",
+        { class: "shipping-total" },
+        h("span", {}, "Total"),
+        h("strong", {}, formatShells(quoted)),
+      ),
+      h("div", { class: "actions" }, cancel, confirm),
+    );
+    const dialog = h("dialog", {
+      class: "shipping-dialog",
+      "aria-labelledby": "shipping-title",
+    }, form);
+    return new Promise((resolve) => {
+      let address: ShippingAddress | null = null;
+      cancel.addEventListener("click", () => dialog.close());
+      form.addEventListener("submit", (event) => {
+        event.preventDefault();
+        const choice = selected();
+        if (!choice) return;
+        address = choice;
+        dialog.close();
+      });
+      dialog.addEventListener("close", () => {
+        dialog.remove();
+        resolve(address);
+      }, { once: true });
+      document.body.append(dialog);
+      dialog.showModal();
+    });
+  }
+
   async function resyncOnConflict(action: () => Promise<void>) {
     try {
       await action();
     } catch (err) {
-      if (err instanceof ApiError && (err.status === 402 || err.status === 409)) await load().catch(() => {});
+      if (err instanceof ApiError && [0, 402, 409].includes(err.status)) await load().catch(() => {});
       throw err;
     }
   }
 
-  await load();
-
   function wire(tile: Tile) {
     const orderButton = tile.button;
     if (!orderButton) return;
+
+    if (tile.prize.physical) {
+      orderButton.addEventListener("click", async () => {
+        if (orderingPhysical) return;
+        orderingPhysical = true;
+
+        try {
+          await busy(orderButton, async () => {
+            const qty = quantity(tile);
+            const quoted = cost(tile);
+            const address = await chooseShippingAddress(tile.prize, qty, quoted);
+
+            if (!address) return;
+
+            await resyncOnConflict(async () => {
+              const result = await api<OrderResult>("/api/orders", "POST", {
+                prize: tile.prize.slug,
+                quantity: qty,
+                quoted,
+                addressId: address.id,
+                addressVersion: address.version,
+              });
+
+              settle(result);
+              flash("ok", `Ordered ${orderLabel(result.order)}. It stays pending until Hack Club sends it.`);
+              await load().catch(() => {});
+            });
+          });
+        } finally {
+          orderingPhysical = false;
+          refreshTile(tile);
+        }
+      });
+
+      tile.qty?.addEventListener("change", () => refreshTile(tile));
+      return;
+    }
+
     const disarm = confirmable(
       orderButton,
       () => `Confirm ${formatShells(cost(tile))}`,
       () =>
         resyncOnConflict(async () => {
-          const result = await api<OrderResult>("/api/orders", "POST", { prize: tile.prize.slug, quantity: quantity(tile), quoted: cost(tile) });
+          const result = await api<OrderResult>("/api/orders", "POST", {
+            prize: tile.prize.slug,
+            quantity: quantity(tile),
+            quoted: cost(tile),
+          });
+
           settle(result);
           flash("ok", `Ordered ${orderLabel(result.order)}. It stays pending until Hack Club sends it.`);
           await load().catch(() => {});
         }),
       () => refreshTile(tile),
     );
+
     tile.qty?.addEventListener("change", () => {
       disarm();
       refreshTile(tile);

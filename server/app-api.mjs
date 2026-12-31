@@ -19,6 +19,7 @@ import { kickThesisShipWorker } from "./thesis/ship-queue.mjs";
 import { activeChallenges, runningChallenge } from "./challenges.mjs";
 import { forgetGalleryProject } from "./gallery.mjs";
 import { BUSY_MESSAGE, cachedInspectRepo, rawFileUrl, repoRecord, shipMessage, shipProblems } from "./repo-host.mjs";
+import { eligibleAddresses, checkoutAddress, addressVersion } from "./shipping-details.mjs";
 
 function identityReason(status) {
   if (status.complete && !identityStale(status.checkedAt) && status.verificationStatus === "verified") return null;
@@ -474,6 +475,15 @@ export const appRoutes = {
       return { prizes: prizes.map((prize) => ({ ...prize, ordered: ordered[prize.slug] ?? 0 })), region, regions: REGIONS, balance, adjustments, orders, rate };
     },
   }),
+  "/api/shop/addresses": endpoint({
+    GET: async (user) => {
+      const problem = user.dev ? null : await identityProblem(user.slackId);
+      if (problem) throw new StoreError(409, problem);
+      const identity = await identityFor(user.slackId);
+      const region = await makerRegion(user);
+      return { addresses: eligibleAddresses(identity, region).map(checkoutAddress) };
+    },
+  }),
   "/api/orders": endpoint({
     POST: async (user, req) => {
       const body = await readJson(req);
@@ -484,7 +494,22 @@ export const appRoutes = {
       const regionLocked = user.dev ? null : await regionChangeProblem(user.slackId);
       if (regionLocked) throw new StoreError(409, regionLocked);
       const quote = await quoteOrder(user, body.prize, quantity);
-      const shipCountry = user.dev ? null : ((await identityFor(user.slackId).catch(() => null))?.country ?? null);
+
+      let shippingAddress = null;
+      if (quote.prize.physical) {
+        const identity = await identityFor(user.slackId);
+        shippingAddress = eligibleAddresses(identity, quote.region).find((address) => address.id === body.addressId);
+        if (!shippingAddress) throw new StoreError(409, "select a valid shipping address before ordering");
+        if (addressVersion(shippingAddress) !== body.addressVersion) {
+          throw new StoreError(409, "your shipping address changed, check it and order again");
+        }
+        shippingAddress = {
+          ...shippingAddress,
+          phone: shippingAddress.phone || identity?.phone || "",
+        };
+      }
+
+      const shipCountry = shippingAddress?.country ?? (user.dev ? null : ((await identityFor(user.slackId).catch(() => null))?.country ?? null));
       const quoted = Number(body.quoted);
       if (body.quoted !== undefined && (!Number.isFinite(quoted) || Math.round(quoted * 100) < Math.round(quote.shells * 100))) {
         throw new StoreError(409, `the price changed to ${formatShells(quote.shells)}, check it and order again`);
@@ -499,6 +524,7 @@ export const appRoutes = {
           valueCents: quote.valueCents,
           region: quote.region,
           shipCountry,
+          shippingAddress,
           personLimit: quote.prize.personLimit,
         });
         serverEvent("order_placed");
