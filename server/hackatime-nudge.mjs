@@ -78,6 +78,11 @@ export async function waitingCount() {
   return rows[0].waiting;
 }
 
+export async function gotNudge(slackId) {
+  const { rows } = await (await db()).query("SELECT 1 FROM hackatime_nudges WHERE slack_id = $1 AND status = 'sent'", [slackId]);
+  return rows.length > 0;
+}
+
 export async function markNudgeOpened(slackId) {
   try {
     await (await db()).query("UPDATE hackatime_nudges SET opened_at = now() WHERE slack_id = $1 AND opened_at IS NULL", [slackId]);
